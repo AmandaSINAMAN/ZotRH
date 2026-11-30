@@ -127,6 +127,30 @@ CREATE TABLE IF NOT EXISTS shifts (
 );
 CREATE INDEX IF NOT EXISTS idx_shifts_company_date ON shifts(company_id, date);
 
+CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'bulletin',
+  period TEXT,
+  title TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  uploaded_by INTEGER REFERENCES users(id),
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
+  first_viewed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_documents_employee ON documents(employee_id, period);
+
+CREATE TABLE IF NOT EXISTS imports (
+  id TEXT PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  created_by INTEGER REFERENCES users(id),
+  pages INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -142,7 +166,15 @@ function openDb(file) {
   if (target !== ':memory:') fs.mkdirSync(path.dirname(target), { recursive: true });
   const db = new DatabaseSync(target);
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+// Colonnes ajoutées après la première version : ajoutées si absentes.
+function migrate(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(employees)').all().map((c) => c.name));
+  if (!cols.has('matricule')) db.exec('ALTER TABLE employees ADD COLUMN matricule TEXT');
+  if (!cols.has('ebulletin_optout')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_optout INTEGER NOT NULL DEFAULT 0');
 }
 
 module.exports = { openDb };

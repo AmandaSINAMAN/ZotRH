@@ -51,6 +51,7 @@ const ROUTES = {
   '#/badger': { label: 'Badger', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/planning': { label: 'Planning', roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/temps': { label: 'Mon temps', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
+  '#/coffre': { label: 'Coffre-fort', roles: ['admin', 'employee'], view: viewVault },
   '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
@@ -263,6 +264,83 @@ function shiftForm(v, data, sites, s) {
   });
 }
 
+// ---------------- Coffre-fort ----------------
+function download(url, fallbackName) {
+  return fetch(url).then(async (res) => {
+    if (!res.ok) throw new Error((await res.json()).error);
+    const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
+  });
+}
+const monthLabel = (p) => (p ? new Date(p + '-01T00:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
+
+async function viewVault(v) {
+  const admin = ME.user.role === 'admin';
+  const mine = ME.employee ? await api('GET', '/api/documents') : [];
+  v.innerHTML = `<h1>Coffre-fort</h1>
+    ${admin ? `<div class="card"><h2>Déposer les bulletins du mois</h2>
+      <p class="muted small">Déposez le PDF complet fourni par votre gestionnaire de paie. ZotRH reconnaît chaque bulletin (par le matricule, sinon par le nom et le prénom), vous montre la répartition, puis le range dans le coffre-fort de chaque salarié. Chaque salarié ne voit que ses propres bulletins.</p>
+      <div class="row"><input type="file" id="pdf" accept="application/pdf" style="max-width:420px"><button id="read">Lire le fichier</button></div>
+      <div id="preview"></div></div>
+      <div class="card"><h2>Bulletins déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
+    ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
+      <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
+      ${mine.map((d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+          ${/rectificatif/.test(d.title) ? '<span class="pill warn">rectificatif</span>' : ''}${d.first_viewed_at ? '' : '<span class="pill ok">nouveau</span>'}
+          <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
+        <button class="ghost" data-dl="${d.id}">Télécharger</button></div>`).join('') || '<p class="muted">Aucun document pour le moment.</p>'}
+      </div>` : ''}`;
+  v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
+  if (!admin) return;
+  loadAllDocs();
+  $('#read').addEventListener('click', async () => {
+    const f = $('#pdf').files[0];
+    if (!f) return toast('Choisissez le PDF des bulletins');
+    $('#read').disabled = true; $('#preview').innerHTML = '<p class="muted">Lecture du fichier…</p>';
+    try {
+      const res = await fetch('/api/payslips/import', { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: f });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      showPreview(data);
+    } catch (e) { toast(e.message); $('#preview').innerHTML = ''; } finally { $('#read').disabled = false; }
+  });
+
+  function showPreview(data) {
+    const opts = (sel) => `<option value="">— Ne pas distribuer —</option>${data.employees.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.name)}${e.matricule ? ` (${esc(e.matricule)})` : ''}${e.ebulletin_optout ? ' — papier' : ''}</option>`).join('')}`;
+    const ok = data.pages.filter((p) => p.employee_id).length;
+    $('#preview').innerHTML = `<h2>Vérifiez la répartition (${ok}/${data.pages.length} pages reconnues)</h2>
+      <form id="dep"><label style="max-width:260px">Mois de paie<input type="month" name="period" required value="${esc(data.period || '')}"></label>
+      <div class="table-wrap"><table><thead><tr><th>Page</th><th>Salarié</th><th>Reconnu par</th></tr></thead><tbody>
+      ${data.pages.map((p) => `<tr><td>${p.page}</td><td><select name="p${p.page}">${opts(p.employee_id)}</select></td>
+        <td>${p.method === 'matricule' ? '<span class="pill ok">matricule</span>' : p.method === 'nom' ? '<span class="pill ok">nom et prénom</span>'
+          : `<span class="pill warn">${p.ambiguous ? 'plusieurs homonymes' : 'non reconnu'} : à choisir</span>`}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="notice">Les salariés qui ont refusé le bulletin électronique (« papier ») ne recevront rien dans le coffre-fort : remettez-leur un bulletin papier. Le fichier déposé est effacé du serveur après la répartition.</p>
+      <button type="submit">Distribuer dans les coffres-forts</button></form>`;
+    onSubmit($('#dep'), async (d) => {
+      const assignments = data.pages.map((p) => ({ page: p.page, employee_id: d[`p${p.page}`] ? Number(d[`p${p.page}`]) : null }));
+      const r = await api('POST', `/api/payslips/import/${data.import_id}/confirm`, { period: d.period, assignments });
+      $('#preview').innerHTML = `<div class="alert info">${r.created} bulletin(s) distribué(s).${r.unassigned_pages ? ` ${r.unassigned_pages} page(s) non distribuée(s).` : ''}
+        ${r.paper_required.length ? `<small>À remettre en papier : ${r.paper_required.map(esc).join(', ')}</small>` : ''}</div>`;
+      $('#pdf').value = ''; loadAllDocs();
+    });
+  }
+
+  async function loadAllDocs() {
+    const all = await api('GET', '/api/documents?scope=all');
+    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Déposé le</th><th>Consulté</th><th></th></tr></thead><tbody>
+      ${all.map((d) => `<tr><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td>${dateTime(d.uploaded_at + 'Z')}</td>
+        <td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">pas encore</span>'}</td>
+        <td><button class="ghost" data-del="${d.id}">Retirer</button></td></tr>`).join('')}</tbody></table></div>
+      <p class="notice">Retirer un bulletin sert à corriger une erreur de dépôt. Chaque dépôt, consultation et retrait est enregistré dans le journal d'audit.</p>`
+      : '<p class="muted">Aucun bulletin déposé.</p>';
+    $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
+      await api('DELETE', `/api/documents/${b.dataset.del}`); toast('Bulletin retiré'); loadAllDocs();
+    }));
+  }
+}
+
 // ---------------- Mon temps ----------------
 async function viewMyTime(v, employeeId) {
   const qs = employeeId ? `?employee_id=${employeeId}` : '';
@@ -365,6 +443,7 @@ function employeeForm(e, sites) {
     <div class="grid">
       <label>Prénom<input name="first_name" required value="${esc(x.first_name)}"></label>
       <label>Nom<input name="last_name" required value="${esc(x.last_name)}"></label>
+      <label>Matricule de paie<input name="matricule" value="${esc(x.matricule)}" placeholder="ex. 000020"></label>
       <label>Intitulé de poste<input name="job_title" value="${esc(x.job_title)}"></label>
       <label>Service<input name="department" value="${esc(x.department)}"></label>
       <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((s) => `<option value="${s.id}" ${s.id === x.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
@@ -382,6 +461,7 @@ function employeeForm(e, sites) {
     <div class="row small">
       <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
       <label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label>
+      <label><input type="checkbox" name="ebulletin_optout" ${x.ebulletin_optout ? 'checked' : ''} style="width:auto"> Refuse le bulletin électronique (remise papier)</label>
       ${e ? `<label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label>` : ''}
     </div>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>

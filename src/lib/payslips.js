@@ -1,0 +1,69 @@
+'use strict';
+// Dépôt des bulletins : lecture du PDF global du gestionnaire de paie, rattachement
+// de chaque page à un salarié (matricule en priorité, puis nom et prénom), découpage.
+
+const { PDFDocument } = require('pdf-lib');
+
+const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Texte de chaque page. */
+async function extractPages(buffer) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const content = await (await doc.getPage(i)).getTextContent();
+    pages.push({ page: i, text: content.items.map((it) => it.str).join(' ') });
+  }
+  await doc.destroy();
+  return pages;
+}
+
+/** Période « YYYY-MM » lue dans « du 01/11/2026 au 30/11/2026 ». */
+function findPeriod(text) {
+  const m = /du\s+\d{2}\/(\d{2})\/(\d{4})\s+au\s+\d{2}\/(\d{2})\/(\d{4})/i.exec(text);
+  return m ? `${m[4]}-${m[3]}` : null;
+}
+
+/**
+ * Rattache une page à un salarié.
+ * @returns {{employee_id:number|null, method:'matricule'|'nom'|null, ambiguous:boolean}}
+ */
+function matchPage(text, employees) {
+  // Le code peut suivre directement le libellé, ou venir après un bloc de libellés
+  // (« Matricule N° sécurité soc Emploi … 000020 »).
+  const mat = /matricule[^0-9]{0,200}?(\d[A-Z0-9-]{1,19})\b/i.exec(text);
+  if (mat) {
+    const found = employees.filter((e) => e.matricule && norm(e.matricule) === norm(mat[1]));
+    if (found.length === 1) return { employee_id: found[0].id, method: 'matricule', ambiguous: false };
+  }
+  const t = ` ${norm(text)} `;
+  const found = employees.filter((e) => t.includes(` ${norm(e.last_name)} `) && t.includes(` ${norm(e.first_name)} `));
+  if (found.length === 1) return { employee_id: found[0].id, method: 'nom', ambiguous: false };
+  return { employee_id: null, method: null, ambiguous: found.length > 1 };
+}
+
+/**
+ * Découpe le PDF : un fichier par suite de pages consécutives du même salarié.
+ * @param {Array<{page:number, employee_id:number}>} assignments
+ * @returns {Promise<Array<{employee_id:number, pages:number[], bytes:Buffer}>>}
+ */
+async function splitByEmployee(buffer, assignments) {
+  const src = await PDFDocument.load(buffer);
+  const sorted = [...assignments].sort((a, b) => a.page - b.page);
+  const groups = [];
+  for (const a of sorted) {
+    const last = groups[groups.length - 1];
+    if (last && last.employee_id === a.employee_id && last.pages[last.pages.length - 1] === a.page - 1) last.pages.push(a.page);
+    else groups.push({ employee_id: a.employee_id, pages: [a.page] });
+  }
+  for (const g of groups) {
+    const out = await PDFDocument.create();
+    const copied = await out.copyPages(src, g.pages.map((p) => p - 1));
+    copied.forEach((p) => out.addPage(p));
+    g.bytes = Buffer.from(await out.save());
+  }
+  return groups;
+}
+
+module.exports = { extractPages, findPeriod, matchPage, splitByEmployee, norm };

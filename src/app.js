@@ -10,6 +10,9 @@ const { matchSite } = require('./lib/geo');
 const { weeklySummary, pairPunches } = require('./lib/timesheet');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
+const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
+const { encryptBuffer, decryptBuffer, sha256 } = require('./lib/secret');
+const fs = require('node:fs');
 const R = require('./lib/reunion');
 
 const SESSION_DAYS = 7;
@@ -211,7 +214,7 @@ function createApp(db) {
 
   const EMP_FIELDS = ['first_name', 'last_name', 'job_title', 'department', 'site_id', 'contract_type',
     'cdd_reason', 'start_date', 'end_date', 'weekly_hours', 'bic', 'medical_visit_date', 'mutuelle',
-    'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active'];
+    'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active', 'matricule', 'ebulletin_optout'];
 
   function validateEmployee(b, current = {}) {
     const e = { ...current };
@@ -245,11 +248,11 @@ function createApp(db) {
     if (e.site_id && !q.get('SELECT 1 FROM sites WHERE id=? AND company_id=?', e.site_id, req.user.company_id)) throw bad('Site inconnu');
     const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id,
       contract_type, cdd_reason, start_date, end_date, weekly_hours, iban_enc, bic, medical_visit_date, mutuelle,
-      mutuelle_proof, sst_trained, leave_balance_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      mutuelle_proof, sst_trained, leave_balance_days, matricule, ebulletin_optout) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     req.user.company_id, e.first_name, e.last_name, e.job_title || null, e.department || null, e.site_id || null,
     e.contract_type, e.cdd_reason || null, e.start_date, e.end_date || null, e.weekly_hours, e.iban_enc || null,
     e.bic || null, e.medical_visit_date || null, e.mutuelle || 'a_traiter', e.mutuelle_proof ? 1 : 0,
-    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0));
+    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0);
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
   });
@@ -259,10 +262,11 @@ function createApp(db) {
     const e = validateEmployee(req.body || {}, cur);
     q.run(`UPDATE employees SET first_name=?, last_name=?, job_title=?, department=?, site_id=?, contract_type=?,
       cdd_reason=?, start_date=?, end_date=?, weekly_hours=?, iban_enc=?, bic=?, medical_visit_date=?, mutuelle=?,
-      mutuelle_proof=?, sst_trained=?, leave_balance_days=?, active=? WHERE id=? AND company_id=?`,
+      mutuelle_proof=?, sst_trained=?, leave_balance_days=?, active=?, matricule=?, ebulletin_optout=? WHERE id=? AND company_id=?`,
     e.first_name, e.last_name, e.job_title, e.department, e.site_id, e.contract_type, e.cdd_reason, e.start_date,
     e.end_date, e.weekly_hours, e.iban_enc, e.bic, e.medical_visit_date, e.mutuelle, e.mutuelle_proof ? 1 : 0,
-    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.active ? 1 : 0, cur.id, req.user.company_id);
+    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.active ? 1 : 0, e.matricule || null,
+    e.ebulletin_optout ? 1 : 0, cur.id, req.user.company_id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
   });
@@ -672,6 +676,112 @@ function createApp(db) {
       req.user.company_id, start, R.addDays(start, 6));
     audit(req, 'planning.publish', { week: start, count: Number(r.changes) });
     res.json({ published: Number(r.changes) });
+  });
+
+  // ---------- Coffre-fort salarié ----------
+  // Chaque document est chiffré sur le disque. Accès : le salarié concerné, et l'administrateur RH
+  // de son entreprise (l'employeur conserve légalement un double), toujours tracé. Jamais les responsables
+  // ni les autres salariés.
+  const VAULT = process.env.ZOTRH_VAULT || path.join(__dirname, '..', 'data', 'vault');
+  const vaultPath = (k) => path.join(VAULT, k);
+  fs.mkdirSync(path.join(VAULT, 'imports'), { recursive: true });
+
+  function purgeOldImports() {
+    for (const imp of q.all("SELECT id FROM imports WHERE created_at < datetime('now', '-1 day')")) {
+      fs.rmSync(vaultPath(`imports/${imp.id}.bin`), { force: true });
+      q.run('DELETE FROM imports WHERE id = ?', imp.id);
+    }
+  }
+
+  app.post('/api/payslips/import', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '25mb' }), async (req, res, next) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
+      purgeOldImports();
+      let pages;
+      try { pages = await extractPages(buf); } catch { throw bad('PDF illisible'); }
+      if (pages.length > 500) throw bad('500 pages maximum par dépôt');
+      const emps = q.all('SELECT id, first_name, last_name, matricule, ebulletin_optout FROM employees WHERE company_id = ? AND active = 1', req.user.company_id);
+      const id = token();
+      fs.writeFileSync(vaultPath(`imports/${id}.bin`), encryptBuffer(buf), { mode: 0o600 });
+      q.run('INSERT INTO imports (id, company_id, created_by, pages) VALUES (?,?,?,?)', id, req.user.company_id, req.user.id, pages.length);
+      const periods = pages.map((p) => findPeriod(p.text)).filter(Boolean);
+      audit(req, 'payslips.import', { pages: pages.length });
+      res.json({
+        import_id: id,
+        period: periods[0] || null,
+        pages: pages.map((p) => ({ page: p.page, ...matchPage(p.text, emps), period: findPeriod(p.text) })),
+        employees: emps.map((e) => ({ id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, ebulletin_optout: e.ebulletin_optout })),
+      });
+    } catch (err) { next(err); }
+  });
+
+  app.post('/api/payslips/import/:id/confirm', auth, role('admin'), async (req, res, next) => {
+    try {
+      const imp = q.get('SELECT * FROM imports WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+      if (!imp) throw new HttpError(404, 'Dépôt introuvable ou expiré : recommencez');
+      const { period, assignments } = req.body || {};
+      if (!isPeriod(period)) throw bad('Mois de paie invalide');
+      if (!Array.isArray(assignments)) throw bad('Répartition des pages attendue');
+      const valid = [], optout = new Set();
+      for (const a of assignments) {
+        if (!a.employee_id) continue;
+        if (!(a.page >= 1 && a.page <= imp.pages)) throw bad('Page inconnue');
+        const e = ownEmployee(req, a.employee_id);
+        if (e.ebulletin_optout) { optout.add(`${e.first_name} ${e.last_name}`); continue; }
+        valid.push({ page: a.page, employee_id: e.id });
+      }
+      if (!valid.length) throw bad('Aucune page attribuée');
+      const buf = decryptBuffer(fs.readFileSync(vaultPath(`imports/${imp.id}.bin`)));
+      const groups = await splitByEmployee(buf, valid);
+      const created = [];
+      for (const g of groups) {
+        const existing = q.get("SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND period = ? AND kind = 'bulletin'", g.employee_id, period).n;
+        const key = `${req.user.company_id}/${token()}.bin`;
+        fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+        fs.writeFileSync(vaultPath(key), encryptBuffer(g.bytes), { mode: 0o600 });
+        const title = `Bulletin de paie ${period}${existing ? ' (rectificatif)' : ''}`;
+        q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
+          VALUES (?,?, 'bulletin', ?,?,?,?,?,?)`, req.user.company_id, g.employee_id, period, title, key, g.bytes.length, sha256(g.bytes), req.user.id);
+        created.push({ employee_id: g.employee_id, pages: g.pages });
+      }
+      fs.rmSync(vaultPath(`imports/${imp.id}.bin`), { force: true });
+      q.run('DELETE FROM imports WHERE id = ?', imp.id);
+      audit(req, 'payslips.deposit', { period, documents: created.length });
+      res.json({ created: created.length, unassigned_pages: imp.pages - assignments.filter((a) => a.employee_id).length, paper_required: [...optout] });
+    } catch (err) { next(err); }
+  });
+
+  app.get('/api/documents', auth, (req, res) => {
+    if (req.user.role === 'manager') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
+    const rows = req.user.role === 'admin' && req.query.scope === 'all'
+      ? q.all(`SELECT d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at, e.first_name, e.last_name
+          FROM documents d JOIN employees e ON e.id = d.employee_id WHERE d.company_id = ? ORDER BY d.period DESC, e.last_name`, req.user.company_id)
+      : q.all(`SELECT id, employee_id, kind, period, title, size_bytes, uploaded_at, first_viewed_at FROM documents
+          WHERE employee_id = ? ORDER BY period DESC, id DESC`, req.user.employee_id || -1);
+    res.json(rows);
+  });
+
+  app.get('/api/documents/:id/file', auth, (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    const own = d && d.employee_id === req.user.employee_id;
+    // Un document d'un autre salarié est « introuvable » : on ne révèle pas son existence.
+    if (!d || (!own && req.user.role !== 'admin')) throw new HttpError(404, 'Document introuvable');
+    const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
+    if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
+    audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
+    res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store')
+      .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.pdf"`).send(bytes);
+  });
+
+  app.delete('/api/documents/:id', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    fs.rmSync(vaultPath(d.storage_key), { force: true });
+    q.run('DELETE FROM documents WHERE id = ?', d.id);
+    audit(req, 'document.delete', { id: d.id, employee_id: d.employee_id, period: d.period });
+    res.json({ ok: true });
   });
 
   // ---------- Alertes RH ----------

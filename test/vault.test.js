@@ -1,0 +1,86 @@
+'use strict';
+const os = require('node:os'), fs = require('node:fs'), path = require('node:path');
+process.env.ZOTRH_DATA_KEY = 'c'.repeat(64);
+process.env.ZOTRH_VAULT = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-vault-'));
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { PDFDocument, StandardFonts } = require('pdf-lib');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+async function payrollPdf(lines) {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const l of lines) doc.addPage().drawText(l, { x: 30, y: 700, size: 10, font });
+  return Buffer.from(await doc.save());
+}
+
+test('coffre-fort : dépôt global, répartition, confidentialité', async (t) => {
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => { server.close(); fs.rmSync(process.env.ZOTRH_VAULT, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const mk = () => { let cookie = ''; return async (m, u, b, type = 'application/json') => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type, Cookie: cookie }, body: b === undefined ? undefined : (type === 'application/json' ? JSON.stringify(b) : b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  }; };
+  const admin = mk(), lea = mk(), noe = mk(), boss = mk();
+  await admin('POST', '/api/signup', { companyName: 'V', firstName: 'Ada', lastName: 'RH', email: 'rh@v.re', password: 'motdepasse123' });
+  const mkEmp = async (first_name, last_name, extra = {}) => (await admin('POST', '/api/employees', { first_name, last_name, start_date: '2026-01-05', ...extra })).data;
+  const eLea = await mkEmp('Léa', 'Hoarau', { matricule: '000020' });
+  const eNoe = await mkEmp('Noé', 'Técher');
+  const eMgr = await mkEmp('Max', 'Manager');
+  const ePap = await mkEmp('Paul', 'Papier', { ebulletin_optout: true });
+  await admin('POST', `/api/employees/${eLea.id}/account`, { email: 'lea@v.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${eNoe.id}/account`, { email: 'noe@v.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${eMgr.id}/account`, { email: 'max@v.re', password: 'motdepasse123', role: 'manager' });
+  await lea('POST', '/api/login', { email: 'lea@v.re', password: 'motdepasse123' });
+  await noe('POST', '/api/login', { email: 'noe@v.re', password: 'motdepasse123' });
+  await boss('POST', '/api/login', { email: 'max@v.re', password: 'motdepasse123' });
+
+  const pdf = await payrollPdf([
+    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000020 Madame HOARAU',
+    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000099 Monsieur Noé TÉCHER',
+    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Monsieur Paul PAPIER',
+    'Page sans nom',
+  ]);
+  let r = await lea('POST', '/api/payslips/import', pdf, 'application/pdf');
+  assert.equal(r.status, 403, 'un salarié ne dépose pas de bulletins');
+  r = await admin('POST', '/api/payslips/import', pdf, 'application/pdf');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.period, '2026-11');
+  assert.deepEqual(r.data.pages.map((p) => [p.employee_id, p.method]),
+    [[eLea.id, 'matricule'], [eNoe.id, 'nom'], [ePap.id, 'nom'], [null, null]]);
+
+  r = await admin('POST', `/api/payslips/import/${r.data.import_id}/confirm`, { period: '2026-11', assignments: r.data.pages.map((p) => ({ page: p.page, employee_id: p.employee_id })) });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.created, 2);
+  assert.deepEqual(r.data.paper_required, ['Paul Papier']);
+  assert.equal(r.data.unassigned_pages, 1);
+
+  const leaDocs = (await lea('GET', '/api/documents')).data;
+  const noeDocs = (await noe('GET', '/api/documents')).data;
+  assert.equal(leaDocs.length, 1); assert.equal(noeDocs.length, 1);
+  assert.notEqual(leaDocs[0].id, noeDocs[0].id);
+
+  r = await lea('GET', `/api/documents/${leaDocs[0].id}/file`);
+  assert.equal(r.status, 200);
+  assert.equal(r.data.subarray(0, 5).toString(), '%PDF-');
+  assert.equal((await PDFDocument.load(r.data)).getPageCount(), 1);
+
+  r = await noe('GET', `/api/documents/${leaDocs[0].id}/file`);
+  assert.equal(r.status, 404, "un salarié n'accède pas au bulletin d'un autre");
+  r = await boss('GET', '/api/documents');
+  assert.equal(r.status, 403, 'un responsable ne voit pas les coffres');
+  r = await boss('GET', `/api/documents/${leaDocs[0].id}/file`);
+  assert.equal(r.status, 404);
+
+  const all = (await admin('GET', '/api/documents?scope=all')).data;
+  assert.equal(all.find((d) => d.id === leaDocs[0].id).first_viewed_at !== null, true, 'consultation tracée');
+
+  // Les fichiers sont chiffrés sur le disque
+  const files = fs.readdirSync(process.env.ZOTRH_VAULT, { recursive: true }).filter((f) => f.endsWith('.bin'));
+  assert.equal(files.length, 2);
+  for (const f of files) assert.notEqual(fs.readFileSync(path.join(process.env.ZOTRH_VAULT, f)).subarray(0, 5).toString(), '%PDF-');
+});

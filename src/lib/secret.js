@@ -37,6 +37,22 @@ function decrypt(blob) {
   return Buffer.concat([d.update(Buffer.from(data, 'base64')), d.final()]).toString('utf8');
 }
 
+/** Chiffrement d'un fichier (bulletin, document) : IV (12 o) + tag (16 o) + données. */
+function encryptBuffer(buf) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key(), iv);
+  const data = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), data]);
+}
+
+function decryptBuffer(blob) {
+  const d = crypto.createDecipheriv('aes-256-gcm', key(), blob.subarray(0, 12));
+  d.setAuthTag(blob.subarray(12, 28));
+  return Buffer.concat([d.update(blob.subarray(28)), d.final()]);
+}
+
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
   const hash = crypto.scryptSync(pw, salt, 64);
@@ -53,4 +69,4 @@ function verifyPassword(pw, stored) {
 
 const token = () => crypto.randomBytes(32).toString('base64url');
 
-module.exports = { encrypt, decrypt, hashPassword, verifyPassword, token };
+module.exports = { encrypt, decrypt, encryptBuffer, decryptBuffer, sha256, hashPassword, verifyPassword, token };

@@ -91,6 +91,10 @@ table.plan td.cell { min-width: 118px; white-space: normal; }
 .dayline.today .dl-date strong { color: var(--accent); }
 .dl-date { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 
+.doc { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.doc:last-child { border-bottom: 0; }
+.doc small { display: block; } .doc .pill { margin-left: 6px; }
+
 /* Connexion */
 .auth-wrap { min-height: 560px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 0; max-width: 1000px; margin: 16px auto; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
 .auth-hero { background: linear-gradient(160deg, var(--noir) 0%, var(--bordeaux-dark) 60%, var(--marron) 100%); color: #fff; padding: 40px 32px; display: flex; flex-direction: column; justify-content: space-between; }
