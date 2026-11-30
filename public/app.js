@@ -1109,7 +1109,9 @@ async function viewVariables(v, period = currentPeriod()) {
     <div class="card row"><label style="margin:0">Période<input type="month" id="per" value="${period}"></label>
       <span class="muted small">Du ${fr(data.start)} au ${fr(data.end)} — à transmettre au gestionnaire de paie avant le ${data.cutoff_day}.</span>
       <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a>
+      <button type="button" class="secondary" id="opx">Exporter pour Openpaye</button>
       ${ME.user.role === 'admin' ? '<button type="button" class="ghost" id="acc">Enregistrer / recalculer les CP acquis</button>' : ''}</div>
+    ${ME.user.role === 'admin' ? '<div id="opmap"></div>' : ''}
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th>${rcc ? '<th class="num">Repos acquis (h)</th><th class="num">Récup. prise (h)</th>' : ''}<th class="num">HS 25 %${rcc ? ' à payer' : ''}</th><th class="num">HS 50 %${rcc ? ' à payer' : ''}</th>
         <th class="num">H. compl. ${ME.company.comp_rate1} %</th><th class="num">H. compl. 25 %</th><th class="num">Férié travaillé (h)</th>
@@ -1123,6 +1125,22 @@ async function viewVariables(v, period = currentPeriod()) {
       : `Heures supplémentaires calculées par semaine civile, majorations légales par défaut (25 % pour les ${num(ME.company.ot_tier1_hours)} premières heures au-delà de 35 h, puis 50 %).`}
       CP acquis : ${num(ME.company.cp_per_month)} j par mois au prorata de la présence (sans solde : 0, arrêt maladie : 2 j/mois), ajoutés au solde automatiquement à la clôture de la période. Vérifiez les dispositions de votre convention collective.</p></div>`;
   $('#per').addEventListener('change', (e) => viewVariables(v, e.target.value));
+  $('#opx').addEventListener('click', async () => {
+    try {
+      const chk = await api('GET', `/api/variables/openpaye?period=${period}&check=1`);
+      if (chk.missing_matricule.length && !confirm(`Sans matricule, Openpaye ne pourra pas rattacher : ${chk.missing_matricule.join(', ')}. Exporter quand même ?`)) return;
+      download(`/api/variables/openpaye?period=${period}`, chk.filename);
+    } catch (e) { toast(e.message); }
+  });
+  if ($('#opmap')) {
+    api('GET', '/api/export-mapping').then((m) => {
+      $('#opmap').innerHTML = `<div class="card"><details><summary><strong>Colonnes de l'export Openpaye</strong> — à caler une fois sur votre modèle</summary>
+        <p class="small muted">Openpaye attend un fichier nommé « extractpayroll_AAAA-MM.csv » (une ligne par salarié, identifié par son matricule) et vous laisse associer chaque colonne à l'import (Bulletins → Mode saisie → Importer des variables). Pour les absences, reprenez exactement les codes de motif de votre dossier Openpaye. Une colonne laissée vide garde son nom par défaut.</p>
+        <form id="opmf" class="grid">${m.map((f) => `<label>${esc(f.default)}<input name="${f.key}" value="${esc(f.column)}"></label>`).join('')}
+          <div><button type="submit">Enregistrer</button></div></form></details></div>`;
+      onSubmit($('#opmf'), async (d) => { await api('PUT', '/api/export-mapping', d); toast('Colonnes enregistrées'); });
+    }).catch(() => {});
+  }
   $('#acc')?.addEventListener('click', async () => {
     if (!confirm(`Enregistrer les CP acquis sur la période ${period} et mettre à jour les soldes ?`)) return;
     try { const r = await api('POST', `/api/leave-accruals/${period}`); toast(`${r.changed} solde(s) mis à jour`); viewVariables(v, period); } catch (e) { toast(e.message); }

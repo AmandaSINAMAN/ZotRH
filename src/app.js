@@ -658,6 +658,54 @@ function createApp(db, opts = {}) {
     };
   }
 
+  // ---------- Export des variables vers Openpaye (fichier extractpayroll_AAAA-MM.csv) ----------
+  // Une ligne par salarié, identifié par son matricule ; Openpaye associe les colonnes à l'import,
+  // quel que soit leur ordre. Les intitulés sont modifiables pour reprendre ceux du modèle Openpaye.
+  const EXPORT_FIELDS = [
+    ['matricule', 'Matricule'], ['last_name', 'Nom'], ['first_name', 'Prénom'],
+    ['hours_worked', 'Heures travaillées'], ['overtime_25', 'Heures supplémentaires 25%'], ['overtime_50', 'Heures supplémentaires 50%'],
+    ['complementary_1', 'Heures complémentaires 1er palier'], ['complementary_2', 'Heures complémentaires 25%'], ['holiday_hours', 'Heures jour férié'],
+    ['bonus', 'Prime'], ['expenses', 'Frais professionnels'],
+    ['cp_days', 'CP'], ['recup_days', 'RECUP'], ['sans_solde_days', 'ABS_NR'], ['maladie_days', 'MAL'], ['autre_days', 'ABS_AUT'],
+    ['rcc_credit_hours', 'Repos compensateur acquis'], ['cp_acquired', 'CP acquis'],
+  ];
+  const exportMapping = (c) => { try { return { ...Object.fromEntries(EXPORT_FIELDS), ...JSON.parse(c.export_mapping || '{}') }; } catch { return Object.fromEntries(EXPORT_FIELDS); } };
+
+  app.get('/api/export-mapping', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const m = exportMapping(c);
+    res.json(EXPORT_FIELDS.map(([k, def]) => ({ key: k, default: def, column: m[k] })));
+  });
+  app.put('/api/export-mapping', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const out = {};
+    for (const [k] of EXPORT_FIELDS) if (b[k] !== undefined) out[k] = String(b[k]).replace(/[;\r\n"]/g, ' ').trim().slice(0, 60);
+    q.run('UPDATE companies SET export_mapping = ? WHERE id = ?', JSON.stringify(out), req.user.company_id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/variables/openpaye', auth, role('admin', 'manager'), (req, res) => {
+    const period = isPeriod(req.query.period) ? req.query.period : R.localDate(clock()).slice(0, 7);
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const v = variablesFor(c.id, period);
+    const m = exportMapping(c);
+    const emps = Object.fromEntries(q.all('SELECT id, matricule, first_name, last_name FROM employees WHERE company_id = ?', c.id).map((e) => [e.id, e]));
+    const slips = Object.fromEntries(q.all('SELECT employee_id, vars FROM payslips WHERE company_id = ? AND period = ?', c.id, period).map((p) => [p.employee_id, JSON.parse(p.vars)]));
+    const missing = [];
+    const cell = (x) => { const s = typeof x === 'number' ? (x ? String(x).replace('.', ',') : '') : String(x ?? ''); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const rows = v.rows.map((r) => {
+      const e = emps[r.employee_id], sv = slips[r.employee_id] || {};
+      if (!e.matricule) missing.push(`${e.first_name} ${e.last_name}`);
+      const val = { ...r, matricule: e.matricule || '', last_name: e.last_name, first_name: e.first_name,
+        bonus: sv.bonus_cents ? sv.bonus_cents / 100 : 0, expenses: sv.expenses_cents ? sv.expenses_cents / 100 : 0 };
+      return EXPORT_FIELDS.map(([k]) => cell(val[k])).join(';');
+    });
+    if (req.query.check) return res.json({ period, rows: rows.length, missing_matricule: missing, filename: `extractpayroll_${period}.csv` });
+    audit(req, 'variables.export_openpaye', { period, rows: rows.length });
+    res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="extractpayroll_${period}.csv"`)
+      .send('\uFEFF' + [EXPORT_FIELDS.map(([k]) => cell(m[k])).join(';'), ...rows].join('\r\n') + '\r\n');
+  });
+
   app.get('/api/variables', auth, role('admin', 'manager'), (req, res) => {
     const period = isPeriod(req.query.period) ? req.query.period : R.localDate(new Date()).slice(0, 7);
     const v = variablesFor(req.user.company_id, period);
