@@ -262,3 +262,14 @@ details { margin: 4px 0; } details summary { cursor: pointer; font-size: .9rem; 
 .chatbox form input { flex: 1; min-width: 0; }
 .chatbox .small { font-size: .75rem; margin: 0; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chatlog .me, :root:not([data-theme="light"]) .chatlog .bot { color: var(--noir); } }
+/* Menu simple (salarié) sur téléphone : bouton ☰ et liste verticale */
+@media (max-width: 900px) {
+  body.nav-flat .menubtn { display: inline-flex; }
+  body.nav-flat #nav { display: none; order: 3; flex-basis: 100%; flex-direction: column; gap: 0; padding-bottom: 6px; overflow: visible; }
+  body.nav-flat.menu-open #nav { display: flex; }
+  body.nav-flat #nav a { padding: 10px; }
+}
+/* Cellule de boutons : garder une vraie cellule de tableau */
+td.row { display: table-cell; white-space: nowrap; }
+td.row > * + * { margin-left: 6px; }
+.slipbtns { display: flex; gap: 6px; margin-top: 4px; } .slipbtns button { margin: 0; padding: 2px 8px; }

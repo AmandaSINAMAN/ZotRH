@@ -27,7 +27,7 @@ async function api(method, url, body) {
   if (res.status === 401 && url !== '/api/me') { ME = null; location.hash = '#/connexion'; throw new Error('Session expirée'); }
   const type = res.headers.get('content-type') || '';
   const data = type.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) { const err = new Error(data.error || 'Erreur'); err.code = data.code; throw err; }
+  if (!res.ok) { const err = new Error(data.error || 'Erreur'); err.code = data.code; err.reason = data.reason_code; throw err; }
   return data;
 }
 
@@ -81,9 +81,12 @@ const sectionOf = (r) => (typeof r.section === 'function' ? r.section(ME.user.ro
 async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return viewAuth(); }
-  const def = ME.user.role === 'employee' ? '#/badger' : '#/tableau';
-  const can = (r) => r.roles.includes(ME.user.role) && (!r.show || r.show());
-  const hash = ROUTES[location.hash] && can(ROUTES[location.hash]) ? location.hash : def;
+  // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
+  const viewerOnly = ME.user.role === 'employee' && !ME.employee;
+  const VIEWER = ['#/groupe', '#/equipe', '#/organigramme'];
+  const def = viewerOnly ? '#/groupe' : ME.user.role === 'employee' ? '#/badger' : '#/tableau';
+  const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
+  const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
   $('#topbar').hidden = false;
   // Sélecteur de société (compte ayant accès à plusieurs sociétés)
@@ -93,7 +96,7 @@ async function router() {
     cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
-  renderNav(Object.entries(ROUTES).filter(([, r]) => can(r)), hash);
+  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h)), hash);
   if (ME.user.role !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => {
       for (const id of ['nb-ecarts', 'nb-sec']) { const b = $('#' + id); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }
@@ -154,6 +157,7 @@ function renderNav(entries, hash) {
   const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${esc(r.label)}${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
   nav.classList.toggle('grouped', entries.length > 8);
   document.body.classList.toggle('nav-grouped', entries.length > 8);
+  document.body.classList.toggle('nav-flat', entries.length > 3 && entries.length <= 8);
   if (entries.length <= 8) { nav.innerHTML = entries.map(link).join(''); return; }
   nav.innerHTML = SECTIONS.map((sec) => {
     const items = entries.filter(([, r]) => sectionOf(r) === sec);
@@ -268,10 +272,10 @@ async function viewPunch(v) {
   bindJustify(v);
   $('#notif')?.addEventListener('click', async () => { await Notification.requestPermission(); viewPunch(v); });
   $('#later')?.addEventListener('click', () => askForm('EXTEND'));
-  function askForm(kind) {
-    $('#pask').innerHTML = `<form id="askf" class="card-inner"><h2>${kind === 'EXTEND' ? 'Finir plus tard' : 'Badger avant mon planning'}</h2>
+  function askForm(kind, after = false) {
+    $('#pask').innerHTML = `<form id="askf" class="card-inner"><h2>${kind === 'EXTEND' ? 'Finir plus tard' : after ? 'Reprendre après ma journée' : 'Badger avant mon planning'}</h2>
       ${kind === 'EXTEND' ? `<label>Je souhaite finir à<input type="time" name="until_time" required value="${esc(s.shifts_today.at(-1)?.end_time || '17:00')}"></label>` : ''}
-      <label>Raison (rapide)<input name="reason" required minlength="3" maxlength="300" placeholder="${kind === 'EXTEND' ? 'Fin de jury, rendez-vous client…' : 'Préparer la salle, ouverture du site…'}"></label>
+      <label>Raison (rapide)<input name="reason" required minlength="3" maxlength="300" placeholder="${kind === 'EXTEND' || after ? 'Fin de jury, rendez-vous client…' : 'Préparer la salle, ouverture du site…'}"></label>
       <div class="row"><button type="submit">Envoyer à mon responsable</button><button type="button" class="ghost" id="askno">Annuler</button></div></form>`;
     $('#askno').addEventListener('click', () => { $('#pask').innerHTML = ''; });
     onSubmit($('#askf'), async (d) => { await api('POST', '/api/time-requests', { kind, ...d }); toast('Demande envoyée à votre responsable'); viewPunch(v); });
@@ -287,7 +291,7 @@ async function viewPunch(v) {
       if (r.late || r.overrun) $('.justify input')?.focus();
     } catch (err) {
       btn.disabled = false; $('#pmsg').textContent = '';
-      if (err.code === 'NEEDS_APPROVAL') { toast(err.message); askForm('EARLY_START'); } else toast(err.message);
+      if (err.code === 'NEEDS_APPROVAL') { toast(err.message); askForm('EARLY_START', err.reason === 'AFTER_SHIFT'); } else toast(err.message);
     }
   });
 }
@@ -1005,7 +1009,7 @@ async function viewLeaves(v) {
   $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
   onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
   v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
-    try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); router(); } catch (e) { toast(e.message); }
+    try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); toast(b.dataset.s === 'approved' ? 'Congé accepté : le salarié est prévenu' : 'Demande refusée'); router(); } catch (e) { toast(e.message); }
   }));
   v.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', `/api/leaves/${b.dataset.c}/cancel`); router(); } catch (e) { toast(e.message); }
@@ -1451,16 +1455,17 @@ async function viewPaie(v) {
       <button id="pval" class="secondary" ${data.payroll_live && done.some((r) => r.status === 'draft') ? '' : 'disabled'}>Valider et publier les bulletins</button></div>
     <div id="pcmpres"></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Brut</th><th class="num">Cotis. salariales</th><th class="num">Net avant impôt</th><th class="num">Impôt (PAS)</th><th class="num">Net payé</th><th class="num">Coût employeur</th><th>Statut</th><th></th></tr></thead>
+      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Brut</th><th class="num">Cotis. salariales</th><th class="num">Net avant impôt</th><th class="num">Impôt (PAS)</th><th class="num">Net payé</th><th class="num">Coût employeur</th><th>Statut</th></tr></thead>
       <tbody>${data.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong>${r.matricule ? `<small class="muted" style="display:block">${esc(r.matricule)}</small>` : ''}
-          ${(r.warnings || []).map((w) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(w)}</small>`).join('')}</td>
+          ${(r.warnings || []).map((w) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(w)}</small>`).join('')}
+          ${r.totals ? `<span class="slipbtns"><button class="ghost small" data-pd="${r.employee_id}">Détail</button><button class="ghost small" data-pp="${r.employee_id}">PDF</button></span>` : ''}</td>
         <td>${CONTRACTS[r.contract_type]}</td>
         ${r.totals ? `<td class="num">${euros(r.brut * 100)}</td><td class="num">${euros(r.totals.employee * 100)}</td><td class="num"><strong>${euros(r.totals.net_before_tax * 100)}</strong></td>
           <td class="num">${euros(r.totals.pas * 100)}<small class="muted" style="display:block">${num(r.totals.pas_rate)} %${r.totals.pas_neutral ? ' neutre' : ''}</small></td><td class="num">${euros(r.totals.net_paid * 100)}</td><td class="num">${euros(r.totals.employer_cost * 100)}</td>`
     : '<td colspan="6" class="muted">Non calculé</td>'}
         <td>${{ draft: '<span class="pill warn">brouillon</span>', validated: '<span class="pill ok">validé</span>', todo: '<span class="pill">à calculer</span>' }[r.status]}</td>
-        <td class="row">${r.totals ? `<button class="ghost small" data-pd="${r.employee_id}">Détail</button><button class="ghost small" data-pp="${r.employee_id}">PDF</button>` : ''}</td></tr>`).join('')}</tbody>
-      ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th colspan="2"></th></tr></tfoot>` : ''}
+</tr>`).join('')}</tbody>
+      ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
     </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
     <div id="pdet"></div>
     <div id="pdsn"></div>
