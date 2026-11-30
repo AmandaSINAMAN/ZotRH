@@ -76,7 +76,8 @@ function register(app, ctx) {
       ? [{ start: open.ts, end: new Date(now).toISOString(), date, minutes: Math.max(0, Math.round((new Date(now) - new Date(open.ts)) / 60000)) }] : [];
     const week = { intervals: deductBreaks([...wp.intervals, ...live], breaksBetween(emp.id, ws, date)) };
     return {
-      shifts_today: shifts.map((s) => ({ start_time: s.start_time, end_time: s.end_time, break_minutes: s.break_minutes })),
+      shifts_today: shifts.map((s) => ({ start_time: s.start_time, end_time: s.end_time, break_minutes: s.break_minutes, label: s.label, address: s.address, lat: s.lat, lng: s.lng })),
+      qr_mode: c.qr_mode,
       extension_until: ext != null ? T.toHHMM(ext) : null,
       must_leave_at: leave != null && leave < 1440 ? T.localIso(date, T.toHHMM(leave)) : null,
       week_worked_minutes_now: week.intervals.reduce((s, i) => s + i.minutes, 0),

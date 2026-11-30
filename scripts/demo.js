@@ -47,6 +47,12 @@ const { createApp } = require('../src/app');
     const d = new Date(monday); d.setUTCDate(monday.getUTCDate() + w);
     await call('POST', '/api/shifts/publish', { week: d.toISOString().slice(0, 10) });
   }
+  // Rendez-vous hors site du commercial (lieu fictif), visible et badgeable sur place
+  const today = new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10);
+  await call('POST', '/api/shifts', { employee_id: ids[1], date: today, start_time: '17:00', end_time: '20:00', break_minutes: 0,
+    label: "Salon de l'apprentissage", address: 'Parc des expositions, Saint-Denis', lat: -20.8823, lng: 55.4504 });
+  await call('POST', '/api/shifts/publish', { week: today });
+  await call('PUT', '/api/company', { qr_mode: 'optional' });
   console.log('Démo prête. Admin : admin@demo.re / demo-zotrh-2026 — salariés : lea@demo.re, kevin@demo.re, ines@demo.re (même mot de passe)');
   server.close();
 })().catch((e) => { console.error(e.message); process.exit(1); });

@@ -18,6 +18,8 @@ const bridge = require('./lib/bridge');
 const { parseDsn } = require('./lib/dsn');
 const R = require('./lib/reunion');
 const attendance = require('./routes/attendance');
+const field = require('./routes/field');
+const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
 
@@ -160,7 +162,7 @@ function createApp(db, opts = {}) {
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
-      idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
+      qr_mode: c.qr_mode, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
     };
     if (full) {
@@ -190,6 +192,8 @@ function createApp(db, opts = {}) {
     // Règles de temps de travail : choix réservés à l'administrateur RH
     if (b.overtime_mode !== undefined && !['pay', 'rcc'].includes(b.overtime_mode)) throw bad('Mode des heures supplémentaires inconnu');
     if (b.punch_mode !== undefined && !['free', 'validation'].includes(b.punch_mode)) throw bad('Mode de pointage inconnu');
+    if (b.qr_mode !== undefined && !['off', 'optional', 'required'].includes(b.qr_mode)) throw bad('Mode QR code inconnu');
+    if (b.qr_mode) q.run('UPDATE companies SET qr_mode = ? WHERE id = ?', b.qr_mode, c.id);
     const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
     const cpm = b.cp_per_month ?? c.cp_per_month;
     if (!(Number.isInteger(tol) && tol >= 0 && tol <= 30)) throw bad('Tolérance : entre 0 et 30 minutes');
@@ -403,20 +407,40 @@ function createApp(db, opts = {}) {
       throw bad('Position nécessaire pour badger. Autorisez la localisation, ou demandez une correction à votre responsable.');
     }
     const emp = ownEmployee(req, req.user.employee_id);
-    const sites = q.all('SELECT * FROM sites WHERE company_id = ?', c.id);
-    const m = c.geoloc_mode !== 'off' && hasPos
-      ? matchSite({ lat: b.lat, lng: b.lng, accuracy: b.accuracy }, sites)
-      : { site: null, distance: null, inZone: c.geoloc_mode === 'off' };
     const now = clock();
+    // Lieux reconnus : les sites de l'entreprise et, pour les salariés de terrain, le lieu des
+    // rendez-vous planifiés ce jour-là (salon, client, événement…)
+    const sites = q.all('SELECT * FROM sites WHERE company_id = ?', c.id);
+    const places = [...sites, ...fld.fieldPlaces(emp.id, R.localDate(now))];
+    let m = c.geoloc_mode !== 'off' && hasPos
+      ? matchSite({ lat: b.lat, lng: b.lng, accuracy: b.accuracy }, places)
+      : { site: null, distance: null, inZone: c.geoloc_mode === 'off' };
+    // QR code du site : la position doit confirmer qu'on est bien devant l'affiche
+    const qrSite = b.qr ? fld.siteFromQr(c.id, b.qr) : null;
+    if (qrSite) {
+      if (hasPos && c.geoloc_mode !== 'off') {
+        const d = Math.round(distanceMeters(b.lat, b.lng, qrSite.lat, qrSite.lng));
+        if (d > qrSite.radius_m + Math.min(b.accuracy || 0, 100)) {
+          throw bad(`QR code du site « ${qrSite.name} » scanné à ${d} m du site : badgeage refusé.`);
+        }
+        m = { site: qrSite, distance: d, inZone: true };
+      } else {
+        m = { site: qrSite, distance: null, inZone: true };
+      }
+    } else if (c.qr_mode === 'required' && !m.site?.shift_id) {
+      throw bad("Sur site, scannez le QR code de la pointeuse pour badger. Hors site, votre rendez-vous doit figurer dans votre planning, avec son adresse.");
+    }
     const type = nextPunchType(emp.id, now);
     const check = att.beforePunch(emp, c, type, now); // peut refuser : accord préalable nécessaire
-    // Seuls le site reconnu, la distance et la précision sont conservés : pas les coordonnées brutes.
-    const r = q.run(`INSERT INTO punches (company_id, employee_id, type, ts, site_id, distance_m, accuracy_m, in_zone, created_by)
-                     VALUES (?,?,?,?,?,?,?,?,?)`, c.id, emp.id, type, now.toISOString(), m.site?.id ?? null,
-    m.distance, hasPos ? Math.round(b.accuracy || 0) : null, m.inZone ? 1 : 0, req.user.id);
+    const method = qrSite ? (hasPos ? 'qr+gps' : 'qr') : hasPos ? 'gps' : 'none';
+    // Seuls le lieu reconnu, la distance et la précision sont conservés : pas les coordonnées brutes.
+    const r = q.run(`INSERT INTO punches (company_id, employee_id, type, ts, site_id, distance_m, accuracy_m, in_zone, created_by, shift_id, method, place_label)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, c.id, emp.id, type, now.toISOString(), m.site?.shift_id ? null : (m.site?.id ?? null),
+    m.distance, hasPos ? Math.round(b.accuracy || 0) : null, m.inZone ? 1 : 0, req.user.id, m.site?.shift_id ?? null, method,
+    m.site?.shift_id ? m.site.name : null);
     const punch = q.get('SELECT * FROM punches WHERE id = ?', r.lastInsertRowid);
     res.status(201).json({
-      punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance,
+      punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance, method,
       ...att.afterPunch(emp, c, punch, check),
     });
   });
@@ -695,9 +719,17 @@ function createApp(db, opts = {}) {
 
   function validateShift(req, b, cur = {}) {
     const s = { ...cur };
-    for (const f of ['employee_id', 'site_id', 'date', 'start_time', 'end_time', 'break_minutes', 'label']) {
+    for (const f of ['employee_id', 'site_id', 'date', 'start_time', 'end_time', 'break_minutes', 'label', 'address', 'lat', 'lng', 'radius_m']) {
       if (b[f] !== undefined) s[f] = b[f] === '' ? null : b[f];
     }
+    // Lieu hors site : coordonnées obligatoires pour pouvoir y badger
+    if (s.lat != null || s.lng != null) {
+      s.lat = Number(s.lat); s.lng = Number(s.lng);
+      if (!(s.lat >= -90 && s.lat <= 90 && s.lng >= -180 && s.lng <= 180)) throw bad('Coordonnées du lieu invalides');
+      s.radius_m = s.radius_m ? Number(s.radius_m) : null;
+      if (s.radius_m != null && !(s.radius_m >= 50 && s.radius_m <= 2000)) throw bad('Rayon du lieu : entre 50 et 2000 m');
+    }
+    if (s.address) s.address = String(s.address).slice(0, 200);
     ownEmployee(req, s.employee_id);
     if (s.site_id && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', s.site_id, req.user.company_id)) throw bad('Site inconnu');
     if (!isDate(s.date)) throw bad('Date invalide');
@@ -731,7 +763,7 @@ function createApp(db, opts = {}) {
       WHERE sh.company_id = ? AND sh.date BETWEEN ? AND ? ORDER BY sh.date, sh.start_time`,
     c.id, R.addDays(weekStart, -1), R.addDays(weekEnd, 1));
     const rows = emps.map((e) => {
-      const mine = all.filter((s) => s.employee_id === e.id && (mgr || s.published));
+      const mine = all.filter((s) => s.employee_id === e.id && (mgr || s.published || s.proposed_by === req.user.id));
       const week = mine.filter((s) => s.date >= weekStart && s.date <= weekEnd);
       const leaves = q.all(`SELECT start_date, end_date, status, type FROM leave_requests
         WHERE employee_id = ? AND status IN ('approved','pending') AND end_date >= ? AND start_date <= ?`, e.id, weekStart, weekEnd);
@@ -757,10 +789,27 @@ function createApp(db, opts = {}) {
 
   app.post('/api/shifts', auth, role('admin', 'manager'), (req, res) => {
     const s = validateShift(req, req.body || {});
-    const r = q.run(`INSERT INTO shifts (company_id, employee_id, site_id, date, start_time, end_time, break_minutes, label, created_by)
-      VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, s.employee_id, s.site_id || null, s.date, s.start_time,
-    s.end_time, s.break_minutes, s.label || null, req.user.id);
-    res.status(201).json(q.get('SELECT * FROM shifts WHERE id = ?', r.lastInsertRowid));
+    res.status(201).json(insertShift(req, s, null));
+  });
+
+  function insertShift(req, s, proposedBy) {
+    const r = q.run(`INSERT INTO shifts (company_id, employee_id, site_id, date, start_time, end_time, break_minutes, label, created_by,
+      address, lat, lng, radius_m, proposed_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, s.employee_id, s.site_id || null, s.date, s.start_time,
+    s.end_time, s.break_minutes, s.label || null, req.user.id, s.address || null, s.lat ?? null, s.lng ?? null, s.radius_m ?? null, proposedBy);
+    return q.get('SELECT * FROM shifts WHERE id = ?', r.lastInsertRowid);
+  }
+
+  // Le salarié propose un créneau (ex. événement professionnel en soirée) : il compte comme
+  // temps de travail une fois accepté par son responsable.
+  app.post('/api/shifts/propose', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    const b = req.body || {};
+    if (!b.label || String(b.label).trim().length < 3) throw bad('Indiquez l\'objet du créneau (rendez-vous, salon, événement…)');
+    const s = validateShift(req, { ...b, employee_id: req.user.employee_id, site_id: null });
+    if (s.date < R.localDate(clock())) throw bad('Impossible de proposer un créneau dans le passé');
+    const sh = insertShift(req, s, req.user.id);
+    audit(req, 'shift.propose', { id: sh.id, date: sh.date });
+    res.status(201).json(sh);
   });
 
   function ownShift(req, id) {
@@ -773,13 +822,15 @@ function createApp(db, opts = {}) {
     const s = validateShift(req, req.body || {}, ownShift(req, req.params.id));
     // Toute modification repasse le créneau en brouillon : il faudra republier.
     q.run(`UPDATE shifts SET employee_id=?, site_id=?, date=?, start_time=?, end_time=?, break_minutes=?, label=?,
-      published=0, updated_at=datetime('now') WHERE id=?`, s.employee_id, s.site_id || null, s.date, s.start_time,
-    s.end_time, s.break_minutes, s.label || null, s.id);
+      address=?, lat=?, lng=?, radius_m=?, published=0, updated_at=datetime('now') WHERE id=?`, s.employee_id, s.site_id || null, s.date, s.start_time,
+    s.end_time, s.break_minutes, s.label || null, s.address || null, s.lat ?? null, s.lng ?? null, s.radius_m ?? null, s.id);
     res.json(q.get('SELECT * FROM shifts WHERE id = ?', s.id));
   });
 
-  app.delete('/api/shifts/:id', auth, role('admin', 'manager'), (req, res) => {
+  app.delete('/api/shifts/:id', auth, (req, res) => {
     const s = ownShift(req, req.params.id);
+    // Un salarié peut retirer sa propre proposition tant qu'elle n'est pas acceptée
+    if (req.user.role === 'employee' && !(s.proposed_by === req.user.id && !s.published)) throw new HttpError(403, 'Accès réservé');
     q.run('DELETE FROM shifts WHERE id = ?', s.id);
     if (s.published) audit(req, 'shift.delete_published', { id: s.id, employee_id: s.employee_id, date: s.date });
     res.json({ ok: true });
@@ -1246,6 +1297,7 @@ function createApp(db, opts = {}) {
   });
 
   // ---------- Temps de travail, demandes, compteur, CP, organigramme ----------
+  const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
   const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod });
 
   // ---------- Alertes RH ----------

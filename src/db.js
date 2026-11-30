@@ -297,6 +297,20 @@ function migrate(db) {
   addE('phone_pro', 'TEXT');
   addE('email_pro', 'TEXT');
   addE('contact_visibility', "TEXT NOT NULL DEFAULT 'all'"); // 'all', 'app' (masqué au téléchargement), 'none'
+  addC('qr_mode', "TEXT NOT NULL DEFAULT 'off'"); // pointeuse QR code sur site : 'off', 'optional', 'required'
+  const add = (table, name, def) => {
+    if (!new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)).has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  };
+  add('sites', 'qr_secret', 'TEXT');
+  // Lieu d'un créneau hors site (rendez-vous client, salon, événement) : le salarié y badge sur place
+  add('shifts', 'address', 'TEXT');
+  add('shifts', 'lat', 'REAL');
+  add('shifts', 'lng', 'REAL');
+  add('shifts', 'radius_m', 'INTEGER');
+  add('shifts', 'proposed_by', 'INTEGER REFERENCES users(id)'); // créneau proposé par le salarié, à accepter
+  add('punches', 'shift_id', 'INTEGER REFERENCES shifts(id) ON DELETE SET NULL');
+  add('punches', 'method', 'TEXT'); // 'gps', 'qr', 'qr+gps', 'none'
+  add('punches', 'place_label', 'TEXT');
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));

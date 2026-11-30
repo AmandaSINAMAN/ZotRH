@@ -12,6 +12,15 @@ const num = (x) => (x ? String(x).replace('.', ',') : '0');
 const euros = (c) => (c / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 
 let ME = null;
+// QR code de pointeuse scanné avec l'appareil photo : https://…/q/<code> → /?qr=<code>#/badger
+let QR_TOKEN = new URLSearchParams(location.search).get('qr');
+if (QR_TOKEN) history.replaceState(null, '', '/' + (location.hash || '#/badger'));
+
+const wazeUrl = (lat, lng) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`;
+const mapsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+/** Lien de guidage vers le lieu d'un créneau hors site. */
+const goLinks = (x) => (x.lat != null ? `<span class="go"><a href="${wazeUrl(x.lat, x.lng)}" target="_blank" rel="noopener">Y aller avec Waze</a> · <a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">Google Maps</a></span>` : '');
+const placeOf = (p) => (p.place_label ? `<span class="pill">📍 ${esc(p.place_label)}</span>` : '') + (p.method && p.method.startsWith('qr') ? ' <span class="pill ok">QR</span>' : '');
 
 async function api(method, url, body) {
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -134,7 +143,11 @@ const hmSigned = (m) => `${m < 0 ? '−' : '+'}${hhmm(Math.abs(m))}`;
 
 async function doPunch(s) {
   const pos = s.geoloc_mode === 'off' ? null : await locate(s.geoloc_mode === 'required');
-  return api('POST', '/api/punch', pos ? { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy } : {});
+  const body = pos ? { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy } : {};
+  if (QR_TOKEN) body.qr = QR_TOKEN;
+  const r = await api('POST', '/api/punch', body);
+  QR_TOKEN = null; // un scan = un badgeage
+  return r;
 }
 
 async function viewPunch(v) {
@@ -147,11 +160,13 @@ async function viewPunch(v) {
     <h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
     <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}
       ${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p>
+    ${QR_TOKEN ? '<div class="alert info">QR code de la pointeuse scanné : appuyez sur le bouton pour badger.</div>' : s.qr_mode === 'required' ? '<p class="small muted">Sur site : scannez le QR code de la pointeuse avec l\'appareil photo. En rendez-vous : badgez ici, sur le lieu prévu au planning.</p>' : ''}
     <p class="plan-today">${s.shifts_today.length ? `Votre planning : <strong>${s.shifts_today.map((x) => `${x.start_time}–${x.end_time}`).join(', ')}</strong>` : '<span class="muted">Pas de créneau planifié aujourd\'hui</span>'}
       ${s.extension_until ? ` · fin plus tardive acceptée jusqu'à <strong>${esc(s.extension_until)}</strong>` : ''}</p>
     <button id="pbtn" class="punch-btn ${isIn ? '' : 'out'}" ${s.cyclone_level === 'rouge' ? 'disabled' : ''}>
       ${isIn ? 'Arrivée' : 'Départ'}</button>
     <p id="pmsg" class="muted">${isIn ? '' : `Présent depuis <strong>${time(s.punches_today[s.punches_today.length - 1]?.ts || Date.now())}</strong> — `}Temps badgé terminé aujourd'hui : <strong>${hm(s.worked_minutes_today)}</strong></p>
+    ${s.shifts_today.filter((x) => x.lat != null).map((x) => `<div class="alert low place">📍 <strong>${esc(x.label || 'Rendez-vous')}</strong> ${x.start_time}–${x.end_time}<small>${esc(x.address || '')}</small>${goLinks(x)}</div>`).join('')}
     <div id="pask"></div>
     ${pendingEarly ? `<div class="alert low">Demande pour badger avant votre planning envoyée : en attente de l'accord de votre responsable.<small>${esc(pendingEarly.reason)}</small></div>` : ''}
     ${ext.map((r) => `<div class="alert ${r.status === 'approved' ? 'info' : r.status === 'refused' ? 'high' : 'low'}">Finir à ${esc(r.until_time)} : ${REQ_STATUS[r.status]}${r.decision_note ? `<small>${esc(r.decision_note)}</small>` : ''}</div>`).join('')}
@@ -161,7 +176,7 @@ async function viewPunch(v) {
       <p class="small muted">Sans justification, le pointage de la journée n'est pas validé.</p></div>` : ''}
     <div class="table-wrap"><table><tbody>${s.punches_today.map((p) => `<tr><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
       <td>${time(p.ts)}</td><td>${p.source === 'correction' ? '<span class="pill">corrigé</span>'
-        : p.in_zone ? '<span class="pill ok">sur site</span>' : '<span class="pill warn">hors zone</span>'}</td></tr>`).join('')}</tbody></table></div>
+        : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : '<span class="pill warn">hors zone</span>'}</td></tr>`).join('')}</tbody></table></div>
     ${!s.overtime_allowed && 'Notification' in window && Notification.permission === 'default' ? '<button class="ghost small" id="notif">Activer les rappels de fin de journée</button>' : ''}
     <p class="notice">${s.geoloc_mode === 'off' ? 'Badgeage sans géolocalisation.'
       : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu et seules la distance au site et la précision sont enregistrées."}</p>
@@ -307,11 +322,20 @@ async function viewPlanning(v) {
         const actual = r.actual_hours_by_day[d.date];
         return `<div class="dayline ${d.date === today() ? 'today' : ''}"><div class="dl-date"><strong>${DAYS[i]} ${d.date.slice(8)}</strong>${d.holiday ? `<span class="pill bad">férié</span>` : ''}</div>
           <div class="dl-body">${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absence validée' : 'Absence demandée'}</span>` : ''}
-          ${shifts.map((s) => `<div class="shift">${s.start_time}–${s.end_time}${s.break_minutes ? ` <small>pause ${s.break_minutes} min</small>` : ''}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}</div>`).join('')
+          ${shifts.map((s) => `<div class="shift ${s.published ? '' : 'draft'}">${s.start_time}–${s.end_time}${s.break_minutes ? ` <small>pause ${s.break_minutes} min</small>` : ''}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}
+            ${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}${goLinks(s)}${s.published ? '' : `<small class="warn-t">proposé — en attente d'accord</small><button type="button" class="ghost small" data-unprop="${s.id}">Retirer</button>`}</div>`).join('')
             || (leave ? '' : '<span class="muted small">Repos</span>')}
           ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div></div>`;
       }).join('')}
-      <p class="notice">Total prévu : <strong>${hhmm(data.rows[0]?.planned_minutes || 0)}</strong>. Seuls les créneaux publiés par votre responsable apparaissent ici.</p></div>` : ''}
+      <p class="notice">Total prévu : <strong>${hhmm(data.rows[0]?.planned_minutes || 0)}</strong>. Seuls les créneaux publiés par votre responsable et vos propositions apparaissent ici.</p></div>
+      <div class="card"><h2>Proposer un créneau</h2><p class="muted small">Rendez-vous client, salon, événement professionnel en soirée… Une fois accepté par votre responsable, il compte comme temps de travail et vous pourrez badger sur place.</p>
+      <form id="propf"><div class="grid">
+        <label>Objet<input name="label" required minlength="3" maxlength="80" placeholder="Soirée MEDEF, salon de l'apprentissage…"></label>
+        <label>Date<input type="date" name="date" required min="${today()}" value="${today()}"></label>
+        <label>Début<input type="time" name="start_time" required value="17:00"></label>
+        <label>Fin<input type="time" name="end_time" required value="22:00"></label>
+        <label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="0"></label>
+      </div>${placeFields({})}<button type="submit">Envoyer à mon responsable</button></form></div>` : ''}
     <div class="card" ${mgr ? '' : 'hidden'}><div class="table-wrap"><table class="plan">
       <thead><tr><th>Salarié</th>${data.days.map((d, i) => `<th class="${d.holiday ? 'hol' : ''}">${DAYS[i]} ${d.date.slice(8)}${d.holiday ? `<br><span class="pill bad" title="${esc(d.holiday)}">férié</span>` : ''}</th>`).join('')}</tr></thead>
       <tbody>${data.rows.map((r) => {
@@ -327,8 +351,8 @@ async function viewPlanning(v) {
             return `<td class="cell">
               ${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absent' : 'Absence demandée'}</span>` : ''}
               ${shifts.map((s) => `<button type="button" class="shift ${s.published ? '' : 'draft'}" ${mgr ? `data-sid="${s.id}"` : 'disabled'}>
-                ${s.start_time}–${s.end_time}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}
-                ${s.published ? '' : '<small>brouillon</small>'}</button>`).join('')}
+                ${s.start_time}–${s.end_time}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}
+                ${s.published ? '' : s.proposed_by ? '<small class="warn-t">proposé par le salarié</small>' : '<small>brouillon</small>'}</button>`).join('')}
               ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}
               ${mgr ? `<button type="button" class="add" data-emp="${e.id}" data-date="${d.date}" aria-label="Ajouter un créneau">+</button>` : ''}
             </td>`;
@@ -341,7 +365,12 @@ async function viewPlanning(v) {
   $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
   $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
   $('#now').addEventListener('click', () => go(today()));
-  if (!mgr) return;
+  if (!mgr) {
+    bindPlace($('#propf'));
+    onSubmit($('#propf'), async (d) => { await api('POST', '/api/shifts/propose', placeData(d)); toast('Proposition envoyée à votre responsable'); viewPlanning(v); });
+    v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
+    return;
+  }
   $('#pub').addEventListener('click', async () => { const r = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r.published} créneau(x) publié(s)`); viewPlanning(v); });
   $('#copy').addEventListener('click', async () => {
     if (!confirm('Copier tous les créneaux de la semaine précédente sur cette semaine ?')) return;
@@ -356,6 +385,47 @@ async function viewPlanning(v) {
   }));
 }
 
+// ---------------- Lieu d'un créneau hors site ----------------
+function placeFields(s) {
+  return `<fieldset class="place-f"><legend>Lieu hors site (facultatif) — pour badger sur place et lancer le guidage</legend>
+    <div class="row"><input name="address" maxlength="200" placeholder="Adresse ou lieu : Domaine des Palmiers, Sainte-Marie…" value="${esc(s.address || '')}" style="flex:1;min-width:200px" data-allow-empty="1">
+      <button type="button" class="ghost" data-geo>Rechercher</button><button type="button" class="ghost" data-here>Ma position</button></div>
+    <div class="geo-res"></div>
+    <input type="hidden" name="lat" value="${s.lat ?? ''}" data-allow-empty="1"><input type="hidden" name="lng" value="${s.lng ?? ''}" data-allow-empty="1">
+    <p class="small muted geo-cur">${s.lat != null ? `Position enregistrée (${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}) ${goLinks(s)}` : 'Aucune position : le badgeage se fera sur un site de l\'entreprise.'}</p>
+    <p class="small muted">Astuce : vous pouvez aussi coller des coordonnées copiées depuis Google Maps (ex. -20.9012, 55.5487) puis « Rechercher ».</p></fieldset>`;
+}
+function bindPlace(form) {
+  if (!form) return;
+  const set = (lat, lng, label) => {
+    form.elements.lat.value = lat; form.elements.lng.value = lng;
+    if (label) form.elements.address.value = label;
+    form.querySelector('.geo-cur').innerHTML = `Position retenue (${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}) ${goLinks({ lat, lng })}`;
+    form.querySelector('.geo-res').innerHTML = '';
+  };
+  form.querySelector('[data-geo]').addEventListener('click', async () => {
+    const text = form.elements.address.value.trim();
+    const m = /^\s*(-?\d{1,2}\.\d+)\s*[,; ]\s*(-?\d{1,3}\.\d+)\s*$/.exec(text);
+    if (m) return set(Number(m[1]), Number(m[2]));
+    try {
+      const list = await api('GET', `/api/geocode?q=${encodeURIComponent(text)}`);
+      form.querySelector('.geo-res').innerHTML = list.map((x, i) => `<button type="button" class="ghost small" data-pick="${i}">${esc(x.label)}</button>`).join(' ') || '<span class="small muted">Aucun résultat : essayez avec la commune, ou « Ma position ».</span>';
+      form.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => { const x = list[Number(b.dataset.pick)]; set(x.lat, x.lng, x.label); }));
+    } catch (e) { toast(e.message); }
+  });
+  form.querySelector('[data-here]').addEventListener('click', async () => {
+    try { const p = await locate(true); set(p.coords.latitude, p.coords.longitude); } catch (e) { toast(e.message); }
+  });
+}
+function placeData(d) {
+  const out = { ...d };
+  out.lat = d.lat === '' || d.lat == null ? null : Number(d.lat);
+  out.lng = d.lng === '' || d.lng == null ? null : Number(d.lng);
+  if (out.lat == null) { out.lat = null; out.lng = null; }
+  if (!d.address) out.address = null;
+  return out;
+}
+
 function shiftForm(v, data, sites, s) {
   const f = $('#shf');
   f.innerHTML = `<div class="card"><h2>${s.id ? 'Modifier le créneau' : 'Nouveau créneau'}</h2><form id="sform"><div class="grid">
@@ -366,12 +436,14 @@ function shiftForm(v, data, sites, s) {
     <label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="${esc(s.break_minutes ?? 0)}"></label>
     <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((x) => `<option value="${x.id}" ${x.id === s.site_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
     <label>Mission / note<input name="label" maxlength="80" value="${esc(s.label)}" placeholder="Salon, accueil, JPO…"></label>
-  </div><div class="row"><button type="submit">Enregistrer</button>
+  </div>${placeFields(s)}<div class="row"><button type="submit">Enregistrer</button>
     ${s.id ? '<button type="button" class="ghost" id="sdel">Supprimer</button>' : ''}
     <button type="button" class="ghost" id="sclose">Fermer</button></div></form></div>`;
   f.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#sclose').addEventListener('click', () => { f.innerHTML = ''; });
+  bindPlace($('#sform'));
   onSubmit($('#sform'), async (d) => {
+    d = placeData(d);
     d.employee_id = Number(d.employee_id); d.site_id = d.site_id ? Number(d.site_id) : null;
     await api(s.id ? 'PUT' : 'POST', s.id ? `/api/shifts/${s.id}` : '/api/shifts', d);
     toast('Créneau enregistré (brouillon)'); viewPlanning(v);
@@ -673,7 +745,7 @@ async function viewMyTime(v, employeeId) {
       <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
       <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
-          : p.in_zone ? '<span class="pill ok">sur site</span>' : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
+          : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
     </table></div></div>`;
   if ($('#adj')) onSubmit($('#adj'), async (d) => { await api('POST', '/api/rcc/adjust', { employee_id: Number(employeeId), minutes: Math.round(d.minutes), note: d.note }); toast('Compteur ajusté'); viewMyTime(v, employeeId); });
 }
@@ -698,7 +770,7 @@ function attendanceDays(row, mgr) {
 // ---------------- Prévu / réalisé (responsables) ----------------
 let ATT_WEEK = null;
 async function viewAttendance(v) {
-  const [data, reqs] = await Promise.all([api('GET', `/api/attendance?week=${ATT_WEEK || today()}`), api('GET', '/api/time-requests?status=pending')]);
+  const [data, reqs, props] = await Promise.all([api('GET', `/api/attendance?week=${ATT_WEEK || today()}`), api('GET', '/api/time-requests?status=pending'), api('GET', '/api/shifts/proposals')]);
   ATT_WEEK = data.week;
   const free = data.punch_mode === 'free';
   const monthLbl = monthLabel(data.rows[0]?.month);
@@ -710,6 +782,11 @@ async function viewAttendance(v) {
         ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
         <div class="row"><button data-rq="${r.id}" data-s="approved">Accepter</button><button class="ghost" data-rq="${r.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Aucune demande.</p>'}
       <p class="small muted">Refuser une fin plus tardive déclenche le rappel « allez vous reposer » sur le téléphone du salarié à l'heure prévue.</p></div>
+    ${props.length ? `<div class="card"><h2>Créneaux proposés par les salariés (${props.length})</h2>
+      ${props.map((p) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(p.first_name)} ${esc(p.last_name)}</strong> — ${esc(p.label || '')}, le ${fr(p.date)} de ${p.start_time} à ${p.end_time}
+        <small>${p.address ? `📍 ${esc(p.address)} ` : ''}${goLinks(p)}</small></div>
+        <div class="row"><button data-pa="${p.id}">Accepter</button><button class="ghost" data-pr="${p.id}">Refuser</button></div></div>`).join('')}
+      <p class="small muted">Accepté, le créneau compte comme temps de travail ; le salarié badge sur le lieu indiqué. Vérifiez le planning : au-delà de 10 h dans la journée, un accord collectif est nécessaire.</p></div>` : ''}
     <div class="card row" style="justify-content:space-between">
       <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button><strong>Semaine du ${fr(data.week)} au ${fr(addDaysStr(data.week, 6))}</strong>
         <button class="ghost" id="next" aria-label="Semaine suivante">▶</button><button class="ghost" id="now">Aujourd'hui</button></div>
@@ -733,6 +810,8 @@ async function viewAttendance(v) {
     const note = b.dataset.s === 'refused' ? prompt('Motif du refus (facultatif)') : null;
     try { await api('POST', `/api/time-requests/${b.dataset.rq}/decide`, { status: b.dataset.s, note }); router(); } catch (e) { toast(e.message); }
   }));
+  v.querySelectorAll('[data-pa]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/shifts/${b.dataset.pa}/approve`); toast('Créneau accepté'); router(); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-pr]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Refuser et supprimer ce créneau proposé ?')) return; try { await api('DELETE', `/api/shifts/${b.dataset.pr}`); router(); } catch (e) { toast(e.message); } }));
   const validate = async (items) => { try { const r = await api('POST', '/api/attendance/validate', { items }); toast(`${r.validated} validation(s) enregistrée(s)`); router(); } catch (e) { toast(e.message); } };
   v.querySelectorAll('[data-vd]').forEach((b) => b.addEventListener('click', () => {
     const r = data.rows.find((x) => x.employee.id === Number(b.dataset.vd));
@@ -1039,6 +1118,7 @@ async function viewSettings(v) {
         <option value="validation" ${c.punch_mode === 'validation' ? 'selected' : ''}>Validation systématique de chaque écart</option></select></label>
       <label>Tolérance avant retard ou écart (minutes)<input type="number" name="punch_tolerance_min" min="0" max="30" value="${c.punch_tolerance_min}"></label>
       <label>Mise en garde à partir de … retards dans le mois<input type="number" name="late_warning_threshold" min="1" max="31" value="${c.late_warning_threshold}"></label>
+      <label>Pointeuse QR code sur site<select name="qr_mode">${[['off', 'Désactivée (position seule)'], ['optional', 'Facultative'], ['required', 'Obligatoire sur site (QR + position)']].map(([k, l]) => `<option value="${k}" ${k === c.qr_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>CP acquis par mois (jours ouvrables)<input type="number" name="cp_per_month" step="0.01" min="0" max="5" value="${c.cp_per_month}"></label>
     </div>
     <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
@@ -1056,7 +1136,7 @@ async function viewSettings(v) {
     </div><button type="submit">Enregistrer</button></form>
     <p class="notice">Avant d'activer la géolocalisation : informez chaque salarié par écrit, inscrivez le traitement au registre RGPD et consultez le CSE s'il existe. La position n'est lue qu'au moment du badgeage.</p></div>
     <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
-      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td><button class="ghost" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucun site</td></tr>'}</tbody></table></div>
+      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucun site</td></tr>'}</tbody></table></div>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
         <label>Adresse<input name="address"></label>
@@ -1090,6 +1170,11 @@ async function viewSettings(v) {
   $('#here').addEventListener('click', async () => {
     try { const p = await locate(true); $('#sf').lat.value = p.coords.latitude.toFixed(6); $('#sf').lng.value = p.coords.longitude.toFixed(6); } catch (e) { toast(e.message); }
   });
+  v.querySelectorAll('[data-qr]').forEach((b) => b.addEventListener('click', () => window.open(`/api/sites/${b.dataset.qr}/qr-poster`, '_blank', 'noopener')));
+  v.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Générer un nouveau QR code ? L\'affiche actuelle ne fonctionnera plus : il faudra imprimer la nouvelle.')) return;
+    await api('POST', `/api/sites/${b.dataset.rot}/qr/rotate`); toast('Nouveau QR code généré : imprimez la nouvelle affiche');
+  }));
   v.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm('Supprimer ce site ?')) return; await api('DELETE', `/api/sites/${b.dataset.del}`); router();
   }));

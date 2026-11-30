@@ -179,3 +179,11 @@ table.att-grid td.who { min-width: 150px; } table.att-grid td.who a { text-decor
 .org-card a { font-size: .85rem; overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .org-card span { color: var(--warn); } }
 table.att-grid td.attc { min-width: 84px; padding: 6px; } table.att-grid button.small { padding: 4px 8px; font-size: .8rem; white-space: nowrap; }
+
+/* Lieu hors site, guidage */
+.place-f { border: 1px dashed var(--line); border-radius: var(--radius); padding: 10px 12px; margin: 10px 0; }
+.place-f legend { font-size: .85rem; color: var(--marron); padding: 0 6px; }
+.geo-res { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.go { display: block; font-size: .8rem; margin-top: 2px; } .go a { font-weight: 600; }
+.alert.place { text-align: left; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .place-f legend { color: var(--warn); } }
