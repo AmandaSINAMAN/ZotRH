@@ -14,6 +14,7 @@ const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/
 const { encryptBuffer, decryptBuffer, sha256 } = require('./lib/secret');
 const fs = require('node:fs');
 const bridge = require('./lib/bridge');
+const { parseDsn } = require('./lib/dsn');
 const R = require('./lib/reunion');
 
 const SESSION_DAYS = 7;
@@ -1062,6 +1063,70 @@ function createApp(db, opts = {}) {
 
   // Retour depuis la banque : ce n'est pas une preuve de paiement, le statut est relu chez Bridge.
   app.get('/bridge/retour', (req, res) => res.redirect('/#/virements'));
+
+  // ---------- Contrôle DSN ----------
+  // La DSN déposée par le gestionnaire de paie est comparée aux fiches ZotRH. Le fichier n'est pas
+  // conservé ; seules des données de contrat sont renvoyées (jamais NIR, naissance ni adresse).
+  const normName = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z]/g, '');
+
+  app.post('/api/dsn/check', auth, role('admin'), express.text({ type: () => true, limit: '5mb' }), (req, res) => {
+    let parsed;
+    try { parsed = parseDsn(req.body); } catch (e) { throw bad(e.message); }
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const d = parsed.declaration;
+    const warnings = [];
+    if (c.siret && d.siren && c.siret.slice(0, 9) !== d.siren) warnings.push(`Cette DSN concerne le SIREN ${d.siren}, différent de celui de l'entreprise (${c.siret.slice(0, 9)})`);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', c.id);
+    const rows = parsed.employees.map((x) => {
+      const byMat = x.matricule && emps.filter((e) => e.matricule && e.matricule === x.matricule);
+      const byName = emps.filter((e) => normName(e.last_name) === normName(x.last_name) && normName(e.first_name) === normName(x.first_name));
+      const e = byMat?.length === 1 ? byMat[0] : byName.length === 1 ? byName[0] : null;
+      const issues = [], fix = {};
+      if (!e) issues.push('Salarié présent dans la DSN mais absent de ZotRH');
+      else {
+        if (!e.matricule && x.matricule) { issues.push(`Matricule à renseigner : ${x.matricule}`); fix.matricule = x.matricule; }
+        if (x.contract_type !== 'AUTRE' && e.contract_type !== x.contract_type) {
+          issues.push(`Contrat : ${e.contract_type} dans ZotRH, ${x.contract_type} dans la DSN`); fix.contract_type = x.contract_type;
+        }
+        if (x.start_date && e.start_date !== x.start_date) { issues.push(`Début du contrat : ${e.start_date} dans ZotRH, ${x.start_date} dans la DSN`); fix.start_date = x.start_date; }
+        if ((x.end_date || null) !== (e.end_date || null) && x.contract_type !== 'CDI') {
+          issues.push(`Fin de contrat : ${e.end_date || 'aucune'} dans ZotRH, ${x.end_date || 'aucune'} dans la DSN`); if (x.end_date) fix.end_date = x.end_date;
+        }
+        if (x.end) issues.push(`Sortie déclarée le ${x.end.date} (${x.end.reason})${e.active ? ' : salarié encore actif dans ZotRH' : ''}`);
+        if (x.end && e.active) fix.active = 0;
+      }
+      return {
+        name: `${x.last_name || x.birth_name || ''} ${x.first_name || ''}`.trim(), matricule: x.matricule, employee_id: e?.id || null,
+        dsn: { contract_type: x.contract_type, start_date: x.start_date, end_date: x.end_date, job_title: x.job_title,
+          classification: x.contracts.at(-1)?.classification || null, gross_cents: x.gross_cents, net_paid_cents: x.net_paid_cents },
+        issues, fix: Object.keys(fix).length ? fix : null,
+      };
+    });
+    audit(req, 'dsn.check', { month: d.month, nic: d.nic, type: d.type, employees: rows.length, issues: rows.filter((r) => r.issues.length).length });
+    res.json({ declaration: d, warnings, rows });
+  });
+
+  app.post('/api/dsn/apply', auth, role('admin'), (req, res) => {
+    const updates = (req.body || {}).updates;
+    if (!Array.isArray(updates)) throw bad('Corrections attendues');
+    const allowed = ['matricule', 'contract_type', 'start_date', 'end_date', 'active'];
+    let n = 0;
+    db.exec('BEGIN');
+    try {
+      for (const u of updates) {
+        const cur = ownEmployee(req, u.employee_id);
+        const patch = Object.fromEntries(Object.entries(u.fix || {}).filter(([k]) => allowed.includes(k)));
+        if (!Object.keys(patch).length) continue;
+        const e = validateEmployee(patch, cur);
+        q.run('UPDATE employees SET matricule=?, contract_type=?, start_date=?, end_date=?, active=? WHERE id=?',
+          e.matricule ?? null, e.contract_type, e.start_date, e.end_date ?? null, e.active ? 1 : 0, cur.id);
+        n++;
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'dsn.apply', { updated: n });
+    res.json({ updated: n });
+  });
 
   // ---------- Alertes RH ----------
   app.get('/api/alerts', auth, role('admin', 'manager'), (req, res) => {

@@ -109,6 +109,10 @@ table.plan td.cell { min-width: 118px; white-space: normal; }
 .comments .cform { margin-top: 8px; } .comments .cform input { margin-top: 0; }
 button.tiny { padding: 0 6px; font-size: .75rem; }
 
+.btnlike { display: inline-block; padding: 9px 15px; border-radius: 8px; border: 1px solid var(--accent); color: var(--accent); font-weight: 600; cursor: pointer; }
+.btnlike:hover { background: var(--bordeaux-soft); }
+.ghost-file { margin: 0; }
+
 /* Connexion */
 .auth-wrap { min-height: 560px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 0; max-width: 1000px; margin: 16px auto; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
 .auth-hero { background: linear-gradient(160deg, var(--noir) 0%, var(--bordeaux-dark) 60%, var(--marron) 100%); color: #fff; padding: 40px 32px; display: flex; flex-direction: column; justify-content: space-between; }

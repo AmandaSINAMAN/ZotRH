@@ -33,6 +33,7 @@ Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé
 | Variables de paie | Période paramétrable (26 → 25 par défaut), export CSV (séparateur `;`, décimales à virgule) pour le gestionnaire de paie. |
 | Virements | Saisie des nets à payer, génération d'un fichier SEPA pain.001.001.03 (catégorie SALA) à importer en virement groupé dans la banque. IBAN contrôlés (clé 97). |
 | Banque connectée | Via Bridge (prestataire agréé d'initiation de paiement) : la RH choisit sa banque parmi celles qui acceptent le virement groupé, clique sur « Payer les salaires », valide dans sa banque ; ZotRH suit le statut (créé, validé, exécuté, refusé). Un seul paiement actif par mois. Le fichier SEPA reste disponible pour les autres banques. |
+| Contrôle DSN | Importez la DSN mensuelle (fichier texte Openpaye ou autre) : ZotRH compare chaque salarié déclaré avec sa fiche (matricule, type de contrat, dates, sorties) et propose les corrections, à appliquer d'un clic. Le fichier n'est jamais conservé ; NIR, date de naissance et adresse ne sont pas lus. |
 | Alertes RH | Fin de CDD/apprentissage/stage, visite d'information et de prévention (3 mois, 2 mois pour un apprenti), CDD sans motif, mutuelle à traiter ou dispense sans justificatif, IBAN manquant, anomalies de badgeage, congés en attente, jours fériés à venir. |
 | Spécificités Réunion | Fuseau UTC+4, jours fériés dont le 20 décembre, alerte cyclonique (bandeau ; badgeage suspendu en alerte rouge). |
 

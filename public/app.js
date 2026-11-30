@@ -605,7 +605,9 @@ async function viewEmployees(v) {
   const admin = ME.user.role === 'admin';
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
   v.innerHTML = `<h1>Salariés</h1>
-    ${admin ? '<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button></div><div id="form"></div>' : ''}
+    ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
+      <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
+      <div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th><th></th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}</td>
@@ -619,6 +621,32 @@ async function viewEmployees(v) {
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites));
+  $('#dsnfile').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      const r = await fetch('/api/dsn/check', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: await f.text() });
+      const data = await r.json(); if (!r.ok) throw new Error(data.error);
+      showDsn(data);
+    } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+  });
+  function showDsn(data) {
+    const d = data.declaration, withIssues = data.rows.filter((r) => r.issues.length);
+    $('#dsnres').innerHTML = `<div class="card"><h2>Contrôle DSN — ${esc(d.month || '')}, établissement ${esc(d.nic || '?')} (${esc(d.type || '')})</h2>
+      <p class="small muted">Logiciel : ${esc(d.software || '?')} · convention ${esc(d.idcc || '?')} · ${data.rows.length} salarié(s) déclaré(s), ${withIssues.length} avec écart. Le fichier n'est pas conservé.</p>
+      ${data.warnings.map((w) => `<div class="alert high">${esc(w)}</div>`).join('')}
+      ${data.rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>Salarié (DSN)</th><th>Contrat DSN</th><th>Écarts avec ZotRH</th></tr></thead><tbody>
+      ${data.rows.map((r, i) => `<tr><td>${r.fix ? `<input type="checkbox" data-fix="${i}" checked style="width:auto">` : ''}</td>
+        <td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">matricule ${esc(r.matricule || '—')}</small></td>
+        <td>${esc(r.dsn.contract_type)}<small class="muted" style="display:block">${fr(r.dsn.start_date || '')}${r.dsn.end_date ? ` → ${fr(r.dsn.end_date)}` : ''}</small></td>
+        <td style="white-space:normal">${r.issues.length ? r.issues.map((x) => `<div>• ${esc(x)}</div>`).join('') : '<span class="pill ok">conforme</span>'}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${data.rows.some((r) => r.fix) ? '<button id="dsnapply">Appliquer les corrections cochées</button>' : ''}` : '<p class="muted">DSN « néant » : aucun salarié déclaré sur cet établissement.</p>'}
+      <p class="notice">Les salariés « absents de ZotRH » sont à créer à la main. Une sortie déclarée passe le salarié en « sorti ». Vérifiez toujours un écart avant de l'appliquer : c'est peut-être la DSN qu'il faut faire corriger par votre gestionnaire de paie.</p></div>`;
+    $('#dsnapply')?.addEventListener('click', async () => {
+      const updates = [...document.querySelectorAll('[data-fix]:checked')].map((c) => data.rows[Number(c.dataset.fix)]).map((r) => ({ employee_id: r.employee_id, fix: r.fix }));
+      try { const r = await api('POST', '/api/dsn/apply', { updates }); toast(`${r.updated} fiche(s) mise(s) à jour`); router(); } catch (e) { toast(e.message); }
+    });
+  }
   v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites)));
 }
 
