@@ -705,7 +705,12 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
         <td class="num"><input name="n${r.employee_id}" inputmode="decimal" style="max-width:140px;text-align:right" value="${r.net_cents != null ? (r.net_cents / 100).toFixed(2).replace('.', ',') : ''}"></td></tr>`).join('')}</tbody>
       <tfoot><tr><th colspan="2">Total enregistré</th><th class="num">${euros(total)}</th></tr></tfoot>
     </table></div><button type="submit">Enregistrer les montants</button></form></div>
-    <div class="card"><h2>Générer l'ordre de virement</h2><form id="sf" class="row">
+    ${ME.company.bank_provider_id ? `<div class="card"><h2>Payer via ma banque (${esc(ME.company.bank_provider_name)})</h2>
+      <p class="muted small">ZotRH prépare le virement groupé ; vous êtes redirigé(e) vers votre banque pour le valider (code ou empreinte). Les salaires partent du compte de l'entreprise directement vers ceux des salariés.</p>
+      <form id="bp" class="row"><label style="margin:0">Date d'exécution<input type="date" name="executionDate" value="${today()}"></label>
+        <button type="submit" class="secondary" ${total ? '' : 'disabled'}>Payer les salaires (${euros(total)})</button></form>
+      <div id="bplist" class="small"></div></div>` : ''}
+    <div class="card"><h2>${ME.company.bank_provider_id ? 'Ou générer le fichier de virement' : "Générer l'ordre de virement"}</h2><form id="sf" class="row">
       <label style="margin:0">Date d'exécution souhaitée<input type="date" name="executionDate" required value="${today()}"></label>
       <button type="submit" ${total ? '' : 'disabled'}>Télécharger le fichier SEPA</button></form>
       <p class="notice">Le fichier (format pain.001, catégorie « salaires ») s'importe dans l'espace « virements groupés » de votre banque. Vérifiez le total avant de valider dans la banque.</p></div>`;
@@ -714,6 +719,17 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
     const items = rows.map((r) => ({ employee_id: r.employee_id, net: d[`n${r.employee_id}`] ?? null }));
     await api('PUT', `/api/payroll/${period}`, { items }); toast('Montants enregistrés'); viewPayroll(v, period);
   });
+  if (ME.company.bank_provider_id) {
+    api('GET', `/api/payroll/${period}/bank-payments`).then((list) => {
+      $('#bplist').innerHTML = list.map((bp) => `<div class="alert ${bp.status === 'ACSC' ? 'info' : bp.status === 'RJCT' ? 'high' : 'low'}">
+        ${bp.count} virement(s), ${euros(bp.total_cents)} — <strong>${esc(bp.status_label)}</strong><small>Préparé le ${dateTime(bp.created_at + 'Z')}</small></div>`).join('');
+    }).catch(() => {});
+    onSubmit($('#bp'), async (d) => {
+      if (!confirm(`Préparer le virement de ${euros(total)} et l'ouvrir dans votre banque ?`)) return;
+      const r = await api('POST', `/api/payroll/${period}/bank-payment`, d);
+      window.location.href = r.consent_url;
+    });
+  }
   onSubmit($('#sf'), async (d) => {
     const res = await fetch(`/api/payroll/${period}/sepa`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
     if (!res.ok) throw new Error((await res.json()).error);
@@ -730,6 +746,10 @@ async function viewSettings(v) {
   v.innerHTML = `<h1>Paramètres</h1>
     <div class="card"><h2>Alerte cyclonique</h2><p class="muted small">En alerte rouge, le badgeage est suspendu et un bandeau prévient tous les salariés.</p>
       <div class="row">${['none', 'vigilance', 'orange', 'rouge'].map((l) => `<button class="${l === c.cyclone_level ? '' : 'ghost'} ${l === 'rouge' ? 'danger' : ''}" data-cy="${l}">${{ none: 'Aucune', vigilance: 'Vigilance', orange: 'Orange', rouge: 'Rouge' }[l]}</button>`).join('')}</div></div>
+    ${c.bank_connect_available ? `<div class="card"><h2>Banque connectée</h2>
+      <p class="muted small">Choisissez la banque du compte qui paie les salaires pour les virer en un clic depuis ZotRH (via Bridge, prestataire agréé). Vous validez chaque paiement dans votre application bancaire ; l'argent ne transite jamais par ZotRH. Seules les banques qui acceptent le virement groupé sont proposées : sinon, utilisez le fichier SEPA.</p>
+      <div class="row"><select id="bank" style="max-width:420px"><option value="">— Aucune (fichier SEPA uniquement) —</option></select><button class="ghost" id="bank-save">Enregistrer</button></div>
+      <p class="small" id="bank-cur">${c.bank_provider_name ? `Banque actuelle : <strong>${esc(c.bank_provider_name)}</strong>` : ''}</p></div>` : ''}
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
       <label>SIRET<input name="siret" value="${esc(c.siret)}"></label>
@@ -750,6 +770,14 @@ async function viewSettings(v) {
         <label>Longitude<input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
         <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
       </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
+  if (c.bank_connect_available) {
+    api('GET', '/api/bank/providers').then((list) => {
+      $('#bank').insertAdjacentHTML('beforeend', list.map((p) => `<option value="${p.id}" ${p.id === c.bank_provider_id ? 'selected' : ''}>${esc(p.name)}${p.max_transactions ? ` — jusqu'à ${p.max_transactions} salaires par ordre` : ''}${p.sandbox ? ' (test)' : ''}</option>`).join(''));
+    }).catch((e) => { $('#bank-cur').textContent = e.message; });
+    $('#bank-save').addEventListener('click', async () => {
+      try { await api('PUT', '/api/bank/provider', { provider_id: Number($('#bank').value) || null }); toast('Banque enregistrée'); ME = null; router(); } catch (e) { toast(e.message); }
+    });
+  }
   v.querySelectorAll('[data-cy]').forEach((b) => b.addEventListener('click', async () => {
     if (b.dataset.cy === 'rouge' && !confirm('Passer en alerte rouge ? Le badgeage sera suspendu pour tous.')) return;
     await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();

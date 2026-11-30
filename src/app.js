@@ -13,6 +13,7 @@ const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
 const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
 const { encryptBuffer, decryptBuffer, sha256 } = require('./lib/secret');
 const fs = require('node:fs');
+const bridge = require('./lib/bridge');
 const R = require('./lib/reunion');
 
 const SESSION_DAYS = 7;
@@ -25,7 +26,8 @@ const bad = (msg) => new HttpError(400, msg);
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const isPeriod = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 
-function createApp(db) {
+function createApp(db, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '200kb' }));
@@ -145,7 +147,10 @@ function createApp(db) {
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
     };
-    if (full) { out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic; }
+    if (full) {
+      out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
+      out.bank_provider_id = c.bank_provider_id; out.bank_provider_name = c.bank_provider_name; out.bank_connect_available = bridge.configured();
+    }
     return out;
   }
 
@@ -986,6 +991,77 @@ function createApp(db) {
     if (c.user_id !== req.user.id) audit(req, 'comment.moderate', { id: c.id });
     res.json({ ok: true });
   });
+
+  // ---------- Banque connectée (Bridge) ----------
+  app.get('/api/bank/providers', auth, role('admin'), async (req, res, next) => {
+    try { res.json(await bridge.bulkProviders(fetchImpl)); } catch (err) { next(err); }
+  });
+
+  app.put('/api/bank/provider', auth, role('admin'), async (req, res, next) => {
+    try {
+      const id = Number((req.body || {}).provider_id);
+      if (!id) {
+        q.run('UPDATE companies SET bank_provider_id = NULL, bank_provider_name = NULL WHERE id = ?', req.user.company_id);
+        return res.json({ ok: true });
+      }
+      const p = (await bridge.bulkProviders(fetchImpl)).find((x) => x.id === id);
+      if (!p) throw bad("Cette banque ne permet pas le virement groupé via Bridge : utilisez le fichier SEPA");
+      q.run('UPDATE companies SET bank_provider_id = ?, bank_provider_name = ? WHERE id = ?', p.id, p.name, req.user.company_id);
+      audit(req, 'bank.provider', { id: p.id, name: p.name });
+      res.json({ ok: true, provider: p });
+    } catch (err) { next(err); }
+  });
+
+  app.post('/api/payroll/:period/bank-payment', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = req.params.period;
+      if (!isPeriod(period)) throw bad('Période invalide');
+      const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+      if (!c.bank_provider_id) throw bad('Choisissez d’abord votre banque dans les paramètres');
+      const exec = (req.body || {}).executionDate;
+      if (exec && !isDate(exec)) throw bad("Date d'exécution invalide");
+      const rows = q.all(`SELECT e.*, p.net_cents FROM payroll_nets p JOIN employees e ON e.id = p.employee_id
+        WHERE p.company_id = ? AND p.period = ? AND p.net_cents > 0 ORDER BY e.last_name`, c.id, period);
+      if (!rows.length) throw bad('Aucun net à payer enregistré pour ce mois');
+      const missing = rows.filter((r) => !r.iban_enc).map((r) => `${r.first_name} ${r.last_name}`);
+      if (missing.length) throw bad(`IBAN manquant : ${missing.join(', ')}`);
+      const max = (await bridge.bulkProviders(fetchImpl)).find((x) => x.id === c.bank_provider_id)?.max_transactions;
+      if (max && rows.length > max) throw bad(`Votre banque accepte ${max} virements par ordre : utilisez le fichier SEPA`);
+      const pending = q.get(`SELECT * FROM bank_payments WHERE company_id = ? AND period = ? AND status NOT IN ('RJCT','CANC')`, c.id, period);
+      if (pending) throw bad(`Un paiement des salaires de ce mois existe déjà (statut ${pending.status})`);
+      const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+      const pr = await bridge.createSalaryPayment({
+        company: c, providerId: c.bank_provider_id, callbackUrl: `${origin}/bridge/retour`, period, executionDate: exec,
+        payments: rows.map((r) => ({ firstName: r.first_name, lastName: r.last_name, iban: decrypt(r.iban_enc),
+          amountCents: r.net_cents, ref: `SAL-${period}-${r.id}` })),
+      }, fetchImpl);
+      const total = rows.reduce((s, r) => s + r.net_cents, 0);
+      q.run(`INSERT INTO bank_payments (company_id, period, provider_id, bridge_id, status, count, total_cents, created_by)
+        VALUES (?,?,?,?,?,?,?,?)`, c.id, period, c.bank_provider_id, String(pr.id), pr.status || 'CREA', rows.length, total, req.user.id);
+      audit(req, 'bank.payment.create', { period, count: rows.length, total_cents: total, bridge_id: String(pr.id) });
+      res.status(201).json({ consent_url: pr.consent_url, count: rows.length, total_cents: total });
+    } catch (err) { next(err); }
+  });
+
+  app.get('/api/payroll/:period/bank-payments', auth, role('admin'), async (req, res, next) => {
+    try {
+      const list = q.all('SELECT * FROM bank_payments WHERE company_id = ? AND period = ? ORDER BY id DESC', req.user.company_id, req.params.period);
+      for (const bp of list.filter((x) => !['ACSC', 'RJCT', 'CANC'].includes(x.status))) {
+        try {
+          const pr = await bridge.getPaymentRequest(bp.bridge_id, fetchImpl);
+          if (pr.status && pr.status !== bp.status) {
+            q.run("UPDATE bank_payments SET status = ?, updated_at = datetime('now') WHERE id = ?", pr.status, bp.id);
+            bp.status = pr.status;
+          }
+          bp.transactions = (pr.transactions || []).map((t) => ({ ref: t.client_reference, status: t.status, amount: t.amount }));
+        } catch { /* statut conservé ; nouvel essai au prochain affichage */ }
+      }
+      res.json(list.map((bp) => ({ ...bp, status_label: bridge.STATUS_LABELS[bp.status] || bp.status })));
+    } catch (err) { next(err); }
+  });
+
+  // Retour depuis la banque : ce n'est pas une preuve de paiement, le statut est relu chez Bridge.
+  app.get('/bridge/retour', (req, res) => res.redirect('/#/virements'));
 
   // ---------- Alertes RH ----------
   app.get('/api/alerts', auth, role('admin', 'manager'), (req, res) => {

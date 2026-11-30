@@ -180,6 +180,20 @@ CREATE TABLE IF NOT EXISTS post_comments (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS bank_payments (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  provider_id INTEGER NOT NULL,
+  bridge_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  total_cents INTEGER NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -207,6 +221,9 @@ function migrate(db) {
   // Date à laquelle le salarié a été informé du bulletin électronique (écran de première connexion)
   if (!cols.has('ebulletin_info_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_info_at TEXT');
   if (!cols.has('ebulletin_choice_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_choice_at TEXT');
+  const ccols = new Set(db.prepare('PRAGMA table_info(companies)').all().map((c) => c.name));
+  if (!ccols.has('bank_provider_id')) db.exec('ALTER TABLE companies ADD COLUMN bank_provider_id INTEGER');
+  if (!ccols.has('bank_provider_name')) db.exec('ALTER TABLE companies ADD COLUMN bank_provider_name TEXT');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
   // Action demandée au salarié sur un document : accusé de réception ('ack') ou signature ('sign')
   if (!dcols.has('action')) db.exec("ALTER TABLE documents ADD COLUMN action TEXT CHECK (action IN ('ack','sign'))");

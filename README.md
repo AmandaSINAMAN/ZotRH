@@ -32,8 +32,16 @@ Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé
 | Congés | Demande, validation, décompte en jours ouvrables (lundi au samedi, hors fériés), contrôle du solde. |
 | Variables de paie | Période paramétrable (26 → 25 par défaut), export CSV (séparateur `;`, décimales à virgule) pour le gestionnaire de paie. |
 | Virements | Saisie des nets à payer, génération d'un fichier SEPA pain.001.001.03 (catégorie SALA) à importer en virement groupé dans la banque. IBAN contrôlés (clé 97). |
+| Banque connectée | Via Bridge (prestataire agréé d'initiation de paiement) : la RH choisit sa banque parmi celles qui acceptent le virement groupé, clique sur « Payer les salaires », valide dans sa banque ; ZotRH suit le statut (créé, validé, exécuté, refusé). Un seul paiement actif par mois. Le fichier SEPA reste disponible pour les autres banques. |
 | Alertes RH | Fin de CDD/apprentissage/stage, visite d'information et de prévention (3 mois, 2 mois pour un apprenti), CDD sans motif, mutuelle à traiter ou dispense sans justificatif, IBAN manquant, anomalies de badgeage, congés en attente, jours fériés à venir. |
 | Spécificités Réunion | Fuseau UTC+4, jours fériés dont le 20 décembre, alerte cyclonique (bandeau ; badgeage suspendu en alerte rouge). |
+
+## Configuration de la banque connectée
+
+Variables d'environnement du serveur : `BRIDGE_CLIENT_ID`, `BRIDGE_CLIENT_SECRET` (jamais dans le dépôt), `PUBLIC_URL`
+(adresse publique de ZotRH, pour le retour depuis la banque). Sans elles, seul le fichier SEPA est proposé.
+Dans un environnement qui passe par un proxy HTTPS, lancer Node avec `NODE_USE_ENV_PROXY=1`.
+Côté Bridge : activer « Bank payment » sur l'application, demander l'activation du paiement groupé, déclarer le domaine de retour.
 
 ## Sécurité
 
