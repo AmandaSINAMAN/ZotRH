@@ -281,7 +281,7 @@ function createApp(db, opts = {}) {
 
   // ---------- Salariés ----------
   function publicEmployee(e, withBank) {
-    const { iban_enc, ...rest } = e;
+    const { iban_enc, dsn_identity_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
     if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; }
@@ -1383,7 +1383,7 @@ function createApp(db, opts = {}) {
     return Number(r.lastInsertRowid);
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
-  dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod });
+  dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });

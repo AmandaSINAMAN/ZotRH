@@ -101,7 +101,7 @@ function register(app, ctx) {
     const records = loadRecords(e.id), docs = loadDocs(e.id);
     const site = e.site_id ? q.get('SELECT name, siret FROM sites WHERE id = ?', e.site_id) : null;
     const manager = e.manager_id ? q.get('SELECT first_name, last_name FROM employees WHERE id = ?', e.manager_id) : null;
-    const { iban_enc, ...safe } = e; // eslint-disable-line no-unused-vars
+    const { iban_enc, dsn_identity_enc, ...safe } = e; // eslint-disable-line no-unused-vars
     res.json({
       employee: { ...safe, etp: etp(e), site_name: site?.name, site_siret: site?.siret, manager: manager ? `${manager.first_name} ${manager.last_name}` : null },
       checklist: checklist(e, records, docs), interview: interviewStatus(e, records),

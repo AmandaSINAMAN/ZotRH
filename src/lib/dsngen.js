@@ -66,6 +66,41 @@ function extractReference(text) {
   return { header, people, siren, nic, month, imported_from: (lines.find(([k]) => k === 'S10.G00.00.001') || [])[1] };
 }
 
+/**
+ * Contrôle d'un NIR (13 chiffres + clé de 2 chiffres) ; Corse : 2A → 19, 2B → 18 pour le calcul de la clé.
+ * @returns {string|null} les 13 caractères du NIR si valide
+ */
+function checkNir(input) {
+  const s = String(input || '').toUpperCase().replace(/\s/g, '');
+  const m = /^([12378])(\d{2})(\d{2})(\d{2}|2A|2B)(\d{3})(\d{3})(\d{2})?$/.exec(s);
+  if (!m) return null;
+  const nir = s.slice(0, 13);
+  if (m[7]) {
+    const num = BigInt(nir.replace('2A', '19').replace('2B', '18'));
+    if (97n - (num % 97n) !== BigInt(m[7])) return null;
+  }
+  return nir;
+}
+
+/** Identité saisie dans ZotRH → lignes S21.G00.30, contrat et affiliations repris d'un salarié modèle de la référence. */
+function personFromIdentity(ref, e, id) {
+  const appr = e.contract_type === 'APPRENTISSAGE', stage = e.contract_type === 'STAGE';
+  const model = ref.people.find((p) => (stage ? p.s40['007'] === '29' : appr ? ['64', '65'].includes(p.s40['008']) : p.s40['007'] !== '29' && !['64', '65'].includes(p.s40['008'])))
+    || ref.people.find((p) => p.s40['007'] !== '29') || ref.people[0];
+  const iso = (d) => (d ? `${d.slice(8, 10)}${d.slice(5, 7)}${d.slice(0, 4)}` : null);
+  const s30 = [
+    ['S21.G00.30.001', id.nir], ['S21.G00.30.002', (id.birth_name || e.last_name).toUpperCase()],
+    ...(id.usage_name ? [['S21.G00.30.003', id.usage_name.toUpperCase()]] : []),
+    ['S21.G00.30.004', id.first_names || e.first_name], ['S21.G00.30.005', id.sex === 'M' ? '01' : '02'], ['S21.G00.30.006', iso(id.birth_date)],
+    ['S21.G00.30.007', (id.birth_place || '').toUpperCase()], ['S21.G00.30.008', (id.address || '').toUpperCase()], ['S21.G00.30.009', id.postcode], ['S21.G00.30.010', (id.city || '').toUpperCase()],
+    ...(id.country && id.country !== 'FR' ? [['S21.G00.30.011', id.country]] : []),
+    ['S21.G00.30.014', id.birth_department || '99'], ['S21.G00.30.015', id.birth_country || 'FR'],
+    ...(e.matricule ? [['S21.G00.30.019', e.matricule]] : []),
+  ].filter(([, v]) => v !== null && v !== undefined && v !== '');
+  return { s30, s40: { ...(model?.s40 || {}) }, s70: [...(model?.s70 || [])], s71: [...(model?.s71 || [])], matricule: e.matricule, last_name: e.last_name, first_name: e.first_name, has_nir: true, from_zotrh: true,
+    model: model ? `${model.first_name} ${model.last_name}` : null };
+}
+
 /** Rapproche un salarié ZotRH de son identité dans la DSN de référence (matricule, puis nom et prénom). */
 function findPerson(ref, e) {
   if (e.matricule) { const p = ref.people.find((x) => x.matricule && x.matricule === e.matricule); if (p) return p; }
@@ -127,10 +162,14 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
   const indiv = [];
   const agg = { plaf_sal: 0, deplaf_sal: 0, app_exempt: 0, csg: 0, fnal: 0, dialogue: 0, reduction: 0, complement: 0, chomage: 0, ags: 0, formation: 0, stage: 0,
     urssaf: 0, retraite: 0, mutuelle: 0, prevoyance: 0, pas: 0, people: 0 };
-  for (const { employee: e, slip, siret } of items) {
-    const p = findPerson(ref, e);
+  for (const { employee: e, slip, siret, identity } of items) {
     const who = `${e.first_name} ${e.last_name}`;
-    if (!p) { errors.push(`${who} : identité DSN absente de la DSN de référence (NIR, naissance, adresse). Nouvel embauché : complétez son identité.`); continue; }
+    let p = findPerson(ref, e);
+    if (!p && identity) {
+      p = personFromIdentity(ref, e, identity);
+      warnings.push(`${who} : identité saisie dans ZotRH ; contrat DSN (statut, régimes, prévoyance, mutuelle, retraite) repris du modèle ${p.model || '?'} : à vérifier.`);
+    }
+    if (!p) { errors.push(`${who} : identité DSN absente (NIR, naissance, adresse). Nouvel embauché : complétez son identité DSN dans sa fiche.`); continue; }
     if (!p.has_nir) warnings.push(`${who} : NIR non renseigné (identifiant temporaire)`);
     const d = slip.dsn || {};
     const brut = r2(slip.brut);
@@ -367,4 +406,4 @@ function compareDsn(mineText, theirsText) {
   return { people, totals };
 }
 
-module.exports = { extractReference, buildDsn, checkDsn, compareDsn, findPerson, parseLines, NORM };
+module.exports = { extractReference, buildDsn, checkDsn, compareDsn, findPerson, parseLines, checkNir, personFromIdentity, NORM };

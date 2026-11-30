@@ -1077,6 +1077,7 @@ function employeeForm(e, sites, emps = []) {
     </div>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
+  ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
   ${e && !e.email ? `<h2>Créer son accès</h2><form id="af" class="grid">
     <label>E-mail<input type="email" name="email" required></label>
     <label>Mot de passe provisoire<input name="password" minlength="10" required></label>
@@ -1091,7 +1092,31 @@ function employeeForm(e, sites, emps = []) {
     await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d);
     toast('Salarié enregistré'); router();
   });
+  if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
   if ($('#af')) onSubmit($('#af'), async (d) => { await api('POST', `/api/employees/${e.id}/account`, d); toast('Accès créé'); router(); });
+}
+
+// Identité DSN d'un salarié (nouvel embauché absent de la DSN de référence)
+async function dsnIdentity(box, e) {
+  const d = await api('GET', `/api/employees/${e.id}/dsn-identity`);
+  const id = d.identity || {};
+  const status = d.source === 'zotrh' ? '<span class="pill ok">saisie dans ZotRH</span>' : d.source === 'reference' ? '<span class="pill ok">reprise de la DSN de référence</span>' : '<span class="pill warn">à compléter pour la DSN</span>';
+  box.innerHTML = `<details ${d.source ? '' : 'open'}><summary><strong>Identité pour la DSN</strong> ${status}</summary>
+    <p class="small muted">Obligatoire pour déclarer un nouvel embauché. Ces données sont chiffrées et réservées au service RH. ${d.source === 'reference' ? 'Ce salarié figure déjà dans la DSN de référence : rien à saisir, sauf changement.' : ''}</p>
+    <form id="idf" class="grid">
+      <label>NIR (n° de sécurité sociale, avec la clé)<input name="nir" required inputmode="numeric" autocomplete="off" value="${esc(id.nir || '')}" placeholder="2 95 01 97 411 001 23"></label>
+      <label>Sexe<select name="sex"><option value="F" ${id.sex === 'F' ? 'selected' : ''}>F</option><option value="M" ${id.sex === 'M' ? 'selected' : ''}>M</option></select></label>
+      <label>Nom de naissance<input name="birth_name" value="${esc(id.birth_name || e.last_name)}"></label>
+      <label>Nom d'usage<input name="usage_name" value="${esc(id.usage_name || '')}" data-allow-empty="1"></label>
+      <label>Prénoms (état civil)<input name="first_names" value="${esc(id.first_names || e.first_name)}"></label>
+      <label>Date de naissance<input type="date" name="birth_date" required value="${esc(id.birth_date || e.birth_date || '')}"></label>
+      <label>Commune de naissance<input name="birth_place" required value="${esc(id.birth_place || '')}"></label>
+      <label>Pays de naissance (code)<input name="birth_country" value="${esc(id.birth_country || 'FR')}" maxlength="2"></label>
+      <label style="grid-column:1/-1">Adresse<input name="address" required value="${esc(id.address || '')}"></label>
+      <label>Code postal<input name="postcode" required value="${esc(id.postcode || '')}"></label>
+      <label>Ville<input name="city" required value="${esc(id.city || '')}"></label>
+      <div><button type="submit">Enregistrer l'identité DSN</button></div></form></details>`;
+  onSubmit($('#idf'), async (x) => { await api('PUT', `/api/employees/${e.id}/dsn-identity`, x); toast('Identité DSN enregistrée'); dsnIdentity(box, e); });
 }
 
 // ---------------- Variables de paie ----------------

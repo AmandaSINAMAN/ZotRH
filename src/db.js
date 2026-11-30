@@ -438,6 +438,7 @@ function migrate(db) {
   // DSN : référence (partie stable de la dernière DSN déposée, chiffrée : NIR, IBAN des organismes)
   add('companies', 'dsn_reference_enc', 'TEXT');
   add('companies', 'dsn_reference_info', 'TEXT');
+  add('employees', 'dsn_identity_enc', 'TEXT'); // identité DSN saisie dans ZotRH (NIR, naissance, adresse), chiffrée
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');

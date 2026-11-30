@@ -3,11 +3,12 @@
 
 const express = require('express');
 const { encrypt, decrypt } = require('../lib/secret');
-const { extractReference, buildDsn, checkDsn, compareDsn, findPerson } = require('../lib/dsngen');
+const { extractReference, buildDsn, checkDsn, compareDsn, findPerson, checkNir } = require('../lib/dsngen');
 const R = require('../lib/reunion');
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, clock, isPeriod } = ctx;
+  const { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee } = ctx;
+  const identityOf = (e) => { if (!e.dsn_identity_enc) return null; try { return JSON.parse(decrypt(e.dsn_identity_enc)); } catch { return null; } };
   const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
   const loadRef = (c) => { if (!c.dsn_reference_enc) return null; try { return JSON.parse(decrypt(c.dsn_reference_enc)); } catch { return null; } };
 
@@ -16,7 +17,7 @@ function register(app, ctx) {
     if (!ref) return { present: false };
     const info = JSON.parse(c.dsn_reference_info || '{}');
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
-    const missing = emps.filter((e) => e.contract_type !== 'STAGE' && !findPerson(ref, e)).map((e) => `${e.first_name} ${e.last_name}`);
+    const missing = emps.filter((e) => !findPerson(ref, e) && !identityOf(e)).map((e) => `${e.first_name} ${e.last_name}`);
     return { present: true, ...info, matched: emps.length - missing.length, missing };
   }
 
@@ -35,6 +36,37 @@ function register(app, ctx) {
     res.json(refSummary(company(c.id)));
   });
 
+  // ---------- Identité DSN d'un salarié (nouvel embauché) ----------
+  app.get('/api/employees/:id/dsn-identity', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    const c = company(req.user.company_id);
+    const ref = loadRef(c);
+    const inRef = ref ? findPerson(ref, e) : null;
+    const id = identityOf(e);
+    res.json({ source: id ? 'zotrh' : inRef ? 'reference' : null, identity: id, reference: inRef ? { matricule: inRef.matricule, has_nir: inRef.has_nir } : null });
+  });
+
+  app.put('/api/employees/:id/dsn-identity', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    const b = req.body || {};
+    const nir = checkNir(b.nir);
+    if (!nir) throw bad('NIR invalide : 13 chiffres suivis de la clé (2 chiffres), par exemple 2 95 01 97 411 001 23');
+    if (!['M', 'F'].includes(b.sex)) throw bad('Sexe : M ou F, tel qu\'inscrit au NIR');
+    if (nir[0] !== (b.sex === 'M' ? '1' : '2') && ['1', '2'].includes(nir[0])) throw bad('Le premier chiffre du NIR ne correspond pas au sexe indiqué');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.birth_date || '')) throw bad('Date de naissance invalide');
+    if (nir.slice(1, 3) !== b.birth_date.slice(2, 4)) throw bad("L'année de naissance ne correspond pas au NIR");
+    for (const f of ['birth_place', 'address', 'postcode', 'city']) if (!b[f] || !String(b[f]).trim()) throw bad('Lieu de naissance et adresse complète obligatoires');
+    const clean = (x, n = 80) => String(x || '').replace(/['\r\n]/g, ' ').trim().slice(0, n);
+    const id = {
+      nir, sex: b.sex, birth_name: clean(b.birth_name || e.last_name), usage_name: clean(b.usage_name), first_names: clean(b.first_names || e.first_name),
+      birth_date: b.birth_date, birth_place: clean(b.birth_place), birth_department: clean(b.birth_department || (['97', '98'].includes(nir.slice(5, 7)) ? nir.slice(5, 8) : nir.slice(5, 7)), 3), birth_country: clean(b.birth_country || 'FR', 2).toUpperCase(),
+      address: clean(b.address, 120), postcode: clean(b.postcode, 10), city: clean(b.city), country: clean(b.country || 'FR', 2).toUpperCase(),
+    };
+    q.run('UPDATE employees SET dsn_identity_enc = ?, birth_date = COALESCE(birth_date, ?) WHERE id = ?', encrypt(JSON.stringify(id)), id.birth_date, e.id);
+    audit(req, 'dsn.identity', { employee_id: e.id });
+    res.json({ ok: true, source: 'zotrh' });
+  });
+
   app.post('/api/dsn/:period/build', auth, role('admin'), (req, res) => {
     const period = req.params.period;
     if (!isPeriod(period)) throw bad('Période invalide');
@@ -47,7 +79,7 @@ function register(app, ctx) {
       WHERE p.company_id = ? AND p.period = ? ${test ? '' : "AND p.status = 'validated'"}`, c.id, period);
     if (!slips.length) throw bad('Aucun bulletin calculé pour ce mois : lancez d\'abord le calcul de la paie');
     const sites = Object.fromEntries(q.all('SELECT id, siret FROM sites WHERE company_id = ?', c.id).map((s) => [s.id, s.siret]));
-    const items = slips.map((s) => ({ employee: s, slip: JSON.parse(s.data), siret: sites[s.site_id] || null }));
+    const items = slips.map((s) => ({ employee: s, slip: JSON.parse(s.data), siret: sites[s.site_id] || null, identity: identityOf(s) }));
     const me = req.user.employee_id ? q.get('SELECT first_name, last_name, phone_pro FROM employees WHERE id = ?', req.user.employee_id) : null;
     const number = String(Date.now()).slice(-8);
     const r = buildDsn({

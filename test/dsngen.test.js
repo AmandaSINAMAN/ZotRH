@@ -86,5 +86,22 @@ test('DSN mensuelle : génération à partir des bulletins, contrôles, téléch
   // DSN réelle refusée en paie à blanc
   assert.equal((await call('POST', '/api/dsn/2026-11/build', { test: false })).status, 400);
   assert.equal((await call('GET', '/api/dsn/exports')).data.length, 1);
-  void nouvelle;
+  // Identité DSN saisie dans ZotRH pour la nouvelle embauchée
+  const n13 = 2990197411042n, key = String(97n - (n13 % 97n)).padStart(2, '0');
+  r = await call('PUT', `/api/employees/${nouvelle.id}/dsn-identity`, { nir: '2990197411042' + '00', sex: 'F', birth_date: '1999-01-05', birth_place: 'Saint-Denis', address: '2 rue Fictive', postcode: '97400', city: 'Saint-Denis' });
+  assert.equal(r.status, 400, 'clé du NIR fausse');
+  r = await call('PUT', `/api/employees/${nouvelle.id}/dsn-identity`, { nir: `2990197411042${key}`, sex: 'M', birth_date: '1999-01-05', birth_place: 'Saint-Denis', address: '2 rue Fictive', postcode: '97400', city: 'Saint-Denis' });
+  assert.equal(r.status, 400, 'sexe incohérent avec le NIR');
+  r = await call('PUT', `/api/employees/${nouvelle.id}/dsn-identity`, { nir: `2 99 01 97 411 042 ${key}`, sex: 'F', birth_date: '1999-01-05', birth_place: 'Saint-Denis', address: '2 rue Fictive', postcode: '97400', city: 'Saint-Denis' });
+  assert.equal(r.status, 200);
+  assert.equal((await call('GET', `/api/employees/${nouvelle.id}/dsn-identity`)).data.identity.birth_department, '974');
+  assert.ok(!JSON.stringify((await call('GET', '/api/employees')).data).includes('2990197411042'), 'NIR jamais renvoyé dans la liste');
+  assert.deepEqual((await call('GET', '/api/dsn/reference')).data.missing, ['Camille RH']);
+  r = await call('POST', '/api/dsn/2026-11/build', { test: true });
+  assert.ok(!r.data.errors.some((x) => /Inès/.test(x)));
+  assert.ok(r.data.warnings.some((x) => /Inès Grondin : identité saisie dans ZotRH/.test(x)));
+  const file2 = (await call('GET', `/api/dsn/exports/${r.data.id}/file`)).data;
+  assert.match(file2, /S21\.G00\.30\.001,'2990197411042'/);
+  assert.match(file2, /S21\.G00\.30\.014,'974'/);
+  assert.deepEqual(checkDsn(file2), []);
 });
