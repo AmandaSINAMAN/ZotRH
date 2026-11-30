@@ -3,6 +3,7 @@
 // formations, entretiens, notes RH), synthèse pour l'audit Qualiopi, départs et bilan.
 
 const R = require('../lib/reunion');
+const { TEMPLATES, renderCourrier } = require('../lib/courriers');
 
 const KINDS = ['equipment', 'access', 'training', 'interview', 'note', 'checklist'];
 const TRAININGS = {
@@ -24,7 +25,7 @@ const addMonths = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCMont
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument } = ctx;
   const today = () => R.localDate(clock());
 
   const tools = (companyId) => {
@@ -105,7 +106,7 @@ function register(app, ctx) {
       employee: { ...safe, etp: etp(e), site_name: site?.name, site_siret: site?.siret, manager: manager ? `${manager.first_name} ${manager.last_name}` : null },
       checklist: checklist(e, records, docs), interview: interviewStatus(e, records),
       records: records.map((r) => (r.kind === 'training' ? { ...r, ...trainingState(r) } : r)),
-      documents: docs, tools: tools(req.user.company_id),
+      documents: docs, tools: tools(req.user.company_id), templates: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { label: t.label, sections: t.sections, action: t.action, legal: t.legal || null }])),
       labels: { trainings: TRAININGS, interviews: INTERVIEWS, checklist: CHECKLIST, exit_reasons: EXIT_REASONS },
     });
   });
@@ -170,6 +171,36 @@ function register(app, ctx) {
     q.run('DELETE FROM employee_records WHERE id = ?', cur.id);
     audit(req, 'suivi.record_delete', { id: cur.id, kind: cur.kind });
     res.json({ ok: true });
+  });
+
+  // ---------- Documents générés : compte rendu d'entretien, courrier (rappel, avertissement…) ----------
+  app.get('/api/suivi-templates', auth, role('admin'), (req, res) => {
+    res.json(Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { label: t.label, sections: t.sections, action: t.action, legal: t.legal || null }])));
+  });
+
+  app.post('/api/suivi/:id/generate', auth, role('admin'), async (req, res, next) => {
+    try {
+      const e = ownEmployee(req, req.params.id);
+      const { template, date, answers } = req.body || {};
+      const t = TEMPLATES[template];
+      if (!t) throw bad('Modèle inconnu');
+      if (!isDate(date)) throw bad('Date invalide');
+      const clean = {};
+      for (const sec of t.sections) if (answers && answers[sec]) clean[sec] = String(answers[sec]).slice(0, 4000);
+      if (!Object.keys(clean).length) throw bad('Complétez au moins une rubrique');
+      const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+      const author = req.user.employee_id ? q.get('SELECT first_name, last_name, job_title FROM employees WHERE id = ?', req.user.employee_id) : null;
+      const buf = await renderCourrier({ template, company: c, employee: e, date, answers: clean, author: author ? `${author.first_name} ${author.last_name}${author.job_title ? `, ${author.job_title}` : ''}` : null });
+      const title = `${t.label} du ${date.split('-').reverse().join('/')}`;
+      const docId = storeDocument(req, e.id, t.kind, date.slice(0, 7), title, buf);
+      if (t.action) q.run('UPDATE documents SET action = ? WHERE id = ?', t.action, docId);
+      const rid = insertRecord(req.user.company_id, e.id, {
+        kind: t.record, category: t.category, title: t.label, date, document_id: docId,
+        details: Object.entries(clean).map(([k, v]) => `${k} : ${v}`).join('\n'),
+      }, req.user.id);
+      audit(req, 'suivi.generate', { employee_id: e.id, template, document_id: docId });
+      res.status(201).json({ document_id: docId, record_id: rid, action: t.action, title });
+    } catch (err) { next(err); }
   });
 
   app.put('/api/suivi-tools', auth, role('admin'), (req, res) => {

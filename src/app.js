@@ -23,6 +23,7 @@ const paie = require('./routes/paie');
 const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
+const agenda = require('./routes/agenda');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -969,7 +970,7 @@ function createApp(db, opts = {}) {
     bulletin: 'Bulletin de paie', contrat: 'Contrat de travail', avenant: 'Avenant', medecine: 'Médecine du travail (attestation de suivi)',
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
     fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
-    entretien: 'Entretien professionnel / annuel', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
+    entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
     d.action, d.action_done_at, d.sha256`;
@@ -1332,7 +1333,8 @@ function createApp(db, opts = {}) {
       VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, employeeId, kind, period, title, key, buf.length, sha256(buf), req.user.id);
     return Number(r.lastInsertRowid);
   }
-  const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock });
+  const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
   paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });

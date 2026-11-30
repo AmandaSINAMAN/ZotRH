@@ -304,6 +304,22 @@ CREATE TABLE IF NOT EXISTS group_viewers (
   PRIMARY KEY (user_id, group_id)
 );
 
+-- Abonnement d'agenda (iCalendar) : lien secret propre à chaque compte, révocable
+CREATE TABLE IF NOT EXISTS calendar_feeds (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  employee_id INTEGER REFERENCES employees(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT 'full' CHECK (detail IN ('full','busy')),
+  include_team INTEGER NOT NULL DEFAULT 0,
+  include_events INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_fetch_at TEXT,
+  UNIQUE (user_id, company_id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -402,6 +418,9 @@ function migrate(db) {
   // Chaque compte a au moins l'accès à sa société d'origine
   db.exec(`INSERT OR IGNORE INTO memberships (user_id, company_id, role, employee_id)
     SELECT id, company_id, role, employee_id FROM users`);
+  // Agenda : partage du planning et créneaux privés
+  add('employees', 'planning_share', "TEXT NOT NULL DEFAULT 'none'"); // 'none', 'manager', 'department', 'company'
+  add('shifts', 'private', 'INTEGER NOT NULL DEFAULT 0');
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));

@@ -236,3 +236,5 @@ nav.grouped .nav-top { padding: 6px 11px; line-height: inherit; }
   nav.grouped .nav-sec.single { border-top: 1px solid #3a2f2c; margin-top: 6px; }
   nav.grouped .nav-sec.single + .nav-sec.single { margin-top: 0; border-top: 0; }
 }
+.calurl { display: flex; gap: 8px; margin: 10px 0; } .calurl input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: .8rem; }
+.linkbtn { background: none; border: 0; padding: 0; margin-top: 2px; color: var(--muted); font-size: .72rem; text-decoration: underline; cursor: pointer; display: block; }

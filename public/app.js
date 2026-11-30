@@ -369,7 +369,8 @@ async function viewPlanning(v) {
         return `<div class="dayline ${d.date === today() ? 'today' : ''}"><div class="dl-date"><strong>${DAYS[i]} ${d.date.slice(8)}</strong>${d.holiday ? `<span class="pill bad">férié</span>` : ''}</div>
           <div class="dl-body">${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absence validée' : 'Absence demandée'}</span>` : ''}
           ${shifts.map((s) => `<div class="shift ${s.published ? '' : 'draft'}">${s.start_time}–${s.end_time}${s.break_minutes ? ` <small>pause ${s.break_minutes} min</small>` : ''}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}
-            ${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}${goLinks(s)}${s.published ? '' : `<small class="warn-t">proposé — en attente d'accord</small><button type="button" class="ghost small" data-unprop="${s.id}">Retirer</button>`}</div>`).join('')
+            ${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}${goLinks(s)}${s.published ? '' : `<small class="warn-t">proposé — en attente d'accord</small><button type="button" class="ghost small" data-unprop="${s.id}">Retirer</button>`}
+            <button type="button" class="linkbtn" data-priv="${s.id}" data-v="${s.private ? 0 : 1}" title="Un créneau privé apparaît « Occupé » pour les collègues avec qui vous partagez votre planning">${s.private ? '🔒 privé' : 'rendre privé'}</button></div>`).join('')
             || (leave ? '' : '<span class="muted small">Repos</span>')}
           ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div></div>`;
       }).join('')}
@@ -406,7 +407,9 @@ async function viewPlanning(v) {
       }).join('') || '<tr><td colspan="8" class="muted">Aucun salarié</td></tr>'}</tbody>
     </table></div>
     <p class="notice">${mgr ? 'Les créneaux en brouillon (bordure marron) ne sont visibles par les salariés qu\'après publication. Toute modification d\'un créneau publié le repasse en brouillon.'
-      : 'Seuls les créneaux publiés par votre responsable apparaissent ici.'} « Badgé » indique les heures réellement pointées.</p></div>`;
+      : 'Seuls les créneaux publiés par votre responsable apparaissent ici.'} « Badgé » indique les heures réellement pointées.</p></div>
+    ${ME.employee ? '<div id="shared"></div><div id="agenda"></div>' : ''}`;
+  if (ME.employee) { agendaCard($('#agenda')); sharedPlannings($('#shared'), data.week); }
   const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
   $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
   $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
@@ -415,6 +418,7 @@ async function viewPlanning(v) {
     bindPlace($('#propf'));
     onSubmit($('#propf'), async (d) => { await api('POST', '/api/shifts/propose', placeData(d)); toast('Proposition envoyée à votre responsable'); viewPlanning(v); });
     v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
+    v.querySelectorAll('[data-priv]').forEach((b) => b.addEventListener('click', async () => { try { await api('PUT', `/api/shifts/${b.dataset.priv}/private`, { private: b.dataset.v === '1' }); viewPlanning(v); } catch (e) { toast(e.message); } }));
     return;
   }
   $('#pub').addEventListener('click', async () => { const r = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r.published} créneau(x) publié(s)`); viewPlanning(v); });
@@ -470,6 +474,38 @@ function placeData(d) {
   if (out.lat == null) { out.lat = null; out.lng = null; }
   if (!d.address) out.address = null;
   return out;
+}
+
+// ---------------- Agenda : abonnement et partage ----------------
+async function agendaCard(box) {
+  const f = await api('GET', '/api/calendar');
+  box.innerHTML = `<div class="card"><h2>Mon planning dans mon agenda (Google, Outlook, iPhone)</h2>
+    <p class="muted small">ZotRH vous donne un lien personnel et secret : ajoutez-le une fois dans votre agenda, vos créneaux, congés et réunions s'y mettent à jour tout seuls (Google Agenda actualise toutes les quelques heures).</p>
+    <form id="calf" class="grid">
+      <label>Niveau de détail<select name="detail"><option value="full" ${f.detail !== 'busy' ? 'selected' : ''}>Tout : objet, lieu, pause</option><option value="busy" ${f.detail === 'busy' ? 'selected' : ''}>Seulement « Occupé » (sans détail)</option></select></label>
+      <label class="small" style="align-self:end"><input type="checkbox" name="include_events" ${f.active ? (f.include_events ? 'checked' : '') : 'checked'} style="width:auto"> Réunions et événements de l'équipe</label>
+      <label class="small" style="align-self:end"><input type="checkbox" name="include_team" ${f.include_team ? 'checked' : ''} style="width:auto"> Absences de mes collègues (sans le motif)</label>
+      <div><button type="submit">${f.active ? 'Enregistrer les options' : 'Créer mon lien d\'agenda'}</button></div></form>
+    ${f.active ? `<div class="calurl"><input readonly value="${esc(f.url)}" id="calurl"><button type="button" class="ghost" id="calcopy">Copier</button></div>
+      <div class="row"><a href="${esc(f.google)}" target="_blank" rel="noopener"><button type="button">Ajouter à Google Agenda</button></a>
+        <a href="${esc(f.webcal)}"><button type="button" class="ghost">Ouvrir dans Outlook / iPhone</button></a>
+        <button type="button" class="ghost" id="calrot">Nouveau lien</button><button type="button" class="ghost danger" id="calrev">Désactiver</button></div>
+      <p class="small muted">Lien créé le ${fr(f.created_at)}${f.last_fetch_at ? `, dernière lecture par votre agenda le ${dateTime(f.last_fetch_at + 'Z')}` : ', pas encore lu par un agenda'}. Ne le partagez pas : quiconque a ce lien voit votre planning. « Nouveau lien » rend l'ancien inutilisable.</p>` : ''}</div>`;
+  onSubmit($('#calf'), async (d) => { await api('POST', '/api/calendar', d); toast('Agenda mis à jour'); agendaCard(box); });
+  $('#calcopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#calurl').value); toast('Lien copié'); } catch { $('#calurl').select(); } });
+  $('#calrot')?.addEventListener('click', async () => { if (!confirm('Créer un nouveau lien ? L\'ancien cessera de fonctionner : il faudra ré-ajouter l\'agenda.')) return; await api('POST', '/api/calendar', { ...formData($('#calf')), rotate: true }); agendaCard(box); });
+  $('#calrev')?.addEventListener('click', async () => { if (!confirm('Désactiver le lien ? Votre agenda ne recevra plus le planning.')) return; await api('DELETE', '/api/calendar'); agendaCard(box); });
+}
+
+async function sharedPlannings(box, week) {
+  const d = await api('GET', `/api/shifts/shared?week=${week}`);
+  const share = ME.employee.planning_share || 'none';
+  box.innerHTML = `<div class="card"><h2>Partage de mon planning</h2>
+    <div class="row"><label style="margin:0">Mes collègues peuvent voir mon planning :<select id="pshare">${[['none', 'Personne (seulement mes responsables RH)'], ['manager', 'Les personnes que j\'encadre'], ['department', 'Mon service'], ['company', 'Toute la structure']].map(([k, l]) => `<option value="${k}" ${k === share ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <p class="small muted">Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif (« Qui est absent ? »).</p>
+    ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${esc(r.employee.first_name)} ${esc(r.employee.last_name)}</strong>
+      <span class="small">${r.shifts.map((s) => `${DAYS[(new Date(s.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${s.start_time}–${s.end_time}${s.label ? ` <span class="muted">${esc(s.label)}</span>` : ''}`).join(' · ') || '<span class="muted">aucun créneau</span>'}</span></div>`).join('')}` : ''}</div>`;
+  $('#pshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/me/planning-share', { share: e.target.value }); ME.employee.planning_share = e.target.value; toast('Partage enregistré'); } catch (err) { toast(err.message); } });
 }
 
 function shiftForm(v, data, sites, s) {
@@ -1191,6 +1227,11 @@ async function suiviDossier(v, box, id) {
   const rec = (k) => d.records.filter((r) => r.kind === k);
   const access = Object.fromEntries(rec('access').map((r) => [r.title, r]));
   const tools = [...new Set([...d.tools, ...Object.keys(access)])];
+  const docBadge = (r) => {
+    const doc = r.document_id && d.documents.find((x) => x.id === r.document_id);
+    if (!doc) return '';
+    return doc.action ? (doc.action_done_at ? `<span class="pill ok">${doc.action === 'sign' ? 'signé' : 'reçu'} le ${fr(doc.action_done_at)}</span>` : `<span class="pill warn">en attente de ${doc.action === 'sign' ? 'signature' : 'réception'}</span>`) : '<span class="pill">au coffre-fort</span>';
+  };
   const recForm = (kind, fields) => `<form class="recf grid" data-kind="${kind}">${fields}<div><button type="submit">Ajouter</button></div></form>`;
   box.innerHTML = `<div class="card row" style="justify-content:space-between"><div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
       <span class="small muted">${esc(e.job_title || '')} · ${esc(e.department || 'service ?')} · ${CONTRACTS[e.contract_type]} depuis le ${fr(e.start_date)}${e.end_date ? ` jusqu'au ${fr(e.end_date)}` : ''} · ${num(e.etp)} ETP${e.site_name ? ` · ${esc(e.site_name)}${e.site_siret ? ` (SIRET ${esc(e.site_siret)})` : ''}` : ''}${e.manager ? ` · responsable : ${esc(e.manager)}` : ''}</span></div>
@@ -1223,11 +1264,16 @@ async function suiviDossier(v, box, id) {
       ${recForm('training', `<label>Type<select name="category">${Object.entries(L.trainings).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
         <label>Intitulé<input name="title" required></label><label>Date<input type="date" name="date"></label><label>Organisme / remarque<input name="details"></label>`)}</div>
     <div class="card"><h2>Entretiens</h2><p class="small ${d.interview.overdue ? 'bad-t' : 'muted'}">Prochain entretien professionnel : ${fr(d.interview.next)}${d.interview.overdue ? ' (en retard)' : ''}${d.interview.bilan6_due ? ` · état des lieux à 6 ans le ${fr(d.interview.bilan6_due)}` : ''}</p>
-      ${rec('interview').map((r) => `<div class="absent"><span><strong>${esc(L.interviews[r.category] || r.title)}</strong> <small class="muted">${fr(r.date)}</small>${r.details ? `<small class="muted" style="display:block;white-space:pre-line">${esc(r.details)}</small>` : ''}</span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucun entretien enregistré.</p>'}
+      ${rec('interview').map((r) => `<div class="absent"><span><strong>${esc(L.interviews[r.category] || r.title)}</strong> <small class="muted">${fr(r.date)}</small> ${docBadge(r)}${r.details ? `<small class="muted" style="display:block;white-space:pre-line">${esc(r.details)}</small>` : ''}</span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucun entretien enregistré.</p>'}
       ${recForm('interview', `<label>Type<select name="category">${Object.entries(L.interviews).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label>Date<input type="date" name="date" required value="${today()}"></label>
         <label style="grid-column:1/-1">Compte rendu (souhaits d'évolution, formations envisagées…)<textarea name="details" rows="2"></textarea></label><input type="hidden" name="title" value="Entretien">`)}</div>
     </div>
-    <div class="card"><h2>Notes RH et discipline <small class="muted">(visibles du seul service RH)</small></h2>${rec('note').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong>${r.date ? ` <small class="muted">${fr(r.date)}</small>` : ''}<small class="muted" style="display:block;white-space:pre-line">${esc(r.details || '')}</small></span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucune note.</p>'}
+    <div class="card"><h2>Générer un document à signer</h2>
+      <p class="small muted">ZotRH rédige le document à partir de vos réponses, le dépose dans le coffre-fort du salarié et lui demande de le signer (entretiens) ou d'en accuser réception (courriers). La preuve (date, heure, empreinte du document) est conservée.</p>
+      <form id="genf"><div class="grid"><label>Document<select name="template" id="gentpl">${Object.entries(d.templates).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
+        <label>Date<input type="date" name="date" required value="${today()}"></label></div><div id="gensec"></div>
+        <button type="submit">Générer et envoyer au salarié</button></form></div>
+    <div class="card"><h2>Notes RH et discipline <small class="muted">(visibles du seul service RH)</small></h2>${rec('note').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong>${r.date ? ` <small class="muted">${fr(r.date)}</small>` : ''} ${docBadge(r)}<small class="muted" style="display:block;white-space:pre-line">${esc(r.details || '')}</small></span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucune note.</p>'}
       ${recForm('note', `<label>Objet<select name="category"><option value="suivi">Point de suivi</option><option value="felicitations">Félicitations</option><option value="rappel">Rappel à l'ordre</option><option value="avertissement">Avertissement</option><option value="autre">Autre</option></select></label>
         <label>Titre<input name="title" required></label><label>Date<input type="date" name="date" value="${today()}"></label><label style="grid-column:1/-1">Détail<textarea name="details" rows="2"></textarea></label>`)}</div>
     <div class="card"><h2>Documents du coffre-fort (${d.documents.length})</h2>${d.documents.map((x) => `<div class="absent"><span>${esc(x.title)}</span><small class="muted">${esc(x.kind)} · ${fr(x.uploaded_at)}${x.action ? (x.action_done_at ? ' · signé' : ' · en attente de signature') : ''}</small></div>`).join('') || '<p class="muted small">Aucun document. Importez-les en lot dans l\'onglet « Importer l\'historique ».</p>'}</div>
@@ -1251,6 +1297,19 @@ async function suiviDossier(v, box, id) {
     else await api('POST', `/api/suivi/${id}/records`, { kind: 'access', title: b.dataset.tool, status: next, date: today() });
     reload();
   }));
+  const secs = () => {
+    const t = d.templates[$('#gentpl').value];
+    $('#gensec').innerHTML = t.sections.map((x, i) => `<label>${esc(x)}<textarea data-sec="${i}" rows="2"></textarea></label>`).join('')
+      + `<p class="small muted">${t.action === 'sign' ? 'Le salarié signera électroniquement.' : t.action === 'ack' ? 'Le salarié accusera réception électroniquement.' : 'Document informatif, sans signature.'}${t.legal ? ` ${esc(t.legal)}` : ''}</p>`;
+  };
+  $('#gentpl').addEventListener('change', secs); secs();
+  onSubmit($('#genf'), async (x) => {
+    const t = d.templates[x.template];
+    const answers = {}; box.querySelectorAll('[data-sec]').forEach((ta) => { if (ta.value.trim()) answers[t.sections[Number(ta.dataset.sec)]] = ta.value; });
+    if (x.template === 'avertissement' && !confirm('Notifier un avertissement ? C\'est une sanction disciplinaire versée au dossier du salarié.')) return;
+    const r = await api('POST', `/api/suivi/${id}/generate`, { template: x.template, date: x.date, answers });
+    toast(`${r.title} : déposé dans le coffre-fort${r.action ? ', en attente du salarié' : ''}`); reload();
+  });
   if ($('#depf')) onSubmit($('#depf'), async (x) => { if (!confirm('Enregistrer le départ de ce salarié ?')) return; await api('POST', `/api/suivi/${id}/depart`, x); toast('Départ enregistré'); reload(); });
 }
 
