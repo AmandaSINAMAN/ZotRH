@@ -242,3 +242,23 @@ nav.grouped .nav-top { padding: 6px 11px; line-height: inherit; }
 .dsnrep { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 6px; }
 .btnlike.small { font-size: .8rem; padding: 4px 8px; }
 details { margin: 4px 0; } details summary { cursor: pointer; font-size: .9rem; }
+
+/* Assistant RH */
+.chatbtn { position: fixed; right: 18px; bottom: 18px; width: 56px; height: 56px; border-radius: 50%; font-size: 1.5rem; padding: 0;
+  background: var(--accent); color: var(--accent-ink); border: 0; box-shadow: 0 6px 18px rgba(0,0,0,.25); z-index: 40; cursor: pointer; }
+.chatbox { position: fixed; right: 18px; bottom: 86px; width: min(380px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 120px));
+  display: flex; flex-direction: column; gap: 8px; z-index: 41; box-shadow: 0 10px 30px rgba(0,0,0,.25); margin: 0; }
+.chatbox[hidden] { display: none; }
+.chatbox header { display: flex; justify-content: space-between; align-items: center; }
+.chatlog { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
+.chatlog p { margin: 0; padding: 8px 10px; border-radius: 10px; max-width: 88%; white-space: pre-wrap; line-height: 1.4; }
+.chatlog .bot { background: var(--foret-soft); color: var(--text); align-self: flex-start; }
+.chatlog .me { background: var(--bordeaux-soft); align-self: flex-end; }
+.chatlog .err { background: var(--marron-soft); }
+.chatlog .wait { opacity: .6; }
+.chatlog .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chatlog .chips .pill { cursor: pointer; border: 1px solid var(--line); background: var(--surface); }
+.chatbox form { display: flex; gap: 6px; }
+.chatbox form input { flex: 1; min-width: 0; }
+.chatbox .small { font-size: .75rem; margin: 0; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .chatlog .me, :root:not([data-theme="light"]) .chatlog .bot { color: var(--noir); } }

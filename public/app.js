@@ -100,6 +100,7 @@ async function router() {
     }).catch(() => {});
   }
   startRestWatcher();
+  setupChat();
   const lvl = ME.company.cyclone_level;
   $('#cyclone').hidden = lvl === 'none';
   $('#cyclone').textContent = { vigilance: 'Vigilance cyclonique : restez informés des consignes de la Direction.',
@@ -109,6 +110,43 @@ async function router() {
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
+
+/* Assistant RH : bulle flottante. La conversation reste dans le navigateur (onglet), jamais stockée par ZotRH. */
+let CHAT = null;
+async function setupChat() {
+  if (CHAT !== null) { $('#chatbtn') && ($('#chatbtn').hidden = !CHAT); return; }
+  CHAT = false;
+  try { CHAT = (await api('GET', '/api/chat/status')).enabled; } catch { return; }
+  if (!CHAT) return;
+  const msgs = [];
+  const btn = document.createElement('button');
+  btn.id = 'chatbtn'; btn.className = 'chatbtn'; btn.type = 'button'; btn.title = 'Assistant RH'; btn.setAttribute('aria-label', 'Ouvrir l\'assistant RH');
+  btn.textContent = '💬';
+  const box = document.createElement('section');
+  box.className = 'chatbox card'; box.hidden = true; box.setAttribute('aria-label', 'Assistant RH');
+  box.innerHTML = `<header><strong>Assistant RH</strong><button type="button" class="ghost" data-x aria-label="Fermer">✕</button></header>
+    <div class="chatlog" aria-live="polite"><p class="bot">Bonjour ${esc(ME.employee?.first_name || '')} ! Je peux vous renseigner sur vos congés, votre planning, vos heures, vos documents ou les règles de l'entreprise.</p>
+    <div class="chips">${['Combien me reste-t-il de congés ?', 'Mon planning de la semaine', 'Ai-je un document à signer ?', 'Qui est absent cette semaine ?'].map((x) => `<button type="button" class="pill" data-s>${x}</button>`).join('')}</div></div>
+    <form><input name="q" maxlength="1000" autocomplete="off" placeholder="Votre question…" required><button>Envoyer</button></form>
+    <p class="muted small">Vos questions sont traitées par Claude (Anthropic) et ne sont pas conservées. L'assistant ne voit que vos propres données et ne modifie rien.</p>`;
+  document.body.append(btn, box);
+  const log = box.querySelector('.chatlog'), form = box.querySelector('form');
+  const add = (cls, text) => { const p = document.createElement('p'); p.className = cls; p.textContent = text; log.append(p); log.scrollTop = log.scrollHeight; return p; };
+  const ask = async (text) => {
+    box.querySelector('.chips')?.remove();
+    add('me', text); msgs.push({ role: 'user', content: text });
+    if (msgs.length > 28) msgs.splice(0, msgs.length - 28);
+    while (msgs[0].role !== 'user') msgs.shift();
+    const wait = add('bot wait', '…'); form.q.disabled = true;
+    try { const r = await api('POST', '/api/chat', { messages: msgs }); wait.remove(); add('bot', r.reply); msgs.push({ role: 'assistant', content: r.reply }); }
+    catch (e) { wait.remove(); add('bot err', e.message); msgs.pop(); }
+    finally { form.q.disabled = false; form.q.focus(); }
+  };
+  btn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) form.q.focus(); };
+  box.querySelector('[data-x]').onclick = () => { box.hidden = true; };
+  box.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', () => ask(b.textContent)));
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); const t = form.q.value.trim(); if (t) { form.q.value = ''; ask(t); } });
+}
 
 /** Menu : liste simple s'il y a peu d'entrées, sinon rubriques déroulantes (au survol, au clic ou au clavier). */
 function renderNav(entries, hash) {

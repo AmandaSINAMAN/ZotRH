@@ -1,0 +1,160 @@
+'use strict';
+// Assistant RH de l'espace salarié, propulsé par Claude (API Messages d'Anthropic).
+// - Les outils ne lisent que les données du salarié connecté (et des informations non sensibles de la
+//   structure) : l'assistant ne peut ni consulter un collègue ni modifier quoi que ce soit.
+// - La conversation n'est pas conservée par ZotRH : elle vit dans le navigateur et est renvoyée à chaque question.
+// - Clé : variable d'environnement ANTHROPIC_API_KEY (ou profil `ant auth login`). Sans clé, l'assistant est désactivé.
+
+const R = require('../lib/reunion');
+const { pairPunches } = require('../lib/timesheet');
+
+const MODEL = 'claude-opus-5-5';
+const MAX_TURNS = 30, MAX_TOOL_ROUNDS = 6;
+
+const TOOLS = [
+  { name: 'mes_conges', description: 'Solde de congés payés du salarié, CP acquis récemment, demandes en cours et compteur de repos compensateur.', input_schema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'mon_planning', description: 'Créneaux de travail publiés du salarié pour une semaine (lundi à dimanche).', input_schema: { type: 'object', properties: { semaine: { type: 'string', description: 'Une date de la semaine voulue, AAAA-MM-JJ. Par défaut : semaine en cours.' } }, required: [], additionalProperties: false } },
+  { name: 'mon_temps', description: 'Heures badgées par le salarié sur les dernières semaines et retards ou dépassements à justifier.', input_schema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'mes_documents', description: 'Documents du coffre-fort du salarié (bulletins, contrat, attestations) et ceux qui attendent sa signature ou son accusé de réception.', input_schema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'mon_bulletin', description: 'Résumé du bulletin de paie validé du salarié pour un mois : brut, cotisations, net, impôt prélevé.', input_schema: { type: 'object', properties: { mois: { type: 'string', description: 'Mois AAAA-MM' } }, required: ['mois'], additionalProperties: false } },
+  { name: 'regles_entreprise', description: "Règles de l'entreprise : convention collective, heures sup (payées ou en repos), mode de pointage, tolérance de retard, acquisition des CP, jours fériés à venir.", input_schema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'qui_est_absent', description: 'Collègues absents sur une période (noms et dates seulement, jamais le motif).', input_schema: { type: 'object', properties: { du: { type: 'string', description: 'AAAA-MM-JJ' }, au: { type: 'string', description: 'AAAA-MM-JJ' } }, required: [], additionalProperties: false } },
+].map((t) => ({ ...t, strict: true }));
+
+const SYSTEM = `Tu es l'assistant RH de ZotRH, le logiciel RH utilisé par l'entreprise du salarié, à La Réunion.
+Tu réponds en français, simplement, avec chaleur et sans jargon, en quelques phrases. Tu tutoies seulement si le salarié te tutoie.
+Pour toute question sur la situation personnelle du salarié (congés, planning, heures, documents, bulletin), utilise d'abord les outils : ne devine jamais un chiffre.
+Tu ne vois que les données du salarié connecté. Si on te demande des informations sur un collègue (salaire, planning, motif d'absence), explique poliment que tu n'y as pas accès.
+Tu ne peux rien modifier : pour poser un congé, badger, signer ou justifier un retard, indique l'écran de ZotRH à utiliser : Badger, Mon temps, Congés et absences, Coffre-fort (documents et signatures), Planning, Actualités, Organigramme.
+Pour le droit du travail, donne les principes généraux en précisant qu'ils peuvent dépendre de la convention collective ou d'un accord d'entreprise, et oriente vers le service RH pour toute situation particulière, conflit, santé ou sanction.
+N'invente jamais de règle de l'entreprise : si l'outil regles_entreprise ne répond pas, dis que l'information n'est pas disponible.`;
+
+function register(app, ctx) {
+  const { q, auth, audit, bad, HttpError, clock, anthropic } = ctx;
+  let client = null;
+  const getClient = () => {
+    if (anthropic) return anthropic; // client injecté (tests)
+    if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) return null;
+    if (!client) { const A = require('@anthropic-ai/sdk'); client = new (A.default || A)(); }
+    return client;
+  };
+
+  /** Exécute un outil pour le salarié connecté ; renvoie un objet JSON. */
+  function runTool(req, name, input) {
+    const empId = req.user.employee_id, companyId = req.user.company_id;
+    const today = R.localDate(clock());
+    const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', empId, companyId);
+    if (!e) return { erreur: 'Aucun dossier salarié associé à ce compte' };
+    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    switch (name) {
+      case 'mes_conges': {
+        const pending = q.all("SELECT type, start_date, end_date, days, hours FROM leave_requests WHERE employee_id = ? AND status = 'pending'", e.id);
+        const acc = q.all('SELECT period, days FROM leave_accruals WHERE employee_id = ? ORDER BY period DESC LIMIT 3', e.id);
+        const adj = q.get('SELECT COALESCE(SUM(minutes),0) AS m FROM rcc_adjustments WHERE employee_id = ?', e.id).m;
+        return { solde_cp_jours_ouvrables: e.leave_balance_days, cp_acquis_recents: acc, demandes_en_attente: pending,
+          heures_sup: c.overtime_mode === 'rcc' ? 'converties en repos compensateur' : 'payées', ajustements_compteur_repos_minutes: adj,
+          remarque: 'Le compteur de repos détaillé est dans « Mon temps ».' };
+      }
+      case 'mon_planning': {
+        const d = /^\d{4}-\d{2}-\d{2}$/.test(input.semaine || '') ? input.semaine : today;
+        const dow = new Date(d + 'T00:00:00Z').getUTCDay();
+        const start = R.addDays(d, dow === 0 ? -6 : 1 - dow);
+        return { semaine_du: start, creneaux: q.all(`SELECT date, start_time AS debut, end_time AS fin, break_minutes AS pause_minutes, label AS objet, address AS lieu
+          FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ? ORDER BY date, start_time`, e.id, start, R.addDays(start, 6)) };
+      }
+      case 'mon_temps': {
+        const from = R.addDays(today, -27);
+        const punches = q.all('SELECT * FROM punches WHERE employee_id = ? AND ts >= ? ORDER BY ts', e.id, new Date(from + 'T00:00:00+04:00').toISOString());
+        const { intervals } = pairPunches(punches);
+        const byWeek = {};
+        for (const i of intervals) { const dd = new Date(i.date + 'T00:00:00Z').getUTCDay(); const w = R.addDays(i.date, dd === 0 ? -6 : 1 - dd); byWeek[w] = (byWeek[w] || 0) + i.minutes; }
+        return { contrat_heures_semaine: e.weekly_hours, heures_par_semaine: Object.fromEntries(Object.entries(byWeek).map(([w, m]) => [w, Math.round(m / 6) / 10])),
+          a_justifier: q.all("SELECT date, kind AS type, minutes FROM time_requests WHERE employee_id = ? AND status = 'to_justify'", e.id) };
+      }
+      case 'mes_documents':
+        return { documents: q.all(`SELECT title AS titre, kind AS type, period AS mois, uploaded_at AS depose_le,
+          CASE WHEN action IS NULL THEN 'aucune action' WHEN action_done_at IS NULL THEN 'en attente de ' || CASE action WHEN 'sign' THEN 'signature' ELSE 'accusé de réception' END ELSE 'fait' END AS statut
+          FROM documents WHERE employee_id = ? ORDER BY uploaded_at DESC LIMIT 40`, e.id) };
+      case 'mon_bulletin': {
+        if (!/^\d{4}-\d{2}$/.test(input.mois || '')) return { erreur: 'Mois attendu au format AAAA-MM' };
+        const p = q.get("SELECT data FROM payslips WHERE employee_id = ? AND period = ? AND status = 'validated'", e.id, input.mois);
+        if (!p) return { erreur: `Pas de bulletin validé par ZotRH pour ${input.mois}. Les bulletins sont aussi dans le coffre-fort.` };
+        const s = JSON.parse(p.data);
+        return { mois: input.mois, brut: s.brut, cotisations_salariales: s.totals.employee, net_avant_impot: s.totals.net_before_tax, impot_preleve: s.totals.pas, taux_impot: s.totals.pas_rate, net_paye: s.totals.net_paid, elements: s.gross.map((g) => `${g.label} : ${g.amount} €`) };
+      }
+      case 'regles_entreprise': {
+        const hol = Object.entries(R.holidays(Number(today.slice(0, 4)))).concat(Object.entries(R.holidays(Number(today.slice(0, 4)) + 1))).filter(([d]) => d >= today).slice(0, 4);
+        return { convention_collective: c.idcc ? `IDCC ${c.idcc}${c.idcc === '1516' ? ' (organismes de formation)' : ''}` : 'non renseignée',
+          heures_sup: c.overtime_mode === 'rcc' ? `converties en repos compensateur (1 h à 25 % = 1 h 15)${c.rcc_max_hours_year ? `, dans la limite de ${c.rcc_max_hours_year} h par an` : ''}` : 'payées avec majoration',
+          heures_sup_sans_accord: c.overtime_allowed ? 'autorisées' : "non autorisées : demander l'accord pour commencer avant ou finir après le planning",
+          mode_pointage: c.punch_mode === 'free' ? 'planning libre, validé en fin de mois' : 'chaque écart est validé par le responsable',
+          tolerance_retard_minutes: c.punch_tolerance_min, cp: `${c.cp_per_month} jours ouvrables acquis par mois, ajoutés automatiquement`,
+          prochains_jours_feries: hol.map(([d, n]) => `${d} : ${n}`) };
+      }
+      case 'qui_est_absent': {
+        const from = /^\d{4}-\d{2}-\d{2}$/.test(input.du || '') ? input.du : today;
+        const to = /^\d{4}-\d{2}-\d{2}$/.test(input.au || '') ? input.au : R.addDays(from, 14);
+        return { absents: q.all(`SELECT e.first_name || ' ' || e.last_name AS nom, l.start_date AS du, l.end_date AS au FROM leave_requests l JOIN employees e ON e.id = l.employee_id
+          WHERE l.company_id = ? AND l.status = 'approved' AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ? ORDER BY l.start_date`, companyId, from, to) };
+      }
+      default: return { erreur: 'Outil inconnu' };
+    }
+  }
+
+  app.get('/api/chat/status', auth, (req, res) => res.json({ enabled: Boolean(getClient()) && Boolean(req.user.employee_id), model: MODEL }));
+
+  app.post('/api/chat', auth, async (req, res, next) => {
+    try {
+      const api = getClient();
+      if (!api) throw new HttpError(503, "L'assistant n'est pas encore activé pour votre entreprise.");
+      if (!req.user.employee_id) throw bad("L'assistant est réservé aux comptes rattachés à un salarié");
+      const history = (req.body || {}).messages;
+      if (!Array.isArray(history) || !history.length || history.length > MAX_TURNS) throw bad('Conversation invalide');
+      // Seuls des messages texte venant du navigateur sont acceptés
+      const messages = history.map((m) => {
+        if (!['user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || !m.content.trim()) throw bad('Message invalide');
+        return { role: m.role, content: m.content.slice(0, 4000) };
+      });
+      if (messages[0].role !== 'user' || messages[messages.length - 1].role !== 'user') throw bad('La conversation doit commencer et finir par une question');
+      const e = q.get('SELECT first_name FROM employees WHERE id = ?', req.user.employee_id);
+      const c = q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id);
+      const system = [
+        { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: `Salarié connecté : ${e?.first_name || ''}. Entreprise : ${c.name}. Date du jour (La Réunion) : ${R.localDate(clock())}.` },
+      ];
+      let response, rounds = 0;
+      const used = [];
+      for (;;) {
+        response = await api.beta.messages.create({
+          model: MODEL, max_tokens: 4000, system, tools: TOOLS, messages,
+          output_config: { effort: 'low' },
+          betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+        });
+        if (response.stop_reason !== 'tool_use' || ++rounds > MAX_TOOL_ROUNDS) break;
+        messages.push({ role: 'assistant', content: response.content });
+        const results = [];
+        for (const block of response.content) {
+          if (block.type !== 'tool_use') continue;
+          used.push(block.name);
+          let out;
+          try { out = runTool(req, block.name, block.input || {}); } catch { out = { erreur: 'Lecture impossible' }; }
+          results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(out), ...(out.erreur ? { is_error: true } : {}) });
+        }
+        messages.push({ role: 'user', content: results });
+      }
+      let text;
+      if (response.stop_reason === 'refusal') text = "Je ne peux pas répondre à cette demande. Pour toute question particulière, adressez-vous au service RH.";
+      else text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim() || "Je n'ai pas trouvé de réponse : reformulez votre question ou contactez le service RH.";
+      audit(req, 'chat.question', { tools: used, rounds });
+      res.json({ reply: text, tools: used });
+    } catch (err) {
+      if (err && err.status && !(err instanceof HttpError)) {
+        console.error('Assistant :', err.status, err.message);
+        return next(new HttpError(err.status === 429 ? 429 : 502, err.status === 429 ? "L'assistant est très sollicité : réessayez dans un instant." : "L'assistant est momentanément indisponible."));
+      }
+      next(err);
+    }
+  });
+}
+
+module.exports = { register, TOOLS, SYSTEM, MODEL };
