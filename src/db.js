@@ -286,6 +286,12 @@ function migrate(db) {
   addC('late_warning_threshold', 'INTEGER NOT NULL DEFAULT 5');
   addC('rcc_since', 'TEXT');
   addC('cp_per_month', 'REAL NOT NULL DEFAULT 2.5');
+  // Règles de convention collective (IDCC) : valeurs légales par défaut
+  addC('idcc', 'TEXT');
+  addC('rcc_max_hours_year', 'REAL'); // heures sup remplaçables par du repos par an (vide = sans limite)
+  addC('overtime_quota_hours', 'REAL NOT NULL DEFAULT 220'); // contingent annuel d'heures sup
+  addC('comp_rate1', 'INTEGER NOT NULL DEFAULT 10'); // majoration des heures complémentaires jusqu'à 1/10 du contrat
+  addC('cp_sick_full_paid', 'INTEGER NOT NULL DEFAULT 0'); // maladie indemnisée à taux plein = travail effectif pour les CP
   const addE = (name, def) => { if (!cols.has(name)) db.exec(`ALTER TABLE employees ADD COLUMN ${name} ${def}`); };
   addE('manager_id', 'INTEGER REFERENCES employees(id) ON DELETE SET NULL');
   addE('phone_pro', 'TEXT');

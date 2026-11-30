@@ -8,6 +8,8 @@ const { weeklySummary, pairPunches, weekStart, deductBreaks } = require('../lib/
 const T = require('../lib/timepolicy');
 const R = require('../lib/reunion');
 
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
 const KIND_LABELS = {
   EARLY_START: 'Badger avant mon planning', EXTEND: 'Finir plus tard', LATE: 'Retard', OVERRUN: 'Départ après l\'heure prévue',
 };
@@ -250,14 +252,20 @@ function register(app, ctx) {
     const fromWeek = weekStart(since);
     const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today) }).weeks
       .filter((w) => w.week >= fromWeek && w.weekEnd < today);
-    const credits = weeks.map((w) => ({ week: w.week, overtime25: w.overtime25, overtime50: w.overtime50, minutes: T.rccCreditMinutes(w) })).filter((w) => w.minutes);
+    // Plafond annuel d'heures remplaçables par du repos (convention) : au-delà, les heures sont payées
+    const split = T.splitRcc(weeks, c.rcc_max_hours_year);
+    const credits = weeks.map((w) => ({ week: w.week, overtime25: w.overtime25, overtime50: w.overtime50, ...split.get(w.week), minutes: split.get(w.week).rcc_minutes }))
+      .filter((w) => w.minutes || w.paid25 || w.paid50);
+    const year = today.slice(0, 4);
+    const convertedYear = credits.filter((w) => R.addDays(w.week, 6).startsWith(year)).reduce((s, w) => s + w.converted, 0);
     const taken = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND type = 'RECUP' AND status = 'approved' AND start_date >= ?", emp.id, since)
       .map((l) => ({ id: l.id, start_date: l.start_date, end_date: l.end_date, minutes: Math.round(recupHours(emp, l) * 60) }));
     const pending = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND type = 'RECUP' AND status = 'pending'", emp.id)
       .reduce((s, l) => s + Math.round(recupHours(emp, l) * 60), 0);
     const adjustments = q.all('SELECT * FROM rcc_adjustments WHERE employee_id = ? ORDER BY date', emp.id);
     const balance = credits.reduce((s, w) => s + w.minutes, 0) - taken.reduce((s, t) => s + t.minutes, 0) + adjustments.reduce((s, a) => s + a.minutes, 0);
-    return { since, credits, taken, adjustments, pending_minutes: pending, balance_minutes: balance };
+    return { since, credits, taken, adjustments, pending_minutes: pending, balance_minutes: balance,
+      cap_hours: c.rcc_max_hours_year, converted_year_hours: Math.round(convertedYear * 100) / 100 };
   }
 
   app.get('/api/rcc', auth, (req, res) => {
@@ -285,7 +293,17 @@ function register(app, ctx) {
     const days = (type) => leaves.filter((l) => l.type === type)
       .reduce((s, l) => s + R.workingDaysOuvrables(l.start_date < start ? start : l.start_date, l.end_date > end ? end : l.end_date), 0);
     const ss = days('SANS_SOLDE'), mal = days('MALADIE');
-    return { days: T.cpAccrual({ start, end, empStart: emp.start_date, empEnd: emp.end_date, sansSoldeDays: ss, maladieDays: mal, perMonth: c.cp_per_month }), sans_solde: ss, maladie: mal };
+    // Convention (ex. 1516, art. 12) : la maladie indemnisée à taux plein compte comme du travail effectif pour les CP
+    let fullPaid = 0;
+    if (c.cp_sick_full_paid && mal) {
+      const calOverlap = (a, b) => q.all("SELECT start_date, end_date FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND type = 'MALADIE' AND end_date >= ? AND start_date <= ?", emp.id, a, b)
+        .reduce((n, l) => n + Math.max(0, daysBetween(l.start_date < a ? a : l.start_date, l.end_date > b ? b : l.end_date) + 1), 0);
+      const seniority = daysBetween(emp.start_date, start) / 365.25;
+      const remaining = Math.max(0, T.sickFullPayDays(seniority) - calOverlap(R.addDays(start, -365), R.addDays(start, -1)));
+      const calPeriod = calOverlap(start, end);
+      fullPaid = calPeriod ? Math.round(mal * Math.min(calPeriod, remaining) / calPeriod * 100) / 100 : 0;
+    }
+    return { days: T.cpAccrual({ start, end, empStart: emp.start_date, empEnd: emp.end_date, sansSoldeDays: ss, maladieDays: mal - fullPaid, perMonth: c.cp_per_month }), sans_solde: ss, maladie: mal, maladie_plein_tarif: fullPaid };
   }
 
   /** Enregistre (ou recalcule) l'acquisition d'une période ; le solde est ajusté de la différence. */

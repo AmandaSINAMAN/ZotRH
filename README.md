@@ -41,6 +41,7 @@ Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé
 | Acquisition des CP | 2,5 j par période au prorata de la présence (sans solde : 0, maladie : 2 j/mois), ajoutés automatiquement au solde à la clôture de la période, recalculables. |
 | Absences de l'équipe | « Qui est absent ? » visible de tous, sans le motif (réservé aux responsables). Les plannings restent individuels. |
 | Organigramme | Arbre hiérarchique avec coordonnées professionnelles ; chaque salarié choisit qui les voit (partout, dans ZotRH seulement, ou RH seulement) ; export PDF qui respecte ce choix. |
+| Convention collective | Préréglage **IDCC 1516** (organismes de formation) : contingent de 145 h, repos compensateur dans la limite de 90 h par an (au-delà, heures payées), heures complémentaires à 20 % jusqu'à 1/10 du contrat, maladie à taux plein comptée pour les CP selon l'ancienneté, heures travaillées un jour férié isolées. Valeurs modifiables. |
 | Alertes RH | Fin de CDD/apprentissage/stage, visite d'information et de prévention (3 mois, 2 mois pour un apprenti), CDD sans motif, mutuelle à traiter ou dispense sans justificatif, IBAN manquant, anomalies de badgeage, congés en attente, jours fériés à venir. |
 | Spécificités Réunion | Fuseau UTC+4, jours fériés dont le 20 décembre, alerte cyclonique (bandeau ; badgeage suspendu en alerte rouge). |
 

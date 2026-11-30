@@ -23,7 +23,7 @@ const { createApp } = require('../src/app');
     ['Inès', 'Grondin', 'Chargée de relation apprenants', 'CDD', '2026-12-31', ouest.id, null],
   ];
   // Règles de l'exemple : heures sup en repos compensateur, pas d'heures sup sans accord, chaque écart validé
-  await call('PUT', '/api/company', { overtime_mode: 'rcc', overtime_allowed: false, punch_mode: 'validation' });
+  await call('PUT', '/api/company', { overtime_mode: 'rcc', overtime_allowed: false, punch_mode: 'validation', apply_ccn: '1516' });
   const adminEmp = (await call('GET', '/api/employees'))[0];
   await call('PUT', `/api/employees/${adminEmp.id}`, { job_title: 'Responsable RH', phone_pro: '0262 00 00 00', email_pro: 'rh@demo.re' });
   const ids = [];

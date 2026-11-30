@@ -8,7 +8,7 @@ const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
 const { matchSite } = require('./lib/geo');
 const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
-const { rccCreditMinutes } = require('./lib/timepolicy');
+const { splitRcc } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
 const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
@@ -20,6 +20,14 @@ const R = require('./lib/reunion');
 const attendance = require('./routes/attendance');
 
 const SESSION_DAYS = 7;
+
+// Préréglages de conventions collectives (à faire vérifier par le gestionnaire de paie)
+const CCN_PRESETS = {
+  // Organismes de formation, IDCC 1516 : art. 10-1 (contingent 145 h, repos compensateur dans la limite
+  // de 90 h, majorations légales), art. 10-6 (heures complémentaires 20 % jusqu'à 1/10), art. 12 (maladie à taux plein
+  // assimilée à du travail effectif pour les congés payés)
+  1516: { idcc: '1516', rcc_max_hours_year: 90, overtime_quota_hours: 145, comp_rate1: 20, cp_sick_full_paid: 1, ot_tier1_hours: 8 },
+};
 const AUTO_OUT_HOURS = 16; // au-delà, un nouveau badgeage repart sur une entrée
 
 class HttpError extends Error {
@@ -152,6 +160,8 @@ function createApp(db, opts = {}) {
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
+      idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
+      comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -190,7 +200,19 @@ function createApp(db, opts = {}) {
     q.run(`UPDATE companies SET overtime_mode=?, overtime_allowed=?, punch_mode=?, punch_tolerance_min=?, late_warning_threshold=?,
       cp_per_month=?, rcc_since=? WHERE id=?`, otMode, b.overtime_allowed === undefined ? c.overtime_allowed : (b.overtime_allowed ? 1 : 0),
     b.punch_mode || c.punch_mode, tol, lateMax, cpm, rccSince, c.id);
-    audit(req, 'company.update', { iban_changed: Boolean(b.iban), overtime_mode: otMode, punch_mode: b.punch_mode || c.punch_mode });
+    // Convention collective : un préréglage, puis chaque valeur reste modifiable
+    const preset = b.apply_ccn ? CCN_PRESETS[b.apply_ccn] : null;
+    if (b.apply_ccn && !preset) throw bad('Convention collective non prise en charge');
+    const cc = { idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours, comp_rate1: c.comp_rate1, cp_sick_full_paid: c.cp_sick_full_paid, ot_tier1_hours: null, ...(preset || {}) };
+    for (const k of ['idcc', 'rcc_max_hours_year', 'overtime_quota_hours', 'comp_rate1']) if (b[k] !== undefined) cc[k] = b[k] === '' ? null : b[k];
+    if (b.cp_sick_full_paid !== undefined) cc.cp_sick_full_paid = b.cp_sick_full_paid ? 1 : 0;
+    if (cc.rcc_max_hours_year != null && !(cc.rcc_max_hours_year >= 0 && cc.rcc_max_hours_year <= 500)) throw bad('Plafond de conversion en repos invalide');
+    if (!(cc.overtime_quota_hours > 0 && cc.overtime_quota_hours <= 1000)) throw bad("Contingent d'heures supplémentaires invalide");
+    if (!(Number.isInteger(cc.comp_rate1) && cc.comp_rate1 >= 10 && cc.comp_rate1 <= 100)) throw bad('Majoration des heures complémentaires : au moins 10 %');
+    q.run('UPDATE companies SET idcc=?, rcc_max_hours_year=?, overtime_quota_hours=?, comp_rate1=?, cp_sick_full_paid=? WHERE id=?',
+      cc.idcc, cc.rcc_max_hours_year, cc.overtime_quota_hours, cc.comp_rate1, cc.cp_sick_full_paid ? 1 : 0, c.id);
+    if (preset?.ot_tier1_hours) q.run('UPDATE companies SET ot_tier1_hours=? WHERE id=?', preset.ot_tier1_hours, c.id);
+    audit(req, 'company.update', { iban_changed: Boolean(b.iban), overtime_mode: otMode, punch_mode: b.punch_mode || c.punch_mode, ccn: b.apply_ccn || null });
     res.json(publicCompany(q.get('SELECT * FROM companies WHERE id = ?', c.id), true));
   });
 
@@ -546,7 +568,24 @@ function createApp(db, opts = {}) {
         const rcc = c.overtime_mode === 'rcc';
         // Repos acquis : seulement les semaines depuis l'activation du repos compensateur (comme le compteur)
         const rccFrom = weekStartOf([c.rcc_since || e.start_date, e.start_date].sort().pop());
-        const rccCredit = rcc ? Math.round(weeks.filter((w) => w.week >= rccFrom).reduce((s, w) => s + rccCreditMinutes(w), 0) / 60 * 100) / 100 : 0;
+        // Plafond annuel de conversion : on rejoue l'année civile depuis le 1er janvier (ou l'activation du repos)
+        let rccCredit = 0, paid25 = 0, paid50 = 0;
+        if (rcc) {
+          const yearFrom = [rccFrom, weekStartOf(`${start.slice(0, 4)}-01-01`)].sort().pop();
+          const yearWeeks = weeklySummary(punchesBetween(e.id, yearFrom, end), e.weekly_hours,
+            { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, yearFrom, end) }).weeks.filter((w) => w.week >= rccFrom);
+          const split = splitRcc(yearWeeks, c.rcc_max_hours_year);
+          for (const w of weeks) {
+            const x = split.get(w.week);
+            if (x) { rccCredit += x.rcc_minutes / 60; paid25 += x.paid25; paid50 += x.paid50; } else { paid25 += w.overtime25; paid50 += w.overtime50; }
+          }
+          rccCredit = Math.round(rccCredit * 100) / 100;
+        }
+        // Heures complémentaires (temps partiel) : 1er palier jusqu'à 1/10 du contrat, puis 25 %
+        let comp1 = 0, comp2 = 0;
+        for (const w of weeks) { const lim = e.weekly_hours / 10; comp1 += Math.min(w.complementary, lim); comp2 += Math.max(0, w.complementary - lim); }
+        // Heures travaillées un jour férié (majoration ou jour de repos selon la convention)
+        const holidayHours = weeks.reduce((s, w) => s + Object.entries(w.days).filter(([d]) => d >= start && d <= end && R.isHoliday(d)).reduce((t, [, h]) => t + h, 0), 0);
         const recupHours = leaves.filter((l) => l.type === 'RECUP').reduce((s, l) => s + att.recupHours(e, l), 0);
         const acc = att.accrualFor(e, c, period);
         const rec = q.get('SELECT days FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, period);
@@ -555,8 +594,10 @@ function createApp(db, opts = {}) {
           cp_acquired: rec ? rec.days : (acc ? acc.days : 0), cp_acquired_recorded: Boolean(rec),
           employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract_type: e.contract_type,
           // En repos compensateur, les heures sup ne sont pas payées : elles alimentent le compteur
-          hours_worked: sum('hours'), overtime_25: rcc ? 0 : sum('overtime25'), overtime_50: rcc ? 0 : sum('overtime50'),
-          complementary: sum('complementary'),
+          // Au-delà du plafond annuel de conversion, les heures sup redeviennent payées
+          hours_worked: sum('hours'), overtime_25: rcc ? Math.round(paid25 * 100) / 100 : sum('overtime25'), overtime_50: rcc ? Math.round(paid50 * 100) / 100 : sum('overtime50'),
+          complementary: sum('complementary'), complementary_1: Math.round(comp1 * 100) / 100, complementary_2: Math.round(comp2 * 100) / 100,
+          comp_rate1: c.comp_rate1, holiday_hours: Math.round(holidayHours * 100) / 100,
           cp_days: abs.CP || 0, recup_days: abs.RECUP || 0, sans_solde_days: abs.SANS_SOLDE || 0,
           maladie_days: abs.MALADIE || 0, autre_days: abs.AUTRE || 0,
           out_of_zone: punches.filter((p) => !p.in_zone).length,
@@ -572,7 +613,8 @@ function createApp(db, opts = {}) {
     const v = variablesFor(req.user.company_id, period);
     if (req.query.format !== 'csv') return res.json({ ...v, overtime_mode: q.get('SELECT overtime_mode FROM companies WHERE id = ?', req.user.company_id).overtime_mode });
     const cols = [['name', 'Salarié'], ['contract_type', 'Contrat'], ['hours_worked', 'Heures travaillées'],
-      ['overtime_25', 'HS 25 %'], ['overtime_50', 'HS 50 %'], ['complementary', 'Heures complémentaires'],
+      ['overtime_25', 'HS 25 % à payer'], ['overtime_50', 'HS 50 % à payer'], ['complementary_1', `H. complémentaires ${q.get('SELECT comp_rate1 FROM companies WHERE id = ?', req.user.company_id).comp_rate1} %`],
+      ['complementary_2', 'H. complémentaires 25 %'], ['holiday_hours', 'Heures travaillées un jour férié'],
       ['rcc_credit_hours', 'Repos compensateur acquis (h)'], ['recup_hours', 'Récupération prise (h)'], ['cp_acquired', 'CP acquis (j)'],
       ['cp_days', 'CP pris (j ouvrables)'], ['recup_days', 'Récupération (j)'], ['sans_solde_days', 'Sans solde (j)'],
       ['maladie_days', 'Maladie (j)'], ['autre_days', 'Autre absence (j)'], ['anomalies', 'Anomalies de badgeage'],
@@ -1241,6 +1283,17 @@ function createApp(db, opts = {}) {
       if (e.ebulletin_optout) push('info', 'Bulletin de paie à remettre en papier', `${name} a choisi le papier`, e.id);
       else if (!e.ebulletin_info_at && q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) {
         push('low', 'Pas encore informé(e) du bulletin électronique', `${name} — l'information s'affichera à sa prochaine connexion`, e.id);
+      }
+      if (c.overtime_quota_hours) {
+        const y = today.slice(0, 4);
+        const ot = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, `${y}-01-01`, today) })
+          .weeks.filter((w) => w.weekEnd.startsWith(y)).reduce((s, w) => s + w.overtime25 + w.overtime50, 0);
+        if (ot > c.overtime_quota_hours) push('high', `Contingent d'heures sup dépassé : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, `${name} — au-delà : accord écrit du salarié et contrepartie obligatoire en repos`, e.id);
+        else if (ot >= c.overtime_quota_hours * 0.85) push('medium', `Contingent d'heures sup bientôt atteint : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, name, e.id);
+      }
+      if (c.overtime_mode === 'rcc' && c.rcc_max_hours_year) {
+        const b = att.rccBalance(e, c);
+        if (b.converted_year_hours >= c.rcc_max_hours_year) push('medium', `Plafond de ${c.rcc_max_hours_year} h converties en repos atteint`, `${name} — les heures sup suivantes de l'année seront payées`, e.id);
       }
       const lates = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND kind = 'LATE' AND substr(date,1,7) = ?", e.id, today.slice(0, 7)).n;
       if (lates >= c.late_warning_threshold) push('high', `${lates} retards ce mois-ci`, `${name} — seuil de mise en garde : ${c.late_warning_threshold}`, e.id);

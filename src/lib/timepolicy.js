@@ -87,4 +87,43 @@ function cpAccrual({ start, end, empStart, empEnd = null, sansSoldeDays = 0, mal
   return Math.round((perMonth * worked / total + sickPerMonth * sick / total) * 100) / 100;
 }
 
-module.exports = { toMin, toHHMM, localMinutes, localIso, checkIn, checkOut, mustLeaveMin, rccCreditMinutes, cpAccrual, isBlocking };
+/**
+ * Répartit les heures sup entre repos compensateur et paiement, avec un plafond annuel d'heures
+ * remplaçables par du repos (ex. 90 h pour la convention 1516). Au-delà, les heures sont payées.
+ * @param {Array} weeks semaines triées (weeklySummary)
+ * @param {number|null} capHours plafond par année civile (null = illimité)
+ * @returns {Map<string,{rcc_minutes:number, paid25:number, paid50:number, converted:number}>}
+ */
+function splitRcc(weeks, capHours = null) {
+  const out = new Map();
+  let year = null, used = 0;
+  for (const w of weeks) {
+    const y = w.weekEnd.slice(0, 4);
+    if (y !== year) { year = y; used = 0; }
+    const ot = (w.overtime25 || 0) + (w.overtime50 || 0);
+    const room = capHours == null ? ot : Math.max(0, capHours - used);
+    const conv = Math.min(ot, room);
+    used += conv;
+    // Les heures à 25 % sont converties en premier, le reste (50 %) ensuite
+    const c25 = Math.min(conv, w.overtime25 || 0), c50 = conv - c25;
+    out.set(w.week, {
+      converted: round2(conv), rcc_minutes: rccCreditMinutes({ overtime25: c25, overtime50: c50 }),
+      paid25: round2((w.overtime25 || 0) - c25), paid50: round2((w.overtime50 || 0) - c50),
+    });
+  }
+  return out;
+}
+
+/** Jours d'arrêt maladie indemnisés à 100 % sur 12 mois selon l'ancienneté (convention 1516, art. 12). */
+function sickFullPayDays(seniorityYears) {
+  if (seniorityYears < 1) return 0;
+  if (seniorityYears < 6) return 30;
+  if (seniorityYears < 11) return 45;
+  if (seniorityYears < 16) return 60;
+  if (seniorityYears < 21) return 75;
+  return 90;
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+module.exports = { splitRcc, sickFullPayDays, toMin, toHHMM, localMinutes, localIso, checkIn, checkOut, mustLeaveMin, rccCreditMinutes, cpAccrual, isBlocking };

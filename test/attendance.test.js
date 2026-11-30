@@ -158,3 +158,42 @@ test('parcours : accord préalable, prolongation, retard justifié, validation, 
   r = await lea('POST', '/api/punch', {});
   assert.equal(r.status, 201);
 });
+
+test('convention 1516 : plafond de 90 h converties en repos, maladie à taux plein pour les CP', async (t) => {
+  // 12 semaines à 43 h (8 h sup à 25 %) = 96 h sup : 90 h en repos, 6 h payées
+  const weeks = Array.from({ length: 12 }, (_, i) => ({ week: `2026-0${1 + Math.floor(i / 4)}-0${1 + (i % 4)}`, weekEnd: '2026-06-01', overtime25: 8, overtime50: 0 }));
+  const split = [...T.splitRcc(weeks, 90).values()];
+  assert.equal(split.reduce((s, x) => s + x.converted, 0), 90);
+  assert.equal(split.reduce((s, x) => s + x.paid25, 0), 6);
+  assert.equal(split[11].converted, 2);
+  assert.equal(T.splitRcc(weeks, null).get(weeks[11].week).paid25, 0, 'sans plafond : tout en repos');
+  assert.equal(T.sickFullPayDays(0.5), 0);
+  assert.equal(T.sickFullPayDays(3), 30);
+  assert.equal(T.sickFullPayDays(25), 90);
+
+  const db = openDb(':memory:');
+  const server = createApp(db).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: await r.json() };
+  };
+  await call('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  let r = await call('PUT', '/api/company', { apply_ccn: '1516' });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.data.idcc, r.data.rcc_max_hours_year, r.data.overtime_quota_hours, r.data.comp_rate1, r.data.cp_sick_full_paid], ['1516', 90, 145, 20, true]);
+  // Salariée de 3 ans d'ancienneté, 10 jours d'arrêt maladie : indemnisés à 100 %, donc 2,5 j de CP acquis
+  const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'H', start_date: '2023-01-02' })).data;
+  const l = (await call('POST', '/api/leaves', { employee_id: e.id, type: 'MALADIE', start_date: '2026-11-02', end_date: '2026-11-11' })).data;
+  await call('POST', `/api/leaves/${l.id}/decide`, { status: 'approved' });
+  const acc = (await call('GET', '/api/leave-accruals/2026-11')).data.find((x) => x.employee_id === e.id);
+  assert.equal(acc.computed, 2.5);
+  await call('PUT', '/api/company', { cp_sick_full_paid: false });
+  const acc2 = (await call('GET', '/api/leave-accruals/2026-11')).data.find((x) => x.employee_id === e.id);
+  assert.ok(acc2.computed < 2.5, 'règle légale : 2 j/mois pendant la maladie');
+  r = await call('PUT', '/api/company', { apply_ccn: '9999' });
+  assert.equal(r.status, 400);
+});

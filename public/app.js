@@ -652,7 +652,7 @@ async function viewMyTime(v, employeeId) {
     <div class="grid">
       ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
         <div class="kpi" style="color:${rcc.balance_minutes < 0 ? 'var(--danger)' : 'var(--ok)'}">${rcc.balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(rcc.balance_minutes))}</div>
-        <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Vos heures sup ne sont pas payées : elles sont converties en repos (1 h à 25 % = 1 h 15).</div></div>` : ''}
+        <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Vos heures sup sont converties en repos (1 h à 25 % = 1 h 15)${rcc.cap_hours ? ` dans la limite de ${num(rcc.cap_hours)} h par an : <strong>${num(rcc.converted_year_hours)} h</strong> converties cette année, les suivantes seront payées` : ''}.</div></div>` : ''}
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
         <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
     </div>
@@ -945,13 +945,15 @@ async function viewVariables(v, period = currentPeriod()) {
       <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a>
       ${ME.user.role === 'admin' ? '<button type="button" class="ghost" id="acc">Enregistrer / recalculer les CP acquis</button>' : ''}</div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th>${rcc ? '<th class="num">Repos acquis (h)</th><th class="num">Récup. prise (h)</th>' : '<th class="num">HS 25 %</th><th class="num">HS 50 %</th>'}<th class="num">H. compl.</th>
+      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th>${rcc ? '<th class="num">Repos acquis (h)</th><th class="num">Récup. prise (h)</th>' : ''}<th class="num">HS 25 %${rcc ? ' à payer' : ''}</th><th class="num">HS 50 %${rcc ? ' à payer' : ''}</th>
+        <th class="num">H. compl. ${ME.company.comp_rate1} %</th><th class="num">H. compl. 25 %</th><th class="num">Férié travaillé (h)</th>
         <th class="num">CP acquis</th><th class="num">CP pris</th><th class="num">Récup.</th><th class="num">Sans solde</th><th class="num">Maladie</th><th class="num">Anomalies</th><th class="num">Hors zone</th></tr></thead>
       <tbody>${data.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${CONTRACTS[r.contract_type]}</td><td class="num">${num(r.hours_worked)}</td>
-        ${rcc ? `<td class="num">${num(r.rcc_credit_hours)}</td><td class="num">${num(r.recup_hours)}</td>` : `<td class="num">${num(r.overtime_25)}</td><td class="num">${num(r.overtime_50)}</td>`}<td class="num">${num(r.complementary)}</td>
+        ${rcc ? `<td class="num">${num(r.rcc_credit_hours)}</td><td class="num">${num(r.recup_hours)}</td>` : ''}<td class="num">${num(r.overtime_25)}</td><td class="num">${num(r.overtime_50)}</td>
+        <td class="num">${num(r.complementary_1)}</td><td class="num">${num(r.complementary_2)}</td><td class="num">${r.holiday_hours ? `<span class="pill warn">${num(r.holiday_hours)}</span>` : 0}</td>
         <td class="num">${num(r.cp_acquired)}${r.cp_acquired_recorded ? '' : ' <small class="muted">prévu</small>'}</td><td class="num">${num(r.cp_days)}</td><td class="num">${num(r.recup_days)}</td><td class="num">${num(r.sans_solde_days)}</td><td class="num">${num(r.maladie_days)}</td>
         <td class="num">${r.anomalies ? `<span class="pill warn">${r.anomalies}</span>` : 0}</td><td class="num">${r.out_of_zone ? `<span class="pill warn">${r.out_of_zone}</span>` : 0}</td></tr>`).join('')}</tbody>
-    </table></div><p class="notice">${rcc ? 'Heures supplémentaires converties en repos compensateur (non payées) : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30. Les heures complémentaires des temps partiels restent payées.'
+    </table></div><p class="notice">${rcc ? `Heures supplémentaires converties en repos compensateur (non payées) : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30${ME.company.rcc_max_hours_year ? `, dans la limite de ${num(ME.company.rcc_max_hours_year)} h par an : au-delà, elles apparaissent « à payer »` : ''}. Les heures complémentaires des temps partiels restent payées.`
       : `Heures supplémentaires calculées par semaine civile, majorations légales par défaut (25 % pour les ${num(ME.company.ot_tier1_hours)} premières heures au-delà de 35 h, puis 50 %).`}
       CP acquis : ${num(ME.company.cp_per_month)} j par mois au prorata de la présence (sans solde : 0, arrêt maladie : 2 j/mois), ajoutés au solde automatiquement à la clôture de la période. Vérifiez les dispositions de votre convention collective.</p></div>`;
   $('#per').addEventListener('change', (e) => viewVariables(v, e.target.value));
@@ -1019,6 +1021,17 @@ async function viewSettings(v) {
       <p class="muted small">Choisissez la banque du compte qui paie les salaires pour les virer en un clic depuis ZotRH (via Bridge, prestataire agréé). Vous validez chaque paiement dans votre application bancaire ; l'argent ne transite jamais par ZotRH. Seules les banques qui acceptent le virement groupé sont proposées : sinon, utilisez le fichier SEPA.</p>
       <div class="row"><select id="bank" style="max-width:420px"><option value="">— Aucune (fichier SEPA uniquement) —</option></select><button class="ghost" id="bank-save">Enregistrer</button></div>
       <p class="small" id="bank-cur">${c.bank_provider_name ? `Banque actuelle : <strong>${esc(c.bank_provider_name)}</strong>` : ''}</p></div>` : ''}
+    <div class="card"><h2>Convention collective</h2>
+      <p class="muted small">${c.idcc ? `Convention appliquée : <strong>IDCC ${esc(c.idcc)}</strong>${c.idcc === '1516' ? ' — organismes de formation' : ''}.` : 'Règles légales par défaut.'} Les valeurs restent modifiables si un accord d'entreprise prévoit mieux.</p>
+      ${c.idcc !== '1516' ? '<button class="secondary" id="ccn1516">Appliquer la convention 1516 (organismes de formation)</button>' : ''}
+      <form id="ccf"><div class="grid">
+        <label>Heures sup remplaçables par du repos, par an (vide = sans limite)<input type="number" name="rcc_max_hours_year" data-allow-empty="1" min="0" max="500" value="${c.rcc_max_hours_year ?? ''}"></label>
+        <label>Contingent annuel d'heures sup<input type="number" name="overtime_quota_hours" min="1" max="1000" value="${c.overtime_quota_hours}"></label>
+        <label>Majoration des heures complémentaires jusqu'à 1/10 du contrat (%)<input type="number" name="comp_rate1" min="10" max="100" value="${c.comp_rate1}"></label>
+      </div>
+      <label class="small"><input type="checkbox" name="cp_sick_full_paid" ${c.cp_sick_full_paid ? 'checked' : ''} style="width:auto"> Maladie indemnisée à taux plein = travail effectif pour les congés payés</label>
+      <button type="submit">Enregistrer</button></form>
+      <p class="notice">Convention 1516 : contingent de 145 h par an (art. 10-1), heures sup payées ou remplacées par un repos dans la limite de 90 h par an, majorations légales (25 % puis 50 %), heures complémentaires majorées de 20 % jusqu'à 1/10 du contrat, maladie à 100 % comptée pour les CP (art. 12), jour férié travaillé majoré de 100 % ou récupéré.</p></div>
     <div class="card"><h2>Temps de travail (règlement intérieur)</h2><form id="tf"><div class="grid">
       <label>Heures supplémentaires<select name="overtime_mode"><option value="pay" ${c.overtime_mode === 'pay' ? 'selected' : ''}>Payées (majorées sur le bulletin)</option>
         <option value="rcc" ${c.overtime_mode === 'rcc' ? 'selected' : ''}>Converties en repos compensateur (non payées)</option></select></label>
@@ -1064,6 +1077,14 @@ async function viewSettings(v) {
     await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();
   }));
   onSubmit($('#cf'), async (d) => { await api('PUT', '/api/company', d); toast('Paramètres enregistrés'); ME = null; router(); });
+  onSubmit($('#ccf'), async (d) => {
+    d.rcc_max_hours_year = d.rcc_max_hours_year === '' || d.rcc_max_hours_year == null ? '' : Number(d.rcc_max_hours_year);
+    await api('PUT', '/api/company', d); toast('Règles de la convention enregistrées'); ME = null; router();
+  });
+  $('#ccn1516')?.addEventListener('click', async () => {
+    if (!confirm('Appliquer les règles de la convention des organismes de formation (IDCC 1516) ?')) return;
+    try { await api('PUT', '/api/company', { apply_ccn: '1516' }); toast('Convention 1516 appliquée'); ME = null; router(); } catch (e) { toast(e.message); }
+  });
   onSubmit($('#tf'), async (d) => { await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router(); });
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
   $('#here').addEventListener('click', async () => {
