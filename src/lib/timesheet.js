@@ -48,8 +48,9 @@ function weekStart(dateStr) {
 function weeklySummary(punches, contractHours = 35, rules = {}) {
   const legal = rules.legal ?? 35, tier1Hours = rules.tier1Hours ?? 8;
   const { intervals, anomalies } = pairPunches(punches);
+  const deducted = deductBreaks(intervals, rules.breakByDate || {});
   const weeks = new Map();
-  for (const it of intervals) {
+  for (const it of deducted) {
     const w = weekStart(it.date);
     if (!weeks.has(w)) weeks.set(w, { week: w, minutes: 0, days: {} });
     const wk = weeks.get(w);
@@ -76,6 +77,30 @@ function weeklySummary(punches, contractHours = 35, rules = {}) {
   return { weeks: out, anomalies };
 }
 
+/**
+ * Pause non badgée : si le planning prévoit une pause et que le salarié n'a pas badgé sa sortie
+ * de pause, la pause prévue est déduite (le temps de pause n'est pas du travail effectif).
+ * Seule la part de pause non couverte par les interruptions badgées est retirée.
+ */
+function deductBreaks(intervals, breakByDate) {
+  const out = intervals.map((i) => ({ ...i }));
+  const byDate = {};
+  for (const it of out) (byDate[it.date] ||= []).push(it);
+  for (const [date, list] of Object.entries(byDate)) {
+    const planned = breakByDate[date] || 0;
+    if (!planned) continue;
+    list.sort((a, b) => new Date(a.start) - new Date(b.start));
+    let gaps = 0;
+    for (let i = 1; i < list.length; i++) gaps += Math.max(0, Math.round((new Date(list[i].start) - new Date(list[i - 1].end)) / 60000));
+    let rest = Math.max(0, planned - gaps);
+    // La pause est retirée de l'intervalle le plus long (celui qui la contient en pratique)
+    const longest = list.reduce((a, b) => (b.minutes > a.minutes ? b : a));
+    const cut = Math.min(rest, Math.max(0, longest.minutes - 1));
+    longest.minutes -= cut; longest.break_deducted = cut; rest -= cut;
+  }
+  return out;
+}
+
 const round2 = (x) => Math.round(x * 100) / 100;
 
-module.exports = { pairPunches, weeklySummary, weekStart };
+module.exports = { pairPunches, weeklySummary, weekStart, deductBreaks };

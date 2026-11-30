@@ -95,13 +95,15 @@ test('parcours complet : entreprise, site, salarié, badgeage, congés, variable
   assert.equal(r.data.days, 3);
   r = await admin('POST', `/api/leaves/${r.data.id}/decide`, { status: 'approved' });
   assert.equal(r.data.status, 'approved');
+  // Solde = 5 j saisis + CP acquis automatiquement sur les périodes closes − 3 j posés
+  const acquired = db.prepare('SELECT COALESCE(SUM(days),0) AS d FROM leave_accruals WHERE employee_id = ?').get(empId).d;
   r = await admin('GET', '/api/employees');
-  assert.equal(r.data.find((e) => e.id === empId).leave_balance_days, 2);
+  assert.equal(r.data.find((e) => e.id === empId).leave_balance_days, Math.round((2 + acquired) * 100) / 100);
 
   // Éléments variables (CSV) de décembre
   r = await admin('GET', '/api/variables?period=2026-12&format=csv');
   assert.equal(r.status, 200);
-  assert.match(r.data, /CP \(j ouvrables\)/);
+  assert.match(r.data, /CP pris \(j ouvrables\)/);
   assert.match(r.data, /Grondin Noé;CDD;[^\n]*;3;/);
 
   // Virement des salaires

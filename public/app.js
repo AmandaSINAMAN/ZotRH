@@ -18,7 +18,7 @@ async function api(method, url, body) {
   if (res.status === 401 && url !== '/api/me') { ME = null; location.hash = '#/connexion'; throw new Error('Session expirée'); }
   const type = res.headers.get('content-type') || '';
   const data = type.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) throw new Error(data.error || 'Erreur');
+  if (!res.ok) { const err = new Error(data.error || 'Erreur'); err.code = data.code; throw err; }
   return data;
 }
 
@@ -54,6 +54,8 @@ const ROUTES = {
   '#/equipe': { label: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
   '#/coffre': { label: 'Coffre-fort', roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/organigramme': { label: 'Organigramme', roles: ['admin', 'manager', 'employee'], view: viewOrg },
+  '#/ecarts': { label: 'Prévu / réalisé', roles: ['admin', 'manager'], view: viewAttendance },
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
   '#/variables': { label: 'Variables de paie', roles: ['admin', 'manager'], view: viewVariables },
@@ -69,7 +71,11 @@ async function router() {
   if (hash !== location.hash) { location.hash = hash; return; }
   $('#topbar').hidden = false;
   $('#nav').innerHTML = Object.entries(ROUTES).filter(([, r]) => r.roles.includes(ME.user.role))
-    .map(([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${r.label}</a>`).join('');
+    .map(([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${r.label}${h === '#/ecarts' ? '<span class="nbadge" id="nb-ecarts" hidden></span>' : ''}</a>`).join('');
+  if (ME.user.role !== 'employee') {
+    api('GET', '/api/time-requests/count').then((c) => { const b = $('#nb-ecarts'); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }).catch(() => {});
+  }
+  startRestWatcher();
   const lvl = ME.company.cyclone_level;
   $('#cyclone').hidden = lvl === 'none';
   $('#cyclone').textContent = { vigilance: 'Vigilance cyclonique : restez informés des consignes de la Direction.',
@@ -122,32 +128,142 @@ function viewAuth() {
 }
 
 // ---------------- Badgeuse ----------------
+const REQ_STATUS = { to_justify: '<span class="pill bad">à justifier</span>', pending: '<span class="pill warn">en attente</span>',
+  approved: '<span class="pill ok">accepté</span>', refused: '<span class="pill bad">refusé</span>' };
+const hmSigned = (m) => `${m < 0 ? '−' : '+'}${hhmm(Math.abs(m))}`;
+
+async function doPunch(s) {
+  const pos = s.geoloc_mode === 'off' ? null : await locate(s.geoloc_mode === 'required');
+  return api('POST', '/api/punch', pos ? { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy } : {});
+}
+
 async function viewPunch(v) {
   const s = await api('GET', '/api/punch/status');
   const isIn = s.next === 'in';
+  const pendingEarly = s.requests_today.find((r) => r.kind === 'EARLY_START' && r.status === 'pending');
+  const ext = s.requests_today.filter((r) => r.kind === 'EXTEND');
+  const canAskLater = !isIn && !s.overtime_allowed;
   v.innerHTML = `<div class="card punch">
     <h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
     <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}
       ${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p>
+    <p class="plan-today">${s.shifts_today.length ? `Votre planning : <strong>${s.shifts_today.map((x) => `${x.start_time}–${x.end_time}`).join(', ')}</strong>` : '<span class="muted">Pas de créneau planifié aujourd\'hui</span>'}
+      ${s.extension_until ? ` · fin plus tardive acceptée jusqu'à <strong>${esc(s.extension_until)}</strong>` : ''}</p>
     <button id="pbtn" class="punch-btn ${isIn ? '' : 'out'}" ${s.cyclone_level === 'rouge' ? 'disabled' : ''}>
       ${isIn ? 'Arrivée' : 'Départ'}</button>
     <p id="pmsg" class="muted">${isIn ? '' : `Présent depuis <strong>${time(s.punches_today[s.punches_today.length - 1]?.ts || Date.now())}</strong> — `}Temps badgé terminé aujourd'hui : <strong>${hm(s.worked_minutes_today)}</strong></p>
+    <div id="pask"></div>
+    ${pendingEarly ? `<div class="alert low">Demande pour badger avant votre planning envoyée : en attente de l'accord de votre responsable.<small>${esc(pendingEarly.reason)}</small></div>` : ''}
+    ${ext.map((r) => `<div class="alert ${r.status === 'approved' ? 'info' : r.status === 'refused' ? 'high' : 'low'}">Finir à ${esc(r.until_time)} : ${REQ_STATUS[r.status]}${r.decision_note ? `<small>${esc(r.decision_note)}</small>` : ''}</div>`).join('')}
+    ${canAskLater ? '<button class="ghost" id="later">Demander à finir plus tard</button>' : ''}
+    ${s.lates_month >= s.late_warning_threshold ? `<div class="alert high">Vous avez ${s.lates_month} retards ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre prévu au règlement intérieur.</div>` : ''}
+    ${s.to_justify.length ? `<div class="card-inner"><h2>À justifier</h2>${s.to_justify.map((r) => justifyRow(r)).join('')}
+      <p class="small muted">Sans justification, le pointage de la journée n'est pas validé.</p></div>` : ''}
     <div class="table-wrap"><table><tbody>${s.punches_today.map((p) => `<tr><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
       <td>${time(p.ts)}</td><td>${p.source === 'correction' ? '<span class="pill">corrigé</span>'
         : p.in_zone ? '<span class="pill ok">sur site</span>' : '<span class="pill warn">hors zone</span>'}</td></tr>`).join('')}</tbody></table></div>
+    ${!s.overtime_allowed && 'Notification' in window && Notification.permission === 'default' ? '<button class="ghost small" id="notif">Activer les rappels de fin de journée</button>' : ''}
     <p class="notice">${s.geoloc_mode === 'off' ? 'Badgeage sans géolocalisation.'
       : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu et seules la distance au site et la précision sont enregistrées."}</p>
   </div>`;
+  bindJustify(v);
+  $('#notif')?.addEventListener('click', async () => { await Notification.requestPermission(); viewPunch(v); });
+  $('#later')?.addEventListener('click', () => askForm('EXTEND'));
+  function askForm(kind) {
+    $('#pask').innerHTML = `<form id="askf" class="card-inner"><h2>${kind === 'EXTEND' ? 'Finir plus tard' : 'Badger avant mon planning'}</h2>
+      ${kind === 'EXTEND' ? `<label>Je souhaite finir à<input type="time" name="until_time" required value="${esc(s.shifts_today.at(-1)?.end_time || '17:00')}"></label>` : ''}
+      <label>Raison (rapide)<input name="reason" required minlength="3" maxlength="300" placeholder="${kind === 'EXTEND' ? 'Fin de jury, rendez-vous client…' : 'Préparer la salle, ouverture du site…'}"></label>
+      <div class="row"><button type="submit">Envoyer à mon responsable</button><button type="button" class="ghost" id="askno">Annuler</button></div></form>`;
+    $('#askno').addEventListener('click', () => { $('#pask').innerHTML = ''; });
+    onSubmit($('#askf'), async (d) => { await api('POST', '/api/time-requests', { kind, ...d }); toast('Demande envoyée à votre responsable'); viewPunch(v); });
+  }
   $('#pbtn').addEventListener('click', async () => {
     const btn = $('#pbtn'); btn.disabled = true; $('#pmsg').textContent = 'Localisation en cours…';
     try {
-      const pos = s.geoloc_mode === 'off' ? null : await locate(s.geoloc_mode === 'required');
-      const r = await api('POST', '/api/punch', pos ? { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy } : {});
+      const r = await doPunch(s);
       toast(`${r.punch.type === 'in' ? 'Arrivée enregistrée' : 'Départ enregistré'} à ${time(r.punch.ts)}${r.site_name ? ` — ${r.site_name}` : ''}${r.in_zone ? '' : ' (hors zone : votre responsable sera informé)'}`);
-      router();
-    } catch (err) { toast(err.message); btn.disabled = false; $('#pmsg').textContent = ''; }
+      if (r.punch.type === 'out') hideRestAlarm();
+      if (r.late?.warning) alert(r.late.warning);
+      await viewPunch(v);
+      if (r.late || r.overrun) $('.justify input')?.focus();
+    } catch (err) {
+      btn.disabled = false; $('#pmsg').textContent = '';
+      if (err.code === 'NEEDS_APPROVAL') { toast(err.message); askForm('EARLY_START'); } else toast(err.message);
+    }
   });
 }
+
+function justifyRow(r) {
+  const what = r.kind === 'LATE' ? `Retard de ${hhmm(r.minutes)}` : r.kind === 'OVERRUN' ? `Départ ${hhmm(r.minutes)} après l'heure prévue` : esc(r.label || r.kind);
+  return `<form class="justify alert medium" data-j="${r.id}"><div><strong>${what}</strong> — ${fr(r.date)}</div>
+    <div class="row"><input name="reason" required minlength="3" maxlength="300" placeholder="Justification (bouchons, rendez-vous médical, demande du client…)"><button type="submit">Justifier</button></div></form>`;
+}
+function bindJustify(v) {
+  v.querySelectorAll('form[data-j]').forEach((f) => onSubmit(f, async (d) => {
+    const r = await api('POST', `/api/time-requests/${f.dataset.j}/justify`, d);
+    toast(r.status === 'approved' ? 'Justification enregistrée' : 'Justification envoyée à votre responsable'); router();
+  }));
+}
+
+// ---------------- Rappel « allez vous reposer » ----------------
+// Vérifie toutes les minutes, tant que l'appli est ouverte, si le salarié badgé a dépassé l'heure de fin
+// prévue (ou ses heures de la semaine) alors que le règlement n'autorise pas les heures sup sans accord.
+let REST_TIMER = null;
+function startRestWatcher() {
+  if (REST_TIMER || !ME?.employee) return;
+  const check = async () => {
+    if (!ME?.employee) { clearInterval(REST_TIMER); REST_TIMER = null; return; }
+    let s; try { s = await api('GET', '/api/punch/status'); } catch { return; }
+    if (s.next !== 'out' || s.overtime_allowed) return hideRestAlarm();
+    const now = Date.now();
+    const week = s.week_worked_minutes_now;
+    let reason = null;
+    if (s.punch_mode === 'validation' && s.must_leave_at && now > Date.parse(s.must_leave_at)) reason = `day-${s.must_leave_at}`;
+    else if (week >= s.contract_minutes) reason = `week-${today()}`;
+    if (!reason) return;
+    let snooze = 0; try { snooze = Number(sessionStorage.getItem('zotrh-rest-' + reason) || 0); } catch { /* stockage indisponible */ }
+    if (now < snooze) return;
+    showRestAlarm(reason, s, reason.startsWith('week') ? `Vous avez atteint vos ${hhmm(s.contract_minutes)} de la semaine.` : `Votre journée devait se terminer à ${time(s.must_leave_at)}.`);
+  };
+  check();
+  REST_TIMER = setInterval(check, 60000);
+}
+
+function chime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+      const t = ctx.currentTime + i * 0.35;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.25, t + 0.04); g.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+      o.start(t); o.stop(t + 1);
+    });
+  } catch { /* son indisponible */ }
+}
+
+function showRestAlarm(reason, s, why) {
+  if ($('#rest')) return;
+  chime();
+  if ('vibrate' in navigator) navigator.vibrate([300, 150, 300]);
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { new Notification("C'est l'heure de rentrer", { body: `${why} Badgez votre départ et allez vous reposer !`, icon: '/logo.svg', tag: 'zotrh-rest' }); } catch { /* notification refusée */ }
+  }
+  document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="rest"><div class="card dialog rest-dialog" role="alertdialog" aria-labelledby="rest-t">
+    <div class="moon" aria-hidden="true">🌙</div>
+    <h2 id="rest-t">C'est l'heure de rentrer !</h2>
+    <p>${esc(why)} Votre temps personnel compte : badgez votre départ et allez vous reposer.</p>
+    <div class="row" style="justify-content:center"><button id="rest-out">Badger mon départ</button>
+      <button class="ghost" id="rest-ask">Demander à finir plus tard</button></div>
+    <p class="small muted"><a href="#" id="rest-snooze">Me le rappeler dans 15 minutes</a></p></div></div>`);
+  const snooze = (min) => { try { sessionStorage.setItem('zotrh-rest-' + reason, String(Date.now() + min * 60000)); } catch { /* ignoré */ } hideRestAlarm(); };
+  $('#rest-snooze').addEventListener('click', (e) => { e.preventDefault(); snooze(15); });
+  $('#rest-ask').addEventListener('click', () => { snooze(15); location.hash = '#/badger'; setTimeout(() => $('#later')?.click(), 400); });
+  $('#rest-out').addEventListener('click', async () => {
+    try { const r = await doPunch(s); toast(`Départ enregistré à ${time(r.punch.ts)}. Bonne soirée !`); hideRestAlarm(); router(); } catch (e) { toast(e.message); }
+  });
+}
+function hideRestAlarm() { $('#rest')?.remove(); }
 
 function locate(required) {
   return new Promise((resolve, reject) => {
@@ -529,8 +645,23 @@ async function loadComments(v, card, id) {
 // ---------------- Mon temps ----------------
 async function viewMyTime(v, employeeId) {
   const qs = employeeId ? `?employee_id=${employeeId}` : '';
-  const [ts, punches] = await Promise.all([api('GET', '/api/timesheet' + qs), api('GET', '/api/punches' + qs)]);
-  v.innerHTML = `<h1>${employeeId ? 'Temps du salarié' : 'Mon temps de travail'}</h1>
+  const [ts, punches, rcc, att] = await Promise.all([api('GET', '/api/timesheet' + qs), api('GET', '/api/punches' + qs),
+    api('GET', '/api/rcc' + qs), api('GET', `/api/attendance?week=${today()}${employeeId ? `&employee_id=${employeeId}` : ''}`)]);
+  const row = att.rows[0];
+  v.innerHTML = `<h1>${employeeId ? `Temps de ${esc(row?.employee.first_name || '')} ${esc(row?.employee.last_name || '')}` : 'Mon temps de travail'}</h1>
+    <div class="grid">
+      ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
+        <div class="kpi" style="color:${rcc.balance_minutes < 0 ? 'var(--danger)' : 'var(--ok)'}">${rcc.balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(rcc.balance_minutes))}</div>
+        <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Vos heures sup ne sont pas payées : elles sont converties en repos (1 h à 25 % = 1 h 15).</div></div>` : ''}
+      ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
+        <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
+    </div>
+    ${row ? `<div class="card"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>${attendanceDays(row, false)}
+      ${row.days.flatMap((d) => d.requests).filter((r) => r.status === 'to_justify').length && !employeeId ? '<p class="small">Des retards ou dépassements attendent votre justification : rendez-vous sur « Badger ».</p>' : ''}</div>` : ''}
+    ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<div class="card"><h2>Ajuster le compteur</h2><form id="adj" class="grid">
+      <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
+      <label>Motif<input name="note" required minlength="3" placeholder="Reprise du solde, régularisation…"></label><div><button type="submit">Enregistrer</button></div></form>
+      ${rcc.adjustments.map((a) => `<div class="small">${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}</div>` : ''}
     <div class="card"><h2>4 dernières semaines</h2><div class="table-wrap"><table>
       <thead><tr><th>Semaine du</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. complémentaires</th></tr></thead>
       <tbody>${ts.weeks.map((w) => `<tr><td>${fr(w.week)}</td><td class="num">${num(w.hours)}</td><td class="num">${num(w.overtime25)}</td>
@@ -544,6 +675,95 @@ async function viewMyTime(v, employeeId) {
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
           : p.in_zone ? '<span class="pill ok">sur site</span>' : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
     </table></div></div>`;
+  if ($('#adj')) onSubmit($('#adj'), async (d) => { await api('POST', '/api/rcc/adjust', { employee_id: Number(employeeId), minutes: Math.round(d.minutes), note: d.note }); toast('Compteur ajusté'); viewMyTime(v, employeeId); });
+}
+
+const ATT_STATUS = { ok: '<span class="pill ok">conforme</span>', valide: '<span class="pill ok">validé</span>', ecart: '<span class="pill warn">écart</span>',
+  a_justifier: '<span class="pill bad">à justifier</span>', repos: '', absence: '<span class="pill">absent</span>',
+  a_venir: '<span class="muted small">à venir</span>', en_cours: '<span class="pill">en cours</span>' };
+
+/** Détail jour par jour : prévu, réalisé, écart. */
+function attendanceDays(row, mgr) {
+  return `<div class="table-wrap"><table class="att"><thead><tr><th>Jour</th><th>Prévu</th><th>Réalisé</th><th class="num">Écart</th><th>Statut</th><th>Demandes</th></tr></thead><tbody>
+    ${row.days.filter((d) => d.status !== 'repos' || d.date <= today()).map((d, i) => `<tr class="${d.date === today() ? 'today' : ''}">
+      <td>${DAYS[(new Date(d.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${d.date.slice(8)}</td>
+      <td>${d.planned.join('<br>') || (d.leave ? (mgr ? esc(LEAVE_TYPES[d.leave] || d.leave) : 'Absence') : '<span class="muted">—</span>')}</td>
+      <td>${d.actual.join('<br>') || '<span class="muted">—</span>'}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}</td>
+      <td class="num">${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<span class="${Math.abs(d.diff_minutes) > 5 ? (d.diff_minutes > 0 ? 'warn-t' : 'bad-t') : ''}">${hmSigned(d.diff_minutes)}</span>` : ''}</td>
+      <td>${ATT_STATUS[d.status]}</td>
+      <td style="white-space:normal">${d.requests.map((r) => `<div class="small">${esc(r.label)}${r.minutes ? ` (${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''} ${REQ_STATUS[r.status]}${r.reason ? `<br><span class="muted">« ${esc(r.reason)} »</span>` : ''}</div>`).join('')}</td></tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+// ---------------- Prévu / réalisé (responsables) ----------------
+let ATT_WEEK = null;
+async function viewAttendance(v) {
+  const [data, reqs] = await Promise.all([api('GET', `/api/attendance?week=${ATT_WEEK || today()}`), api('GET', '/api/time-requests?status=pending')]);
+  ATT_WEEK = data.week;
+  const free = data.punch_mode === 'free';
+  const monthLbl = monthLabel(data.rows[0]?.month);
+  // Samedi et dimanche affichés seulement s'ils sont travaillés
+  const shown = [0, 1, 2, 3, 4, 5, 6].filter((i) => i < 5 || data.rows.some((r) => r.days[i].planned_minutes || r.days[i].actual_minutes));
+  v.innerHTML = `<h1>Prévu / réalisé</h1>
+    <div class="card"><h2>Demandes en attente (${reqs.length})</h2>
+      ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong> — ${esc(r.label)}
+        ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
+        <div class="row"><button data-rq="${r.id}" data-s="approved">Accepter</button><button class="ghost" data-rq="${r.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Aucune demande.</p>'}
+      <p class="small muted">Refuser une fin plus tardive déclenche le rappel « allez vous reposer » sur le téléphone du salarié à l'heure prévue.</p></div>
+    <div class="card row" style="justify-content:space-between">
+      <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button><strong>Semaine du ${fr(data.week)} au ${fr(addDaysStr(data.week, 6))}</strong>
+        <button class="ghost" id="next" aria-label="Semaine suivante">▶</button><button class="ghost" id="now">Aujourd'hui</button></div>
+      <span class="small muted">Mode : <strong>${free ? 'planning libre, validé en fin de mois' : 'validation de chaque écart'}</strong> · tolérance ${data.tolerance} min · heures sup ${data.overtime_mode === 'rcc' ? 'en repos compensateur' : 'payées'}</span></div>
+    <div class="card"><div class="table-wrap"><table class="att-grid"><thead><tr><th>Salarié</th>
+      ${shown.map((i) => `<th>${DAYS[i]} ${addDaysStr(data.week, i).slice(8)}</th>`).join('')}<th class="num">Semaine</th>${data.overtime_mode === 'rcc' ? '<th class="num">Compteur</th>' : ''}<th></th></tr></thead>
+      <tbody>${data.rows.map((r) => `<tr><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${esc(r.employee.last_name)}</strong> ${esc(r.employee.first_name)}</a></td>
+        ${r.days.filter((d, i) => shown.includes(i)).map((d) => `<td class="attc ${d.status}">${d.planned.length ? `<small>P ${d.planned.join(', ')}</small>` : ''}${d.actual.length ? `<small>R ${d.actual.join(', ')}</small>` : ''}${d.break_deducted ? `<small>pause −${d.break_deducted} min</small>` : ''}
+          ${d.leave ? '<small>absent</small>' : ''}${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<b>${hmSigned(d.diff_minutes)}</b>` : ''}${d.status === 'a_justifier' ? '<small class="bad-t">à justifier</small>' : ''}</td>`).join('')}
+        <td class="num">${hhmm(r.actual_minutes)}<small class="muted" style="display:block">/ ${hhmm(r.planned_minutes)}</small></td>
+        ${data.overtime_mode === 'rcc' ? `<td class="num">${r.rcc_balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(r.rcc_balance_minutes || 0))}</td>` : ''}
+        <td>${free ? (r.month_validated ? `<span class="pill ok">${esc(monthLbl)} validé</span>` : `<button class="ghost small" data-vm="${r.employee.id}" data-ref="${r.month}" title="Valider ${esc(monthLbl)}">Valider le mois</button>`)
+          : r.to_validate ? `<button class="ghost small" data-vd="${r.employee.id}">Valider (${r.to_validate})</button>` : r.to_justify ? '<span class="pill bad">attend justification</span>' : '<span class="pill ok">à jour</span>'}</td></tr>`).join('')}</tbody>
+    </table></div><p class="notice">P = prévu au planning publié, R = réalisé (badgé). L'écart compare les heures travaillées aux heures prévues, pauses déduites. Un retard ou un départ tardif sans accord doit être justifié par le salarié avant validation.</p></div>`;
+  const go = (w) => { ATT_WEEK = w; viewAttendance(v); };
+  $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
+  $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
+  $('#now').addEventListener('click', () => go(today()));
+  v.querySelectorAll('[data-emp]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); viewMyTime(v, a.dataset.emp); }));
+  v.querySelectorAll('[data-rq]').forEach((b) => b.addEventListener('click', async () => {
+    const note = b.dataset.s === 'refused' ? prompt('Motif du refus (facultatif)') : null;
+    try { await api('POST', `/api/time-requests/${b.dataset.rq}/decide`, { status: b.dataset.s, note }); router(); } catch (e) { toast(e.message); }
+  }));
+  const validate = async (items) => { try { const r = await api('POST', '/api/attendance/validate', { items }); toast(`${r.validated} validation(s) enregistrée(s)`); router(); } catch (e) { toast(e.message); } };
+  v.querySelectorAll('[data-vd]').forEach((b) => b.addEventListener('click', () => {
+    const r = data.rows.find((x) => x.employee.id === Number(b.dataset.vd));
+    validate(r.days.filter((d) => d.status === 'ecart').map((d) => ({ employee_id: r.employee.id, scope: 'day', ref: d.date })));
+  }));
+  v.querySelectorAll('[data-vm]').forEach((b) => b.addEventListener('click', () => {
+    if (confirm(`Valider tout le temps de ${b.closest('tr').querySelector('.who').textContent.trim()} pour ${monthLbl} ?`)) validate([{ employee_id: Number(b.dataset.vm), scope: 'month', ref: b.dataset.ref }]);
+  }));
+}
+
+// ---------------- Organigramme ----------------
+async function viewOrg(v) {
+  const nodes = await api('GET', '/api/orgchart');
+  const me = nodes.find((n) => n.id === ME.employee?.id);
+  const kids = (id) => nodes.filter((n) => n.manager_id === id);
+  const card = (n) => `<li><div class="org-card ${n.id === me?.id ? 'me' : ''}"><strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
+    ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.site_name ? `<small>${esc(n.site_name)}</small>` : ''}
+    ${n.phone ? `<a href="tel:${esc(n.phone.replace(/[^+0-9]/g, ''))}">${esc(n.phone)}</a>` : ''}${n.email ? `<a href="mailto:${esc(n.email)}">${esc(n.email)}</a>` : ''}</div>
+    ${kids(n.id).length ? `<ul>${kids(n.id).map(card).join('')}</ul>` : ''}</li>`;
+  v.innerHTML = `<h1>Organigramme</h1>
+    <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. Le rattachement se règle dans la fiche de chaque salarié (« Responsable »).</span>
+      <button id="dl">Télécharger (PDF)</button></div>
+    <div class="card org-wrap"><ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>
+    ${me ? `<div class="card"><h2>Mes coordonnées</h2><form id="mc" class="grid">
+      <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
+      <label>Qui voit mes coordonnées ?<select name="contact_visibility">
+        ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Personne (seulement le service RH)']]
+    .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
+  $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
+  if ($('#mc')) onSubmit($('#mc'), async (d) => { await api('PUT', '/api/me/contact', d); toast('Coordonnées enregistrées'); viewOrg(v); });
 }
 
 // ---------------- Congés ----------------
@@ -553,30 +773,38 @@ const STATUS = { pending: '<span class="pill warn">en attente</span>', approved:
 
 async function viewLeaves(v) {
   const mgr = ME.user.role !== 'employee';
-  const [leaves, me] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me')]);
+  const [leaves, me, absents, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'), api('GET', '/api/absences/team'),
+    ME.employee ? api('GET', '/api/rcc') : null, api('GET', '/api/my-accruals')]);
   ME = me;
   const mine = leaves.filter((l) => l.employee_id === ME.employee?.id);
   const pending = mgr ? leaves.filter((l) => l.status === 'pending' && l.employee_id !== ME.employee?.id) : [];
   v.innerHTML = `<h1>Congés et absences</h1>
     ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
-      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong> — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${num(l.days)} j ouvrables)
+      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong> — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
       ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
       <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}</div>` : ''}
     <div class="card"><h2>Nouvelle demande</h2>
-      <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).</p>
+      <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>${accr[0] ? ` (dont ${num(accr[0].days)} j acquis en ${monthLabel(accr[0].period)}, ajoutés automatiquement)` : ''}. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).
+      ${rcc?.overtime_mode === 'rcc' ? `<br>Compteur repos compensateur : <strong>${hhmm(Math.max(0, rcc.balance_minutes - rcc.pending_minutes))}</strong> disponibles pour une récupération.` : ''}</p>
       <form id="lf" class="grid">
         <label>Type<select name="type">${Object.entries(LEAVE_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
         <label>Du<input type="date" name="start_date" required min="${today()}"></label>
         <label>Au (inclus)<input type="date" name="end_date" required min="${today()}"></label>
+        <label id="hrs" hidden>Heures de récupération (vide = heures planifiées)<input type="number" name="hours" step="0.25" min="0.25"></label>
         <label>Commentaire<input name="comment" maxlength="300"></label>
         <div><button type="submit">Envoyer la demande</button></div>
       </form></div>
+    <div class="card"><h2>Qui est absent ? (30 prochains jours)</h2>
+      ${absents.map((a) => `<div class="absent"><strong>${esc(a.first_name)} ${esc(a.last_name)}</strong> <span class="muted small">${esc(a.job_title || '')}${a.site_name ? ` · ${esc(a.site_name)}` : ''}</span>
+        <span>${a.start_date === a.end_date ? `le ${fr(a.start_date)}` : `du ${fr(a.start_date)} au ${fr(a.end_date)}`}${mgr && a.type ? ` <span class="pill">${esc(LEAVE_TYPES[a.type])}</span>` : ''}</span></div>`).join('') || '<p class="muted">Personne n\'est absent sur cette période.</p>'}
+      <p class="small muted">Visible de tous pour savoir qui contacter. Le motif de l'absence n'est visible que des responsables. Les plannings, eux, restent individuels.</p></div>
     <div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
       <thead><tr><th>Type</th><th>Période</th><th class="num">Jours</th><th>Statut</th><th></th></tr></thead>
-      <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${num(l.days)}</td>
+      <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : num(l.days)}</td>
         <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
     </table></div></div>`;
-  onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${num(r.days)} j ouvrables`); router(); });
+  $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
+  onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
   v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); router(); } catch (e) { toast(e.message); }
   }));
@@ -620,7 +848,7 @@ async function viewEmployees(v) {
     </table></div></div>`;
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
-  $('#add').addEventListener('click', () => employeeForm(null, sites));
+  $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
   $('#dsnfile').addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     try {
@@ -647,11 +875,11 @@ async function viewEmployees(v) {
       try { const r = await api('POST', '/api/dsn/apply', { updates }); toast(`${r.updated} fiche(s) mise(s) à jour`); router(); } catch (e) { toast(e.message); }
     });
   }
-  v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites)));
+  v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites, emps)));
 }
 
-function employeeForm(e, sites) {
-  const x = e || { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter', active: 1 };
+function employeeForm(e, sites, emps = []) {
+  const x = e || { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter', active: 1, contact_visibility: 'all' };
   const f = $('#form');
   f.innerHTML = `<div class="card"><h2>${e ? 'Modifier' : 'Nouveau salarié'}</h2><form id="ef">
     <div class="grid">
@@ -671,6 +899,10 @@ function employeeForm(e, sites) {
       <label>Solde CP (j ouvrables)<input type="number" step="0.5" name="leave_balance_days" value="${esc(x.leave_balance_days ?? 0)}"></label>
       <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
       <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
+      <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
+      <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
+      <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
+      <label>Coordonnées visibles<select name="contact_visibility">${[['all', 'Partout'], ['app', 'Dans ZotRH, pas au téléchargement'], ['none', 'Service RH uniquement']].map(([k, l]) => `<option value="${k}" ${k === x.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <div class="row small">
       <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
@@ -689,6 +921,7 @@ function employeeForm(e, sites) {
   $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
   onSubmit($('#ef'), async (d) => {
     if (d.site_id === '') d.site_id = null; else if (d.site_id) d.site_id = Number(d.site_id);
+    if (d.manager_id === '') d.manager_id = null; else if (d.manager_id) d.manager_id = Number(d.manager_id);
     await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d);
     toast('Salarié enregistré'); router();
   });
@@ -705,19 +938,27 @@ function currentPeriod() {
 
 async function viewVariables(v, period = currentPeriod()) {
   const data = await api('GET', `/api/variables?period=${period}`);
+  const rcc = data.overtime_mode === 'rcc';
   v.innerHTML = `<h1>Éléments variables de paie</h1>
     <div class="card row"><label style="margin:0">Période<input type="month" id="per" value="${period}"></label>
       <span class="muted small">Du ${fr(data.start)} au ${fr(data.end)} — à transmettre au gestionnaire de paie avant le ${data.cutoff_day}.</span>
-      <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a></div>
+      <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a>
+      ${ME.user.role === 'admin' ? '<button type="button" class="ghost" id="acc">Enregistrer / recalculer les CP acquis</button>' : ''}</div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. compl.</th>
-        <th class="num">CP</th><th class="num">Récup.</th><th class="num">Sans solde</th><th class="num">Maladie</th><th class="num">Anomalies</th><th class="num">Hors zone</th></tr></thead>
+      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th>${rcc ? '<th class="num">Repos acquis (h)</th><th class="num">Récup. prise (h)</th>' : '<th class="num">HS 25 %</th><th class="num">HS 50 %</th>'}<th class="num">H. compl.</th>
+        <th class="num">CP acquis</th><th class="num">CP pris</th><th class="num">Récup.</th><th class="num">Sans solde</th><th class="num">Maladie</th><th class="num">Anomalies</th><th class="num">Hors zone</th></tr></thead>
       <tbody>${data.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${CONTRACTS[r.contract_type]}</td><td class="num">${num(r.hours_worked)}</td>
-        <td class="num">${num(r.overtime_25)}</td><td class="num">${num(r.overtime_50)}</td><td class="num">${num(r.complementary)}</td>
-        <td class="num">${num(r.cp_days)}</td><td class="num">${num(r.recup_days)}</td><td class="num">${num(r.sans_solde_days)}</td><td class="num">${num(r.maladie_days)}</td>
+        ${rcc ? `<td class="num">${num(r.rcc_credit_hours)}</td><td class="num">${num(r.recup_hours)}</td>` : `<td class="num">${num(r.overtime_25)}</td><td class="num">${num(r.overtime_50)}</td>`}<td class="num">${num(r.complementary)}</td>
+        <td class="num">${num(r.cp_acquired)}${r.cp_acquired_recorded ? '' : ' <small class="muted">prévu</small>'}</td><td class="num">${num(r.cp_days)}</td><td class="num">${num(r.recup_days)}</td><td class="num">${num(r.sans_solde_days)}</td><td class="num">${num(r.maladie_days)}</td>
         <td class="num">${r.anomalies ? `<span class="pill warn">${r.anomalies}</span>` : 0}</td><td class="num">${r.out_of_zone ? `<span class="pill warn">${r.out_of_zone}</span>` : 0}</td></tr>`).join('')}</tbody>
-    </table></div><p class="notice">Heures supplémentaires calculées par semaine civile, majorations légales par défaut (25 % pour les ${num(ME.company.ot_tier1_hours)} premières heures au-delà de 35 h, puis 50 %). Vérifiez les dispositions de votre convention collective.</p></div>`;
+    </table></div><p class="notice">${rcc ? 'Heures supplémentaires converties en repos compensateur (non payées) : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30. Les heures complémentaires des temps partiels restent payées.'
+      : `Heures supplémentaires calculées par semaine civile, majorations légales par défaut (25 % pour les ${num(ME.company.ot_tier1_hours)} premières heures au-delà de 35 h, puis 50 %).`}
+      CP acquis : ${num(ME.company.cp_per_month)} j par mois au prorata de la présence (sans solde : 0, arrêt maladie : 2 j/mois), ajoutés au solde automatiquement à la clôture de la période. Vérifiez les dispositions de votre convention collective.</p></div>`;
   $('#per').addEventListener('change', (e) => viewVariables(v, e.target.value));
+  $('#acc')?.addEventListener('click', async () => {
+    if (!confirm(`Enregistrer les CP acquis sur la période ${period} et mettre à jour les soldes ?`)) return;
+    try { const r = await api('POST', `/api/leave-accruals/${period}`); toast(`${r.changed} solde(s) mis à jour`); viewVariables(v, period); } catch (e) { toast(e.message); }
+  });
 }
 
 // ---------------- Virements ----------------
@@ -778,6 +1019,18 @@ async function viewSettings(v) {
       <p class="muted small">Choisissez la banque du compte qui paie les salaires pour les virer en un clic depuis ZotRH (via Bridge, prestataire agréé). Vous validez chaque paiement dans votre application bancaire ; l'argent ne transite jamais par ZotRH. Seules les banques qui acceptent le virement groupé sont proposées : sinon, utilisez le fichier SEPA.</p>
       <div class="row"><select id="bank" style="max-width:420px"><option value="">— Aucune (fichier SEPA uniquement) —</option></select><button class="ghost" id="bank-save">Enregistrer</button></div>
       <p class="small" id="bank-cur">${c.bank_provider_name ? `Banque actuelle : <strong>${esc(c.bank_provider_name)}</strong>` : ''}</p></div>` : ''}
+    <div class="card"><h2>Temps de travail (règlement intérieur)</h2><form id="tf"><div class="grid">
+      <label>Heures supplémentaires<select name="overtime_mode"><option value="pay" ${c.overtime_mode === 'pay' ? 'selected' : ''}>Payées (majorées sur le bulletin)</option>
+        <option value="rcc" ${c.overtime_mode === 'rcc' ? 'selected' : ''}>Converties en repos compensateur (non payées)</option></select></label>
+      <label>Mode de pointage<select name="punch_mode"><option value="free" ${c.punch_mode === 'free' ? 'selected' : ''}>Planning libre : le salarié gère sa semaine, validation en fin de mois</option>
+        <option value="validation" ${c.punch_mode === 'validation' ? 'selected' : ''}>Validation systématique de chaque écart</option></select></label>
+      <label>Tolérance avant retard ou écart (minutes)<input type="number" name="punch_tolerance_min" min="0" max="30" value="${c.punch_tolerance_min}"></label>
+      <label>Mise en garde à partir de … retards dans le mois<input type="number" name="late_warning_threshold" min="1" max="31" value="${c.late_warning_threshold}"></label>
+      <label>CP acquis par mois (jours ouvrables)<input type="number" name="cp_per_month" step="0.01" min="0" max="5" value="${c.cp_per_month}"></label>
+    </div>
+    <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
+    <button type="submit">Enregistrer</button></form>
+    <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
       <label>SIRET<input name="siret" value="${esc(c.siret)}"></label>
@@ -811,6 +1064,7 @@ async function viewSettings(v) {
     await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();
   }));
   onSubmit($('#cf'), async (d) => { await api('PUT', '/api/company', d); toast('Paramètres enregistrés'); ME = null; router(); });
+  onSubmit($('#tf'), async (d) => { await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router(); });
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
   $('#here').addEventListener('click', async () => {
     try { const p = await locate(true); $('#sf').lat.value = p.coords.latitude.toFixed(6); $('#sf').lng.value = p.coords.longitude.toFixed(6); } catch (e) { toast(e.message); }

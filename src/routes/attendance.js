@@ -1,0 +1,435 @@
+'use strict';
+// Temps de travail : règles de pointage (règlement intérieur), demandes au responsable,
+// prévu / réalisé, compteur de repos compensateur, acquisition des congés payés,
+// absences de l'équipe et organigramme.
+
+const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+const { weeklySummary, pairPunches, weekStart, deductBreaks } = require('../lib/timesheet');
+const T = require('../lib/timepolicy');
+const R = require('../lib/reunion');
+
+const KIND_LABELS = {
+  EARLY_START: 'Badger avant mon planning', EXTEND: 'Finir plus tard', LATE: 'Retard', OVERRUN: 'Départ après l\'heure prévue',
+};
+
+function register(app, ctx) {
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod } = ctx;
+  const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
+  const policyOf = (c) => ({ mode: c.punch_mode, overtimeAllowed: Boolean(c.overtime_allowed), tolerance: c.punch_tolerance_min });
+  const publishedShifts = (empId, date) => q.all('SELECT * FROM shifts WHERE employee_id = ? AND date = ? AND published = 1 ORDER BY start_time', empId, date);
+  const approved = (empId, date, kind) => q.all("SELECT * FROM time_requests WHERE employee_id = ? AND date = ? AND kind = ? AND status = 'approved'", empId, date, kind);
+  const extensionUntil = (empId, date) => {
+    const ext = approved(empId, date, 'EXTEND').map((r) => T.toMin(r.until_time));
+    return ext.length ? Math.max(...ext) : null;
+  };
+  const monthLates = (empId, date) => q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND kind = 'LATE' AND substr(date,1,7) = ?", empId, date.slice(0, 7)).n;
+
+  // ---------- Contrôles appelés par la badgeuse ----------
+  function beforePunch(emp, c, type, now) {
+    const date = R.localDate(now), nowMin = T.localMinutes(now), policy = policyOf(c);
+    const shifts = publishedShifts(emp.id, date);
+    if (type === 'in') {
+      const priorInsMin = punchesBetween(emp.id, date, date).filter((p) => p.type === 'in').map((p) => T.localMinutes(p.ts));
+      const r = T.checkIn({ nowMin, shifts, priorInsMin, policy, approvedEarly: approved(emp.id, date, 'EARLY_START').length > 0 });
+      if (r.blocked) {
+        const err = new HttpError(409, r.message); err.code = 'NEEDS_APPROVAL'; err.extra = { reason_code: r.blocked }; throw err;
+      }
+      return { late: r.late, shift: r.shift };
+    }
+    const r = T.checkOut({ nowMin, shifts, extensionUntilMin: extensionUntil(emp.id, date), policy });
+    return { overrun: r.overrun };
+  }
+
+  function afterPunch(emp, c, punch, info) {
+    const date = R.localDate(punch.ts), out = {};
+    if (info.late) {
+      const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
+        VALUES (?,?,?,'LATE',?,'to_justify',?)`, c.id, emp.id, date, info.late, punch.id);
+      out.late = { minutes: info.late, request_id: Number(r.lastInsertRowid), planned: info.shift?.start_time };
+      const n = monthLates(emp.id, date);
+      out.late.count_month = n;
+      if (n >= c.late_warning_threshold) {
+        out.late.warning = `Attention : c'est votre ${n}e retard ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre ou d'une sanction prévue au règlement intérieur.`;
+      }
+    }
+    // Dépassement sans accord : à justifier seulement si le règlement n'autorise pas les heures sup
+    if (info.overrun && !c.overtime_allowed) {
+      const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
+        VALUES (?,?,?,'OVERRUN',?,'to_justify',?)`, c.id, emp.id, date, info.overrun, punch.id);
+      out.overrun = { minutes: info.overrun, request_id: Number(r.lastInsertRowid) };
+    }
+    return out;
+  }
+
+  // Informations pour la badgeuse et le rappel « allez vous reposer »
+  function statusInfo(emp, c, now) {
+    const date = R.localDate(now), ws = weekStart(date);
+    const shifts = publishedShifts(emp.id, date);
+    const ext = extensionUntil(emp.id, date);
+    const leave = T.mustLeaveMin({ shifts, extensionUntilMin: ext });
+    const open = q.get('SELECT * FROM punches WHERE employee_id = ? ORDER BY ts DESC LIMIT 1', emp.id);
+    // Temps de la semaine jusqu'à maintenant (session en cours comprise), pauses prévues non badgées déduites
+    const wp = pairPunches(punchesBetween(emp.id, ws, date));
+    const live = open && open.type === 'in' && R.localDate(open.ts) === date
+      ? [{ start: open.ts, end: new Date(now).toISOString(), date, minutes: Math.max(0, Math.round((new Date(now) - new Date(open.ts)) / 60000)) }] : [];
+    const week = { intervals: deductBreaks([...wp.intervals, ...live], breaksBetween(emp.id, ws, date)) };
+    return {
+      shifts_today: shifts.map((s) => ({ start_time: s.start_time, end_time: s.end_time, break_minutes: s.break_minutes })),
+      extension_until: ext != null ? T.toHHMM(ext) : null,
+      must_leave_at: leave != null && leave < 1440 ? T.localIso(date, T.toHHMM(leave)) : null,
+      week_worked_minutes_now: week.intervals.reduce((s, i) => s + i.minutes, 0),
+      open_since: open && open.type === 'in' ? open.ts : null,
+      contract_minutes: Math.round(emp.weekly_hours * 60),
+      overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode, overtime_mode: c.overtime_mode,
+      requests_today: q.all('SELECT * FROM time_requests WHERE employee_id = ? AND date = ? ORDER BY id', emp.id, date),
+      to_justify: q.all("SELECT * FROM time_requests WHERE employee_id = ? AND status = 'to_justify' ORDER BY date DESC", emp.id),
+      lates_month: monthLates(emp.id, date), late_warning_threshold: c.late_warning_threshold,
+    };
+  }
+
+  // ---------- Demandes ----------
+  app.get('/api/time-requests', auth, (req, res) => {
+    const params = [req.user.company_id];
+    let where = 'r.company_id = ?';
+    if (req.user.role === 'employee' || req.query.mine) { where += ' AND r.employee_id = ?'; params.push(req.user.employee_id); }
+    if (req.query.status) { where += ' AND r.status = ?'; params.push(req.query.status); }
+    res.json(q.all(`SELECT r.*, e.first_name, e.last_name FROM time_requests r JOIN employees e ON e.id = r.employee_id
+      WHERE ${where} ORDER BY r.date DESC, r.id DESC LIMIT 300`, ...params).map((r) => ({ ...r, label: KIND_LABELS[r.kind] })));
+  });
+
+  app.post('/api/time-requests', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    const { kind, until_time, reason } = req.body || {};
+    if (!['EARLY_START', 'EXTEND'].includes(kind)) throw bad('Type de demande inconnu');
+    if (!reason || String(reason).trim().length < 3) throw bad('Indiquez rapidement la raison de votre demande');
+    const now = clock(), date = R.localDate(now);
+    if (kind === 'EXTEND') {
+      if (!/^\d{2}:\d{2}$/.test(until_time || '')) throw bad('Heure de fin souhaitée invalide');
+      if (T.toMin(until_time) <= T.localMinutes(now)) throw bad("L'heure de fin souhaitée est déjà passée");
+    }
+    q.run("DELETE FROM time_requests WHERE employee_id = ? AND date = ? AND kind = ? AND status = 'pending'", req.user.employee_id, date, kind);
+    const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, until_time, reason, status)
+      VALUES (?,?,?,?,?,?,'pending')`, req.user.company_id, req.user.employee_id, date, kind, kind === 'EXTEND' ? until_time : null, String(reason).trim().slice(0, 300));
+    res.status(201).json(q.get('SELECT * FROM time_requests WHERE id = ?', r.lastInsertRowid));
+  });
+
+  app.post('/api/time-requests/:id/justify', auth, (req, res) => {
+    const r = q.get('SELECT * FROM time_requests WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!r || r.employee_id !== req.user.employee_id) throw new HttpError(404, 'Demande introuvable');
+    if (r.status !== 'to_justify') throw bad('Déjà justifié');
+    const reason = String((req.body || {}).reason || '').trim();
+    if (reason.length < 3) throw bad('La justification est obligatoire');
+    const c = company(req.user.company_id);
+    // Planning libre : la justification suffit (le mois sera validé en bloc). Validation : le responsable décide.
+    const status = c.punch_mode === 'free' ? 'approved' : 'pending';
+    q.run('UPDATE time_requests SET reason = ?, status = ? WHERE id = ?', reason.slice(0, 300), status, r.id);
+    res.json(q.get('SELECT * FROM time_requests WHERE id = ?', r.id));
+  });
+
+  app.post('/api/time-requests/:id/decide', auth, role('admin', 'manager'), (req, res) => {
+    const { status, note } = req.body || {};
+    if (!['approved', 'refused'].includes(status)) throw bad('Décision inconnue');
+    const r = q.get('SELECT * FROM time_requests WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!r) throw new HttpError(404, 'Demande introuvable');
+    if (!['pending', 'to_justify'].includes(r.status)) throw bad('Demande déjà traitée');
+    q.run("UPDATE time_requests SET status = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ? WHERE id = ?",
+      status, req.user.id, note ? String(note).slice(0, 300) : null, r.id);
+    audit(req, 'time_request.decide', { id: r.id, kind: r.kind, status });
+    res.json(q.get('SELECT * FROM time_requests WHERE id = ?', r.id));
+  });
+
+  app.get('/api/time-requests/count', auth, role('admin', 'manager'), (req, res) => {
+    res.json({ pending: q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", req.user.company_id).n });
+  });
+
+  // ---------- Prévu / réalisé ----------
+  function attendanceRow(emp, c, from, to) {
+    const tol = c.punch_tolerance_min;
+    const shifts = q.all('SELECT * FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ? ORDER BY date, start_time', emp.id, from, to);
+    const paired = pairPunches(punchesBetween(emp.id, from, to));
+    const anomalies = paired.anomalies;
+    const intervals = deductBreaks(paired.intervals, breaksBetween(emp.id, from, to));
+    const reqs = q.all('SELECT * FROM time_requests WHERE employee_id = ? AND date BETWEEN ? AND ? ORDER BY id', emp.id, from, to);
+    const leaves = q.all("SELECT start_date, end_date, type FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND end_date >= ? AND start_date <= ?", emp.id, from, to);
+    const vals = new Set(q.all("SELECT ref FROM time_validations WHERE employee_id = ? AND scope = 'day' AND ref BETWEEN ? AND ?", emp.id, from, to).map((v) => v.ref));
+    const days = [];
+    for (let d = from; d <= to; d = R.addDays(d, 1)) {
+      const sh = shifts.filter((s) => s.date === d);
+      const iv = intervals.filter((i) => i.date === d);
+      const planned = sh.reduce((s, x) => s + (T.toMin(x.end_time) - T.toMin(x.start_time) - x.break_minutes), 0);
+      const actual = iv.reduce((s, i) => s + i.minutes, 0);
+      const breakDeducted = iv.reduce((s, i) => s + (i.break_deducted || 0), 0);
+      const rq = reqs.filter((r) => r.date === d);
+      const leave = leaves.find((l) => d >= l.start_date && d <= l.end_date);
+      const anomaly = anomalies.some((a) => R.localDate(a.ts) === d);
+      const todayStr = R.localDate(clock());
+      const diff = d >= todayStr ? null : actual - planned; // jour à venir ou en cours : pas encore d'écart
+      const open = rq.filter((r) => r.status === 'to_justify' || r.status === 'pending' || r.status === 'refused');
+      let status = 'ok';
+      if (!sh.length && !iv.length) status = leave ? 'absence' : 'repos';
+      else if (open.some((r) => r.status === 'to_justify')) status = 'a_justifier';
+      else if (vals.has(d)) status = 'valide';
+      else if (d > todayStr) status = 'a_venir';
+      else if (d === todayStr) status = 'en_cours';
+      else if (Math.abs(diff ?? 0) > tol || anomaly || open.length) status = 'ecart';
+      days.push({
+        date: d, planned_minutes: planned, actual_minutes: actual, diff_minutes: diff, status, anomaly,
+        leave: leave ? leave.type : null, validated: vals.has(d), break_deducted: breakDeducted,
+        planned: sh.map((s) => `${s.start_time}–${s.end_time}`),
+        actual: iv.map((i) => `${T.toHHMM(T.localMinutes(i.start))}–${T.toHHMM(T.localMinutes(i.end))}`),
+        requests: rq.map((r) => ({ id: r.id, kind: r.kind, label: KIND_LABELS[r.kind], minutes: r.minutes, until_time: r.until_time, reason: r.reason, status: r.status })),
+      });
+    }
+    return {
+      employee: { id: emp.id, first_name: emp.first_name, last_name: emp.last_name, site_id: emp.site_id, weekly_hours: emp.weekly_hours },
+      days,
+      planned_minutes: days.reduce((s, d) => s + d.planned_minutes, 0),
+      actual_minutes: days.reduce((s, d) => s + d.actual_minutes, 0),
+      to_validate: days.filter((d) => d.status === 'ecart').length,
+      to_justify: days.filter((d) => d.status === 'a_justifier').length,
+    };
+  }
+
+  app.get('/api/attendance', auth, (req, res) => {
+    const c = company(req.user.company_id);
+    const mgr = req.user.role !== 'employee';
+    const ws = weekStart(isDate(req.query.week) ? req.query.week : R.localDate(clock()));
+    const we = R.addDays(ws, 6);
+    let emps;
+    if (!mgr) emps = [ownEmployee(req, req.user.employee_id)];
+    else if (req.query.employee_id) emps = [canSeeEmployee(req, req.query.employee_id)];
+    else emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 ORDER BY last_name', c.id);
+    const month = we.slice(0, 7);
+    res.json({
+      week: ws, punch_mode: c.punch_mode, overtime_mode: c.overtime_mode, tolerance: c.punch_tolerance_min,
+      rows: emps.map((e) => ({
+        ...attendanceRow(e, c, ws, we),
+        rcc_balance_minutes: c.overtime_mode === 'rcc' ? rccBalance(e, c).balance_minutes : null,
+        month, month_validated: Boolean(q.get("SELECT 1 FROM time_validations WHERE employee_id = ? AND scope = 'month' AND ref = ?", e.id, month)),
+      })),
+    });
+  });
+
+  app.post('/api/attendance/validate', auth, role('admin', 'manager'), (req, res) => {
+    const items = (req.body || {}).items;
+    if (!Array.isArray(items) || !items.length) throw bad('Rien à valider');
+    let n = 0;
+    db.exec('BEGIN');
+    try {
+      for (const it of items) {
+        ownEmployee(req, it.employee_id);
+        if (!['day', 'month'].includes(it.scope)) throw bad('Portée inconnue');
+        if (it.scope === 'day' ? !isDate(it.ref) : !isPeriod(it.ref)) throw bad('Référence invalide');
+        const open = it.scope === 'day'
+          ? q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND date = ? AND status = 'to_justify'", it.employee_id, it.ref).n
+          : q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND substr(date,1,7) = ? AND status = 'to_justify'", it.employee_id, it.ref).n;
+        if (open) throw bad('Un retard ou un dépassement attend encore la justification du salarié');
+        // Valider une journée accepte aussi les demandes en attente de ce jour
+        if (it.scope === 'day') {
+          q.run("UPDATE time_requests SET status = 'approved', decided_by = ?, decided_at = datetime('now') WHERE employee_id = ? AND date = ? AND status = 'pending'", req.user.id, it.employee_id, it.ref);
+        }
+        q.run('INSERT OR IGNORE INTO time_validations (company_id, employee_id, scope, ref, validated_by) VALUES (?,?,?,?,?)',
+          req.user.company_id, it.employee_id, it.scope, it.ref, req.user.id);
+        n++;
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'time.validate', { count: n });
+    res.json({ validated: n });
+  });
+
+  // ---------- Compteur de repos compensateur ----------
+  function recupHours(emp, l) {
+    if (l.hours != null) return l.hours;
+    return Math.round(R.workingDaysOuvrables(l.start_date, l.end_date) * emp.weekly_hours / 5 * 100) / 100;
+  }
+
+  function rccBalance(emp, c, now = clock()) {
+    const today = R.localDate(now);
+    const since = [c.rcc_since || emp.start_date, emp.start_date].sort().pop();
+    const fromWeek = weekStart(since);
+    const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today) }).weeks
+      .filter((w) => w.week >= fromWeek && w.weekEnd < today);
+    const credits = weeks.map((w) => ({ week: w.week, overtime25: w.overtime25, overtime50: w.overtime50, minutes: T.rccCreditMinutes(w) })).filter((w) => w.minutes);
+    const taken = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND type = 'RECUP' AND status = 'approved' AND start_date >= ?", emp.id, since)
+      .map((l) => ({ id: l.id, start_date: l.start_date, end_date: l.end_date, minutes: Math.round(recupHours(emp, l) * 60) }));
+    const pending = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND type = 'RECUP' AND status = 'pending'", emp.id)
+      .reduce((s, l) => s + Math.round(recupHours(emp, l) * 60), 0);
+    const adjustments = q.all('SELECT * FROM rcc_adjustments WHERE employee_id = ? ORDER BY date', emp.id);
+    const balance = credits.reduce((s, w) => s + w.minutes, 0) - taken.reduce((s, t) => s + t.minutes, 0) + adjustments.reduce((s, a) => s + a.minutes, 0);
+    return { since, credits, taken, adjustments, pending_minutes: pending, balance_minutes: balance };
+  }
+
+  app.get('/api/rcc', auth, (req, res) => {
+    const emp = canSeeEmployee(req, req.query.employee_id || req.user.employee_id);
+    const c = company(req.user.company_id);
+    res.json({ overtime_mode: c.overtime_mode, ...rccBalance(emp, c) });
+  });
+
+  app.post('/api/rcc/adjust', auth, role('admin'), (req, res) => {
+    const { employee_id, minutes, note } = req.body || {};
+    const emp = ownEmployee(req, employee_id);
+    if (!Number.isInteger(minutes) || !minutes || Math.abs(minutes) > 100 * 60) throw bad('Ajustement invalide (en minutes)');
+    if (!note || String(note).trim().length < 3) throw bad("Motif de l'ajustement obligatoire");
+    q.run('INSERT INTO rcc_adjustments (company_id, employee_id, date, minutes, note, created_by) VALUES (?,?,?,?,?,?)',
+      req.user.company_id, emp.id, R.localDate(clock()), minutes, String(note).trim().slice(0, 200), req.user.id);
+    audit(req, 'rcc.adjust', { employee_id: emp.id, minutes });
+    res.status(201).json(rccBalance(emp, company(req.user.company_id)));
+  });
+
+  // ---------- Acquisition des congés payés ----------
+  function accrualFor(emp, c, period) {
+    const { start, end } = R.payPeriodBounds(period, c.period_end_day);
+    if (emp.contract_type === 'STAGE' || emp.start_date > end || (emp.end_date && emp.end_date < start)) return null;
+    const leaves = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND type IN ('SANS_SOLDE','MALADIE') AND end_date >= ? AND start_date <= ?", emp.id, start, end);
+    const days = (type) => leaves.filter((l) => l.type === type)
+      .reduce((s, l) => s + R.workingDaysOuvrables(l.start_date < start ? start : l.start_date, l.end_date > end ? end : l.end_date), 0);
+    const ss = days('SANS_SOLDE'), mal = days('MALADIE');
+    return { days: T.cpAccrual({ start, end, empStart: emp.start_date, empEnd: emp.end_date, sansSoldeDays: ss, maladieDays: mal, perMonth: c.cp_per_month }), sans_solde: ss, maladie: mal };
+  }
+
+  /** Enregistre (ou recalcule) l'acquisition d'une période ; le solde est ajusté de la différence. */
+  function applyAccruals(companyId, period) {
+    const c = company(companyId);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId);
+    let changed = 0;
+    db.exec('BEGIN');
+    try {
+      for (const e of emps) {
+        const a = accrualFor(e, c, period);
+        const prev = q.get('SELECT days FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, period);
+        if (!a) continue;
+        const delta = Math.round((a.days - (prev?.days || 0)) * 100) / 100;
+        if (prev && !delta) continue;
+        q.run(`INSERT INTO leave_accruals (company_id, employee_id, period, days, detail) VALUES (?,?,?,?,?)
+          ON CONFLICT(employee_id, period) DO UPDATE SET days = excluded.days, detail = excluded.detail, computed_at = datetime('now')`,
+        companyId, e.id, period, a.days, JSON.stringify({ sans_solde: a.sans_solde, maladie: a.maladie }));
+        if (delta) q.run('UPDATE employees SET leave_balance_days = round(leave_balance_days + ?, 2) WHERE id = ?', delta, e.id);
+        changed++;
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    return changed;
+  }
+
+  /** Dernière période de paie close à la date du jour. */
+  function lastClosedPeriod(c, now = clock()) {
+    const d = R.localDate(now);
+    let [y, m] = d.split('-').map(Number);
+    if (Number(d.slice(8)) <= c.period_end_day) { m -= 1; if (!m) { m = 12; y -= 1; } }
+    return `${y}-${String(m).padStart(2, '0')}`;
+  }
+
+  /** Acquisition automatique : la dernière période close est enregistrée (et recalculée si besoin). */
+  function syncAccruals(companyId) {
+    return applyAccruals(companyId, lastClosedPeriod(company(companyId)));
+  }
+
+  app.get('/api/leave-accruals/:period', auth, role('admin', 'manager'), (req, res) => {
+    if (!isPeriod(req.params.period)) throw bad('Période invalide');
+    const c = company(req.user.company_id);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? ORDER BY last_name', c.id);
+    res.json(emps.map((e) => {
+      const a = accrualFor(e, c, req.params.period);
+      const rec = q.get('SELECT days, computed_at FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, req.params.period);
+      return a && { employee_id: e.id, name: `${e.last_name} ${e.first_name}`, computed: a.days, recorded: rec?.days ?? null, recorded_at: rec?.computed_at ?? null };
+    }).filter(Boolean));
+  });
+
+  app.post('/api/leave-accruals/:period', auth, role('admin'), (req, res) => {
+    if (!isPeriod(req.params.period)) throw bad('Période invalide');
+    const n = applyAccruals(req.user.company_id, req.params.period);
+    audit(req, 'leave.accrual', { period: req.params.period, changed: n });
+    res.json({ changed: n });
+  });
+
+  app.get('/api/my-accruals', auth, (req, res) => {
+    if (!req.user.employee_id) return res.json([]);
+    res.json(q.all('SELECT period, days FROM leave_accruals WHERE employee_id = ? ORDER BY period DESC LIMIT 12', req.user.employee_id));
+  });
+
+  // ---------- Absences de l'équipe (sans le motif : donnée potentiellement médicale) ----------
+  app.get('/api/absences/team', auth, (req, res) => {
+    const from = isDate(req.query.from) ? req.query.from : R.localDate(clock());
+    const to = isDate(req.query.to) ? req.query.to : R.addDays(from, 30);
+    const mgr = req.user.role !== 'employee';
+    const rows = q.all(`SELECT l.employee_id, l.start_date, l.end_date, l.type, e.first_name, e.last_name, e.job_title, s.name AS site_name
+      FROM leave_requests l JOIN employees e ON e.id = l.employee_id LEFT JOIN sites s ON s.id = e.site_id
+      WHERE l.company_id = ? AND l.status = 'approved' AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ?
+      ORDER BY l.start_date, e.last_name`, req.user.company_id, from, to);
+    res.json(rows.map(({ type, ...r }) => (mgr ? { ...r, type } : r)));
+  });
+
+  // ---------- Organigramme ----------
+  function orgNodes(req, forDownload) {
+    const admin = req.user.role === 'admin';
+    const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
+      e.contact_visibility, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      WHERE e.company_id = ? AND e.active = 1 ORDER BY e.last_name`, req.user.company_id);
+    const ids = new Set(rows.map((r) => r.id));
+    return rows.map((r) => {
+      const self = r.id === req.user.employee_id;
+      // 'none' : visible du seul service RH ; 'app' : visible dans l'appli, masqué au téléchargement
+      const show = forDownload ? r.contact_visibility === 'all' : (r.contact_visibility !== 'none' || admin || self);
+      return {
+        id: r.id, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, department: r.department,
+        site_name: r.site_name, manager_id: ids.has(r.manager_id) ? r.manager_id : null,
+        phone: show ? r.phone_pro : null, email: show ? r.email_pro : null,
+        ...(self || admin ? { contact_visibility: r.contact_visibility } : {}),
+      };
+    });
+  }
+
+  app.get('/api/orgchart', auth, (req, res) => res.json(orgNodes(req, false)));
+
+  app.put('/api/me/contact', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    const { phone_pro, contact_visibility } = req.body || {};
+    if (contact_visibility && !['all', 'app', 'none'].includes(contact_visibility)) throw bad('Choix inconnu');
+    if (phone_pro && !/^[+0-9 .()-]{6,20}$/.test(phone_pro)) throw bad('Numéro de téléphone invalide');
+    const e = ownEmployee(req, req.user.employee_id);
+    q.run('UPDATE employees SET phone_pro = ?, contact_visibility = ? WHERE id = ?',
+      phone_pro !== undefined ? (phone_pro || null) : e.phone_pro, contact_visibility || e.contact_visibility, e.id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/orgchart.pdf', auth, async (req, res, next) => {
+    try {
+      const nodes = orgNodes(req, true);
+      const c = company(req.user.company_id);
+      const pdf = await PDFDocument.create();
+      const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+      // Les polices standard PDF ne connaissent que l'alphabet latin courant
+      const safe = (t) => String(t ?? '').replace(/[–—]/g, '-').replace(/[^\x20-\x7E -ÿ’€]/g, '');
+      const bordeaux = rgb(0.45, 0.09, 0.16), brown = rgb(0.42, 0.29, 0.2), grey = rgb(0.35, 0.35, 0.35);
+      let page, y;
+      const newPage = () => {
+        page = pdf.addPage([595, 842]); y = 790;
+        page.drawText(safe(`${c.name} - Organigramme`), { x: 40, y: 805, size: 16, font: bold, color: bordeaux });
+        page.drawText(safe(`Édité le ${R.localDate(clock()).split('-').reverse().join('/')}`), { x: 40, y: 790, size: 9, font, color: grey });
+        y = 765;
+      };
+      newPage();
+      const children = (id) => nodes.filter((n) => n.manager_id === id);
+      const draw = (n, depth) => {
+        if (y < 60) newPage();
+        const x = 40 + depth * 22;
+        if (depth) page.drawLine({ start: { x: x - 12, y: y + 4 }, end: { x: x - 3, y: y + 4 }, thickness: 0.8, color: brown });
+        page.drawText(safe(`${n.first_name} ${n.last_name.toUpperCase()}`), { x, y, size: 11, font: bold });
+        const sub = [n.job_title, n.site_name].filter(Boolean).join(' · ');
+        if (sub) page.drawText(safe(sub), { x, y: y - 12, size: 9, font, color: brown });
+        const contact = [n.phone, n.email].filter(Boolean).join('   ');
+        if (contact) page.drawText(safe(contact), { x, y: y - 23, size: 8.5, font, color: grey });
+        y -= contact ? 36 : 26;
+        for (const ch of children(n.id)) draw(ch, depth + 1);
+      };
+      for (const root of children(null)) draw(root, 0);
+      audit(req, 'orgchart.download', null);
+      res.set('Content-Type', 'application/pdf').set('Content-Disposition', 'attachment; filename="organigramme.pdf"').send(Buffer.from(await pdf.save()));
+    } catch (err) { next(err); }
+  });
+
+  return { beforePunch, afterPunch, statusInfo, rccBalance, recupHours, syncAccruals, accrualFor, lastClosedPeriod };
+}
+
+module.exports = { register, KIND_LABELS };

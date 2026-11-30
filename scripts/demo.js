@@ -22,10 +22,30 @@ const { createApp } = require('../src/app');
     ['Kévin', 'Payet', 'Commercial', 'APPRENTISSAGE', '2028-08-31', ouest.id, 'FR7630006000011234567890189'],
     ['Inès', 'Grondin', 'Chargée de relation apprenants', 'CDD', '2026-12-31', ouest.id, null],
   ];
-  for (const [first_name, last_name, job_title, contract_type, end_date, site_id, iban] of people) {
+  // Règles de l'exemple : heures sup en repos compensateur, pas d'heures sup sans accord, chaque écart validé
+  await call('PUT', '/api/company', { overtime_mode: 'rcc', overtime_allowed: false, punch_mode: 'validation' });
+  const adminEmp = (await call('GET', '/api/employees'))[0];
+  await call('PUT', `/api/employees/${adminEmp.id}`, { job_title: 'Responsable RH', phone_pro: '0262 00 00 00', email_pro: 'rh@demo.re' });
+  const ids = [];
+  for (const [i, [first_name, last_name, job_title, contract_type, end_date, site_id, iban]] of people.entries()) {
     const e = await call('POST', '/api/employees', { first_name, last_name, job_title, contract_type, end_date, site_id,
-      start_date: '2026-10-05', weekly_hours: 35, leave_balance_days: 12, ...(iban ? { iban } : {}) });
+      start_date: '2026-10-05', weekly_hours: 35, leave_balance_days: 12, ...(iban ? { iban } : {}),
+      manager_id: i === 2 ? ids[0] : adminEmp.id, phone_pro: `0692 00 00 0${i + 1}`, contact_visibility: i === 1 ? 'app' : 'all' });
+    ids.push(e.id);
     await call('POST', `/api/employees/${e.id}/account`, { email: `${first_name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')}@demo.re`, password: 'demo-zotrh-2026' });
+  }
+  // Planning publié : semaine dernière et semaine en cours, du lundi au vendredi, 8 h – 16 h
+  const local = new Date(Date.now() + 4 * 3600000);
+  const monday = new Date(local); monday.setUTCDate(local.getUTCDate() - ((local.getUTCDay() + 6) % 7) - 7);
+  for (let d = 0; d < 12; d++) {
+    const day = new Date(monday); day.setUTCDate(monday.getUTCDate() + d);
+    if (day.getUTCDay() === 0 || day.getUTCDay() === 6) continue;
+    const date = day.toISOString().slice(0, 10);
+    for (const id of ids) await call('POST', '/api/shifts', { employee_id: id, date, start_time: '08:00', end_time: '16:00', break_minutes: 60 });
+  }
+  for (const w of [0, 7]) {
+    const d = new Date(monday); d.setUTCDate(monday.getUTCDate() + w);
+    await call('POST', '/api/shifts/publish', { week: d.toISOString().slice(0, 10) });
   }
   console.log('Démo prête. Admin : admin@demo.re / demo-zotrh-2026 — salariés : lea@demo.re, kevin@demo.re, ines@demo.re (même mot de passe)');
   server.close();

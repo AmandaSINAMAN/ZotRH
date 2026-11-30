@@ -194,6 +194,59 @@ CREATE TABLE IF NOT EXISTS bank_payments (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Demandes liées au pointage : arrivée avant le planning, départ plus tard, retard ou dépassement à justifier
+CREATE TABLE IF NOT EXISTS time_requests (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('EARLY_START','EXTEND','LATE','OVERRUN')),
+  minutes INTEGER,
+  until_time TEXT,
+  reason TEXT,
+  status TEXT NOT NULL CHECK (status IN ('to_justify','pending','approved','refused')),
+  punch_id INTEGER REFERENCES punches(id) ON DELETE SET NULL,
+  decided_by INTEGER REFERENCES users(id),
+  decided_at TEXT,
+  decision_note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_time_requests_emp ON time_requests(employee_id, date);
+
+-- Validation du temps : par jour (mode « validation des écarts ») ou par mois (mode « planning libre »)
+CREATE TABLE IF NOT EXISTS time_validations (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL CHECK (scope IN ('day','month')),
+  ref TEXT NOT NULL,
+  validated_by INTEGER REFERENCES users(id),
+  validated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (employee_id, scope, ref)
+);
+
+-- Ajustements manuels du compteur de repos compensateur (reprise de solde, régularisation)
+CREATE TABLE IF NOT EXISTS rcc_adjustments (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  minutes INTEGER NOT NULL,
+  note TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Congés payés acquis chaque période de paie (calcul automatique, rejouable)
+CREATE TABLE IF NOT EXISTS leave_accruals (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  days REAL NOT NULL,
+  detail TEXT,
+  computed_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (employee_id, period)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -224,6 +277,22 @@ function migrate(db) {
   const ccols = new Set(db.prepare('PRAGMA table_info(companies)').all().map((c) => c.name));
   if (!ccols.has('bank_provider_id')) db.exec('ALTER TABLE companies ADD COLUMN bank_provider_id INTEGER');
   if (!ccols.has('bank_provider_name')) db.exec('ALTER TABLE companies ADD COLUMN bank_provider_name TEXT');
+  // Règles de temps de travail (règlement intérieur) choisies par l'administrateur RH
+  const addC = (name, def) => { if (!ccols.has(name)) db.exec(`ALTER TABLE companies ADD COLUMN ${name} ${def}`); };
+  addC('overtime_mode', "TEXT NOT NULL DEFAULT 'pay'"); // 'pay' = heures sup payées, 'rcc' = repos compensateur
+  addC('overtime_allowed', 'INTEGER NOT NULL DEFAULT 1'); // 0 = le règlement n'autorise pas les heures sup sans accord
+  addC('punch_mode', "TEXT NOT NULL DEFAULT 'free'"); // 'free' = planning libre validé en fin de mois, 'validation' = chaque écart validé
+  addC('punch_tolerance_min', 'INTEGER NOT NULL DEFAULT 5');
+  addC('late_warning_threshold', 'INTEGER NOT NULL DEFAULT 5');
+  addC('rcc_since', 'TEXT');
+  addC('cp_per_month', 'REAL NOT NULL DEFAULT 2.5');
+  const addE = (name, def) => { if (!cols.has(name)) db.exec(`ALTER TABLE employees ADD COLUMN ${name} ${def}`); };
+  addE('manager_id', 'INTEGER REFERENCES employees(id) ON DELETE SET NULL');
+  addE('phone_pro', 'TEXT');
+  addE('email_pro', 'TEXT');
+  addE('contact_visibility', "TEXT NOT NULL DEFAULT 'all'"); // 'all', 'app' (masqué au téléchargement), 'none'
+  const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
+  if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
   // Action demandée au salarié sur un document : accusé de réception ('ack') ou signature ('sign')
   if (!dcols.has('action')) db.exec("ALTER TABLE documents ADD COLUMN action TEXT CHECK (action IN ('ack','sign'))");

@@ -7,7 +7,8 @@ const path = require('node:path');
 const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib/secret');
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
 const { matchSite } = require('./lib/geo');
-const { weeklySummary, pairPunches } = require('./lib/timesheet');
+const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
+const { rccCreditMinutes } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
 const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
@@ -16,6 +17,7 @@ const fs = require('node:fs');
 const bridge = require('./lib/bridge');
 const { parseDsn } = require('./lib/dsn');
 const R = require('./lib/reunion');
+const attendance = require('./routes/attendance');
 
 const SESSION_DAYS = 7;
 const AUTO_OUT_HOURS = 16; // au-delà, un nouveau badgeage repart sur une entrée
@@ -29,6 +31,7 @@ const isPeriod = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(
 
 function createApp(db, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
+  const clock = opts.now || (() => new Date());
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '200kb' }));
@@ -147,6 +150,8 @@ function createApp(db, opts = {}) {
       id: c.id, name: c.name, siret: c.siret, geoloc_mode: c.geoloc_mode,
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
+      overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
+      punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -172,7 +177,20 @@ function createApp(db, opts = {}) {
       b.name || c.name, b.siret ?? c.siret, ibanEnc, (b.bic || c.bic || '').toUpperCase() || null,
       endDay, b.variables_cutoff_day ?? c.variables_cutoff_day, b.geoloc_mode || c.geoloc_mode,
       b.ot_tier1_hours ?? c.ot_tier1_hours, c.id);
-    audit(req, 'company.update', { iban_changed: Boolean(b.iban) });
+    // Règles de temps de travail : choix réservés à l'administrateur RH
+    if (b.overtime_mode !== undefined && !['pay', 'rcc'].includes(b.overtime_mode)) throw bad('Mode des heures supplémentaires inconnu');
+    if (b.punch_mode !== undefined && !['free', 'validation'].includes(b.punch_mode)) throw bad('Mode de pointage inconnu');
+    const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
+    const cpm = b.cp_per_month ?? c.cp_per_month;
+    if (!(Number.isInteger(tol) && tol >= 0 && tol <= 30)) throw bad('Tolérance : entre 0 et 30 minutes');
+    if (!(Number.isInteger(lateMax) && lateMax >= 1 && lateMax <= 31)) throw bad('Seuil de retards invalide');
+    if (!(cpm >= 0 && cpm <= 5)) throw bad('Acquisition mensuelle des CP invalide');
+    const otMode = b.overtime_mode || c.overtime_mode;
+    const rccSince = otMode === 'rcc' && c.overtime_mode !== 'rcc' ? R.localDate(clock()) : c.rcc_since;
+    q.run(`UPDATE companies SET overtime_mode=?, overtime_allowed=?, punch_mode=?, punch_tolerance_min=?, late_warning_threshold=?,
+      cp_per_month=?, rcc_since=? WHERE id=?`, otMode, b.overtime_allowed === undefined ? c.overtime_allowed : (b.overtime_allowed ? 1 : 0),
+    b.punch_mode || c.punch_mode, tol, lateMax, cpm, rccSince, c.id);
+    audit(req, 'company.update', { iban_changed: Boolean(b.iban), overtime_mode: otMode, punch_mode: b.punch_mode || c.punch_mode });
     res.json(publicCompany(q.get('SELECT * FROM companies WHERE id = ?', c.id), true));
   });
 
@@ -233,7 +251,8 @@ function createApp(db, opts = {}) {
 
   const EMP_FIELDS = ['first_name', 'last_name', 'job_title', 'department', 'site_id', 'contract_type',
     'cdd_reason', 'start_date', 'end_date', 'weekly_hours', 'bic', 'medical_visit_date', 'mutuelle',
-    'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active', 'matricule', 'ebulletin_optout'];
+    'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active', 'matricule', 'ebulletin_optout',
+    'manager_id', 'phone_pro', 'email_pro', 'contact_visibility'];
 
   function validateEmployee(b, current = {}) {
     const e = { ...current };
@@ -248,11 +267,26 @@ function createApp(db, opts = {}) {
     const wh = Number(e.weekly_hours ?? 35);
     if (!(wh > 0 && wh <= 48)) throw bad('Durée hebdomadaire invalide');
     e.weekly_hours = wh;
+    if (e.contact_visibility && !['all', 'app', 'none'].includes(e.contact_visibility)) throw bad('Visibilité des coordonnées inconnue');
+    if (e.email_pro && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.email_pro)) throw bad('E-mail professionnel invalide');
     if (b.iban !== undefined) {
       if (b.iban && !isValidIban(b.iban)) throw bad('IBAN invalide');
       e.iban_enc = b.iban ? encrypt(normalizeIban(b.iban)) : null;
     }
     return e;
+  }
+
+  /** Responsable hiérarchique : même entreprise, pas soi-même, pas de boucle. */
+  function checkManager(req, managerId, selfId) {
+    if (!managerId) return null;
+    const id = Number(managerId);
+    if (id === selfId) throw bad('Un salarié ne peut pas être son propre responsable');
+    let cur = ownEmployee(req, id), guard = 0;
+    while (cur.manager_id && guard++ < 50) {
+      if (cur.manager_id === selfId) throw bad('Ce choix créerait une boucle dans l\'organigramme');
+      cur = q.get('SELECT * FROM employees WHERE id = ?', cur.manager_id) || {};
+    }
+    return id;
   }
 
   app.get('/api/employees', auth, role('admin', 'manager'), (req, res) => {
@@ -267,11 +301,13 @@ function createApp(db, opts = {}) {
     if (e.site_id && !q.get('SELECT 1 FROM sites WHERE id=? AND company_id=?', e.site_id, req.user.company_id)) throw bad('Site inconnu');
     const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id,
       contract_type, cdd_reason, start_date, end_date, weekly_hours, iban_enc, bic, medical_visit_date, mutuelle,
-      mutuelle_proof, sst_trained, leave_balance_days, matricule, ebulletin_optout) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      mutuelle_proof, sst_trained, leave_balance_days, matricule, ebulletin_optout, manager_id, phone_pro, email_pro, contact_visibility)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     req.user.company_id, e.first_name, e.last_name, e.job_title || null, e.department || null, e.site_id || null,
     e.contract_type, e.cdd_reason || null, e.start_date, e.end_date || null, e.weekly_hours, e.iban_enc || null,
     e.bic || null, e.medical_visit_date || null, e.mutuelle || 'a_traiter', e.mutuelle_proof ? 1 : 0,
-    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0);
+    e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0,
+    checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, e.contact_visibility || 'all');
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
   });
@@ -281,11 +317,13 @@ function createApp(db, opts = {}) {
     const e = validateEmployee(req.body || {}, cur);
     q.run(`UPDATE employees SET first_name=?, last_name=?, job_title=?, department=?, site_id=?, contract_type=?,
       cdd_reason=?, start_date=?, end_date=?, weekly_hours=?, iban_enc=?, bic=?, medical_visit_date=?, mutuelle=?,
-      mutuelle_proof=?, sst_trained=?, leave_balance_days=?, active=?, matricule=?, ebulletin_optout=? WHERE id=? AND company_id=?`,
+      mutuelle_proof=?, sst_trained=?, leave_balance_days=?, active=?, matricule=?, ebulletin_optout=?, manager_id=?, phone_pro=?,
+      email_pro=?, contact_visibility=? WHERE id=? AND company_id=?`,
     e.first_name, e.last_name, e.job_title, e.department, e.site_id, e.contract_type, e.cdd_reason, e.start_date,
     e.end_date, e.weekly_hours, e.iban_enc, e.bic, e.medical_visit_date, e.mutuelle, e.mutuelle_proof ? 1 : 0,
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.active ? 1 : 0, e.matricule || null,
-    e.ebulletin_optout ? 1 : 0, cur.id, req.user.company_id);
+    e.ebulletin_optout ? 1 : 0, checkManager(req, e.manager_id, cur.id), e.phone_pro || null, e.email_pro || null,
+    e.contact_visibility || 'all', cur.id, req.user.company_id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
   });
@@ -316,13 +354,15 @@ function createApp(db, opts = {}) {
   app.get('/api/punch/status', auth, (req, res) => {
     if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
     const c = q.get('SELECT cyclone_level, geoloc_mode FROM companies WHERE id = ?', req.user.company_id);
-    const today = R.localDate(new Date());
+    const now = clock();
+    const today = R.localDate(now);
     const punches = q.all('SELECT * FROM punches WHERE employee_id = ? AND ts >= ? ORDER BY ts',
-      req.user.employee_id, new Date(Date.now() - 36 * 3600000).toISOString())
+      req.user.employee_id, new Date(now.getTime() - 36 * 3600000).toISOString())
       .filter((p) => R.localDate(p.ts) === today);
     const { intervals } = pairPunches(punches);
     res.json({
-      next: nextPunchType(req.user.employee_id), punches_today: punches,
+      ...att.statusInfo(ownEmployee(req, req.user.employee_id), q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id), now),
+      next: nextPunchType(req.user.employee_id, now), punches_today: punches,
       worked_minutes_today: intervals.reduce((s, i) => s + i.minutes, 0),
       cyclone_level: c.cyclone_level, geoloc_mode: c.geoloc_mode,
       holiday: R.holidays(Number(today.slice(0, 4)))[today] || null,
@@ -345,15 +385,17 @@ function createApp(db, opts = {}) {
     const m = c.geoloc_mode !== 'off' && hasPos
       ? matchSite({ lat: b.lat, lng: b.lng, accuracy: b.accuracy }, sites)
       : { site: null, distance: null, inZone: c.geoloc_mode === 'off' };
-    const now = new Date();
+    const now = clock();
     const type = nextPunchType(emp.id, now);
+    const check = att.beforePunch(emp, c, type, now); // peut refuser : accord préalable nécessaire
     // Seuls le site reconnu, la distance et la précision sont conservés : pas les coordonnées brutes.
     const r = q.run(`INSERT INTO punches (company_id, employee_id, type, ts, site_id, distance_m, accuracy_m, in_zone, created_by)
                      VALUES (?,?,?,?,?,?,?,?,?)`, c.id, emp.id, type, now.toISOString(), m.site?.id ?? null,
     m.distance, hasPos ? Math.round(b.accuracy || 0) : null, m.inZone ? 1 : 0, req.user.id);
+    const punch = q.get('SELECT * FROM punches WHERE id = ?', r.lastInsertRowid);
     res.status(201).json({
-      punch: q.get('SELECT * FROM punches WHERE id = ?', r.lastInsertRowid),
-      site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance,
+      punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance,
+      ...att.afterPunch(emp, c, punch, check),
     });
   });
 
@@ -379,8 +421,8 @@ function createApp(db, opts = {}) {
   app.get('/api/punches', auth, (req, res) => {
     const empId = req.query.employee_id || req.user.employee_id;
     canSeeEmployee(req, empId);
-    const from = isDate(req.query.from) ? req.query.from : R.addDays(R.localDate(new Date()), -30);
-    const to = isDate(req.query.to) ? req.query.to : R.localDate(new Date());
+    const from = isDate(req.query.from) ? req.query.from : R.addDays(R.localDate(clock()), -30);
+    const to = isDate(req.query.to) ? req.query.to : R.localDate(clock());
     const rows = q.all(`SELECT p.*, s.name AS site_name FROM punches p LEFT JOIN sites s ON s.id = p.site_id
       WHERE p.employee_id = ? AND p.ts >= ? AND p.ts < ? ORDER BY p.ts`, empId,
     new Date(from + 'T00:00:00+04:00').toISOString(), new Date(R.addDays(to, 1) + 'T00:00:00+04:00').toISOString());
@@ -392,12 +434,19 @@ function createApp(db, opts = {}) {
       new Date(from + 'T00:00:00+04:00').toISOString(), new Date(R.addDays(to, 1) + 'T00:00:00+04:00').toISOString());
   }
 
+  /** Pauses prévues au planning publié, par date : déduites si le salarié ne badge pas sa pause. */
+  function breaksBetween(employeeId, from, to) {
+    const out = {};
+    for (const r of q.all('SELECT date, SUM(break_minutes) AS b FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ? GROUP BY date', employeeId, from, to)) out[r.date] = r.b;
+    return out;
+  }
+
   app.get('/api/timesheet', auth, (req, res) => {
     const emp = canSeeEmployee(req, req.query.employee_id || req.user.employee_id);
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
-    const to = isDate(req.query.to) ? req.query.to : R.localDate(new Date());
+    const to = isDate(req.query.to) ? req.query.to : R.localDate(clock());
     const from = isDate(req.query.from) ? req.query.from : R.addDays(to, -27);
-    res.json(weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours }));
+    res.json(weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, from, to) }));
   });
 
   // ---------- Congés et absences ----------
@@ -425,8 +474,23 @@ function createApp(db, opts = {}) {
         throw bad(`Solde insuffisant : ${emp.leave_balance_days} j disponibles, ${pending} j déjà demandés, ${days} j demandés`);
       }
     }
-    const r = q.run(`INSERT INTO leave_requests (company_id, employee_id, type, start_date, end_date, days, comment)
-      VALUES (?,?,?,?,?,?,?)`, req.user.company_id, emp.id, b.type, b.start_date, b.end_date, days, b.comment || null);
+    let hours = null;
+    if (b.type === 'RECUP') {
+      // Récupération décomptée en heures : saisie, sinon heures planifiées sur la période, sinon durée moyenne d'une journée
+      const planned = q.get(`SELECT COALESCE(SUM((CAST(substr(end_time,1,2) AS INT)*60 + CAST(substr(end_time,4,2) AS INT))
+        - (CAST(substr(start_time,1,2) AS INT)*60 + CAST(substr(start_time,4,2) AS INT)) - break_minutes), 0) AS m
+        FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ?`, emp.id, b.start_date, b.end_date).m;
+      hours = b.hours != null && b.hours !== '' ? Number(b.hours) : planned ? Math.round(planned / 60 * 100) / 100 : att.recupHours(emp, { start_date: b.start_date, end_date: b.end_date });
+      if (!(hours > 0 && hours <= 200)) throw bad('Nombre d\'heures de récupération invalide');
+      const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+      if (c.overtime_mode === 'rcc') {
+        const bal = att.rccBalance(emp, c);
+        const avail = bal.balance_minutes - bal.pending_minutes;
+        if (hours * 60 > avail) throw bad(`Compteur insuffisant : ${Math.floor(avail / 60)} h ${String(Math.max(0, avail) % 60).padStart(2, '0')} disponibles, ${String(hours).replace('.', ',')} h demandées`);
+      }
+    }
+    const r = q.run(`INSERT INTO leave_requests (company_id, employee_id, type, start_date, end_date, days, comment, hours)
+      VALUES (?,?,?,?,?,?,?,?)`, req.user.company_id, emp.id, b.type, b.start_date, b.end_date, days, b.comment || null, hours);
     res.status(201).json(q.get('SELECT * FROM leave_requests WHERE id = ?', r.lastInsertRowid));
   });
 
@@ -468,7 +532,7 @@ function createApp(db, opts = {}) {
       rows: emps.map((e) => {
         // Semaines rattachées à la période selon leur dimanche.
         const ts = weeklySummary(punchesBetween(e.id, R.addDays(start, -6), end), e.weekly_hours,
-          { tier1Hours: c.ot_tier1_hours });
+          { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, R.addDays(start, -6), end) });
         const weeks = ts.weeks.filter((w) => w.weekEnd >= start && w.weekEnd <= end);
         const sum = (k) => Math.round(weeks.reduce((s, w) => s + w[k], 0) * 100) / 100;
         const leaves = q.all(`SELECT * FROM leave_requests WHERE employee_id = ? AND status = 'approved'
@@ -479,9 +543,19 @@ function createApp(db, opts = {}) {
           abs[l.type] = (abs[l.type] || 0) + d;
         }
         const punches = punchesBetween(e.id, start, end);
+        const rcc = c.overtime_mode === 'rcc';
+        // Repos acquis : seulement les semaines depuis l'activation du repos compensateur (comme le compteur)
+        const rccFrom = weekStartOf([c.rcc_since || e.start_date, e.start_date].sort().pop());
+        const rccCredit = rcc ? Math.round(weeks.filter((w) => w.week >= rccFrom).reduce((s, w) => s + rccCreditMinutes(w), 0) / 60 * 100) / 100 : 0;
+        const recupHours = leaves.filter((l) => l.type === 'RECUP').reduce((s, l) => s + att.recupHours(e, l), 0);
+        const acc = att.accrualFor(e, c, period);
+        const rec = q.get('SELECT days FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, period);
         return {
+          overtime_mode: c.overtime_mode, rcc_credit_hours: rccCredit, recup_hours: Math.round(recupHours * 100) / 100,
+          cp_acquired: rec ? rec.days : (acc ? acc.days : 0), cp_acquired_recorded: Boolean(rec),
           employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract_type: e.contract_type,
-          hours_worked: sum('hours'), overtime_25: sum('overtime25'), overtime_50: sum('overtime50'),
+          // En repos compensateur, les heures sup ne sont pas payées : elles alimentent le compteur
+          hours_worked: sum('hours'), overtime_25: rcc ? 0 : sum('overtime25'), overtime_50: rcc ? 0 : sum('overtime50'),
           complementary: sum('complementary'),
           cp_days: abs.CP || 0, recup_days: abs.RECUP || 0, sans_solde_days: abs.SANS_SOLDE || 0,
           maladie_days: abs.MALADIE || 0, autre_days: abs.AUTRE || 0,
@@ -496,10 +570,11 @@ function createApp(db, opts = {}) {
   app.get('/api/variables', auth, role('admin', 'manager'), (req, res) => {
     const period = isPeriod(req.query.period) ? req.query.period : R.localDate(new Date()).slice(0, 7);
     const v = variablesFor(req.user.company_id, period);
-    if (req.query.format !== 'csv') return res.json(v);
+    if (req.query.format !== 'csv') return res.json({ ...v, overtime_mode: q.get('SELECT overtime_mode FROM companies WHERE id = ?', req.user.company_id).overtime_mode });
     const cols = [['name', 'Salarié'], ['contract_type', 'Contrat'], ['hours_worked', 'Heures travaillées'],
       ['overtime_25', 'HS 25 %'], ['overtime_50', 'HS 50 %'], ['complementary', 'Heures complémentaires'],
-      ['cp_days', 'CP (j ouvrables)'], ['recup_days', 'Récupération (j)'], ['sans_solde_days', 'Sans solde (j)'],
+      ['rcc_credit_hours', 'Repos compensateur acquis (h)'], ['recup_hours', 'Récupération prise (h)'], ['cp_acquired', 'CP acquis (j)'],
+      ['cp_days', 'CP pris (j ouvrables)'], ['recup_days', 'Récupération (j)'], ['sans_solde_days', 'Sans solde (j)'],
       ['maladie_days', 'Maladie (j)'], ['autre_days', 'Autre absence (j)'], ['anomalies', 'Anomalies de badgeage'],
       ['corrections', 'Corrections'], ['out_of_zone', 'Badgeages hors zone']];
     const cell = (x) => {
@@ -618,7 +693,7 @@ function createApp(db, opts = {}) {
       const week = mine.filter((s) => s.date >= weekStart && s.date <= weekEnd);
       const leaves = q.all(`SELECT start_date, end_date, status, type FROM leave_requests
         WHERE employee_id = ? AND status IN ('approved','pending') AND end_date >= ? AND start_date <= ?`, e.id, weekStart, weekEnd);
-      const actual = weeklySummary(punchesBetween(e.id, weekStart, weekEnd), e.weekly_hours, { tier1Hours: c.ot_tier1_hours });
+      const actual = weeklySummary(punchesBetween(e.id, weekStart, weekEnd), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, weekStart, weekEnd) });
       return {
         employee: e,
         shifts: week.map((s) => ({ ...s, worked_minutes: shiftInterval(s).worked })),
@@ -1128,9 +1203,13 @@ function createApp(db, opts = {}) {
     res.json({ updated: n });
   });
 
+  // ---------- Temps de travail, demandes, compteur, CP, organigramme ----------
+  const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod });
+
   // ---------- Alertes RH ----------
   app.get('/api/alerts', auth, role('admin', 'manager'), (req, res) => {
-    const today = R.localDate(new Date());
+    att.syncAccruals(req.user.company_id); // acquisition automatique des CP de la dernière période close
+    const today = R.localDate(clock());
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const alerts = [];
     const push = (level, title, detail, employee_id) => alerts.push({ level, title, detail, employee_id });
@@ -1163,6 +1242,10 @@ function createApp(db, opts = {}) {
       else if (!e.ebulletin_info_at && q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) {
         push('low', 'Pas encore informé(e) du bulletin électronique', `${name} — l'information s'affichera à sa prochaine connexion`, e.id);
       }
+      const lates = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND kind = 'LATE' AND substr(date,1,7) = ?", e.id, today.slice(0, 7)).n;
+      if (lates >= c.late_warning_threshold) push('high', `${lates} retards ce mois-ci`, `${name} — seuil de mise en garde : ${c.late_warning_threshold}`, e.id);
+      const unjust = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND status = 'to_justify' AND date < ?", e.id, today).n;
+      if (unjust) push('medium', `${unjust} retard(s) ou dépassement(s) non justifié(s)`, `${name} — pointage non validé tant que ce n'est pas justifié`, e.id);
       const recent = punchesBetween(e.id, R.addDays(today, -14), R.addDays(today, -1));
       const an = pairPunches(recent).anomalies.length;
       if (an) push('medium', `${an} anomalie(s) de badgeage sur 14 jours`, name, e.id);
@@ -1171,6 +1254,8 @@ function createApp(db, opts = {}) {
     if (emps.length >= 20 && sst === 0) push('medium', 'Aucun sauveteur secouriste du travail (SST) renseigné', 'Vérifiez la couverture SST par site.');
     const pending = q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE company_id = ? AND status = 'pending'", c.id).n;
     if (pending) push('low', `${pending} demande(s) de congé en attente`, 'À valider ou refuser.');
+    const treq = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", c.id).n;
+    if (treq) push('medium', `${treq} demande(s) de pointage en attente`, 'Arrivée anticipée, fin plus tardive ou retard justifié : voir « Prévu / réalisé ».');
     for (let i = 0; i <= 14; i++) {
       const d = R.addDays(today, i), h = R.holidays(Number(d.slice(0, 4)))[d];
       if (h) push('info', `Jour férié le ${fr(d)}`, h);
@@ -1187,7 +1272,7 @@ function createApp(db, opts = {}) {
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
     const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
     if (status === 500) console.error(err);
-    res.status(status).json({ error: status === 500 ? 'Erreur interne' : err.message });
+    res.status(status).json({ error: status === 500 ? 'Erreur interne' : err.message, ...(err.code ? { code: err.code, ...err.extra } : {}) });
   });
   return app;
 }

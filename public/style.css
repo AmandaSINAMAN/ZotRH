@@ -141,3 +141,41 @@ button.tiny { padding: 0 6px; font-size: .75rem; }
   .tagline { display: none; }
   nav { order: 3; flex-basis: 100%; }
 }
+
+/* Badgeuse : planning du jour, demandes, justifications */
+.plan-today { margin: 4px 0 10px; }
+.card-inner { text-align: left; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 6px; }
+.justify .row { margin-top: 6px; flex-wrap: nowrap; } .justify input { flex: 1; min-width: 0; }
+.nbadge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 5px; border-radius: 999px; background: #d4a373; color: var(--noir); font-size: .72rem; font-weight: 700; text-align: center; }
+.warn-t { color: var(--warn); font-weight: 600; } .bad-t { color: var(--danger); font-weight: 600; }
+
+/* Rappel de fin de journée */
+.rest-dialog { text-align: center; max-width: 420px; border-top: 6px solid var(--foret); }
+.rest-dialog .moon { font-size: 3rem; line-height: 1; animation: sway 2.4s ease-in-out infinite; }
+@keyframes sway { 50% { transform: rotate(-12deg) scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .rest-dialog .moon { animation: none; } }
+
+/* Prévu / réalisé */
+table.att tr.today td { background: var(--info); }
+table.att-grid td { vertical-align: top; min-width: 92px; }
+table.att-grid td.who { min-width: 150px; } table.att-grid td.who a { text-decoration: none; color: inherit; }
+.attc small { display: block; font-size: .72rem; color: var(--muted); line-height: 1.35; }
+.attc b { display: block; font-size: .85rem; margin-top: 2px; }
+.attc.ok b, .attc.valide b { color: var(--ok); } .attc.ecart { background: var(--medium); } .attc.ecart b { color: var(--warn); }
+.attc.a_justifier { background: var(--high); } .attc.a_justifier b { color: var(--danger); } .attc.absence { background: var(--low); }
+
+/* Qui est absent ? */
+.absent { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
+
+/* Organigramme (arbre) */
+.org-wrap { overflow-x: auto; }
+.org, .org ul { list-style: none; margin: 0; padding: 0; }
+.org ul { margin-left: 22px; padding-left: 16px; border-left: 2px solid var(--line); }
+.org li { position: relative; padding: 6px 0; }
+.org ul > li::before { content: ""; position: absolute; left: -16px; top: 28px; width: 14px; border-top: 2px solid var(--line); }
+.org-card { display: inline-flex; flex-direction: column; gap: 1px; min-width: 220px; max-width: 100%; padding: 10px 14px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--marron); }
+.org-card.me { border-left-color: var(--bordeaux); background: var(--bordeaux-soft); }
+.org-card span { color: var(--marron); font-size: .9rem; } .org-card small { color: var(--muted); }
+.org-card a { font-size: .85rem; overflow-wrap: anywhere; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .org-card span { color: var(--warn); } }
+table.att-grid td.attc { min-width: 84px; padding: 6px; } table.att-grid button.small { padding: 4px 8px; font-size: .8rem; white-space: nowrap; }
