@@ -15,8 +15,10 @@
   "dependencies": {
     "cookie-parser": "^1.4.7",
     "express": "^4.21.2",
+    "modele-social": "^11.1.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
+    "publicodes": "^1.10.4",
     "qrcode": "^1.5.4"
   }
 }

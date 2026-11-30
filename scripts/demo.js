@@ -25,11 +25,15 @@ const { createApp } = require('../src/app');
   // Règles de l'exemple : heures sup en repos compensateur, pas d'heures sup sans accord, chaque écart validé
   await call('PUT', '/api/company', { overtime_mode: 'rcc', overtime_allowed: false, punch_mode: 'validation', apply_ccn: '1516' });
   const adminEmp = (await call('GET', '/api/employees'))[0];
-  await call('PUT', `/api/employees/${adminEmp.id}`, { job_title: 'Responsable RH', phone_pro: '0262 00 00 00', email_pro: 'rh@demo.re' });
+  await call('PUT', `/api/employees/${adminEmp.id}`, { job_title: 'Responsable RH', start_date: '2023-01-02', cadre: true, phone_pro: '0262 00 00 00', email_pro: 'rh@demo.re', base_salary: '2800', pas_rate: 3.1, matricule: '000100' });
+  // Paramètres de paie (fictifs, proches d'un organisme de formation réunionnais)
+  await call('PUT', '/api/paie/settings', { address: '1 rue de la Démo, 97438 Sainte-Marie', ape: '8559A', at_rate: 1.25, lodeom_bareme: 'compétitivité',
+    mutuelle_euros: 55.54, mutuelle_employer_pct: 50, prev_employer_pct: 0.97, prev_employee_pct: 0.97 });
   const ids = [];
   for (const [i, [first_name, last_name, job_title, contract_type, end_date, site_id, iban]] of people.entries()) {
     const e = await call('POST', '/api/employees', { first_name, last_name, job_title, contract_type, end_date, site_id,
-      start_date: '2026-10-05', weekly_hours: 35, leave_balance_days: 12, ...(iban ? { iban } : {}),
+      start_date: '2026-10-05', weekly_hours: 35, leave_balance_days: 12, ...(iban ? { iban } : {}), matricule: `00010${i + 1}`,
+      base_salary: ['2092.47', '1150', '1900'][i], pas_rate: [0, null, 1.2][i], mutuelle: i === 1 ? 'a_traiter' : 'adherent',
       manager_id: i === 2 ? ids[0] : adminEmp.id, phone_pro: `0692 00 00 0${i + 1}`, contact_visibility: i === 1 ? 'app' : 'all' });
     ids.push(e.id);
     await call('POST', `/api/employees/${e.id}/account`, { email: `${first_name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')}@demo.re`, password: 'demo-zotrh-2026' });

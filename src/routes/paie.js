@@ -1,0 +1,264 @@
+'use strict';
+// Paie : calcul des bulletins (moteur officiel Urssaf), paie à blanc et comparaison avec les bulletins
+// actuels, validation, dépôt au coffre-fort, montants pour le virement, veille réglementaire.
+
+const express = require('express');
+const { computePayslip, keyParameters } = require('../lib/payroll');
+const { renderBulletin } = require('../lib/bulletin');
+const { extractPages, matchPage } = require('../lib/payslips');
+const R = require('../lib/reunion');
+
+const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
+  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate'];
+const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+function register(app, ctx) {
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument } = ctx;
+  const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
+  const checkPeriod = (p) => { if (!isPeriod(p)) throw bad('Période invalide'); return p; };
+  const monthBounds = (period) => {
+    const [y, m] = period.split('-').map(Number);
+    return { start: `${period}-01`, end: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) };
+  };
+
+  /** Variables proposées par ZotRH pour un salarié, à partir du temps, des absences et du contrat. */
+  function suggestedVars(c, e, period, varRow) {
+    const { start, end } = monthBounds(period);
+    const weekly = Number(e.weekly_hours || 35), monthly = weekly * 52 / 12, perDay = weekly / 6;
+    const v = {};
+    if (varRow) {
+      // Heures sup à payer (en repos compensateur : seulement au-delà du plafond annuel)
+      v.overtime_25 = varRow.overtime_25; v.overtime_50 = varRow.overtime_50;
+      v.complementary = r2((varRow.complementary_1 || 0) + (varRow.complementary_2 || 0));
+      v.absence_hours_unpaid = r2((varRow.sans_solde_days || 0) * perDay);
+      v.sick_hours = r2((varRow.maladie_days || 0) * perDay);
+      v.holiday_hours = varRow.holiday_hours || 0;
+    }
+    if (v.sick_hours) {
+      // Convention 1516 : maintien à 100 % après 1 an d'ancienneté (dans la limite des jours indemnisés)
+      v.sick_maintain_pct = daysBetween(e.start_date, start) >= 365 ? 100 : 0;
+    }
+    // Entrée ou sortie en cours de mois : heures non travaillées au prorata des jours ouvrables
+    const total = R.workingDaysOuvrables(start, end);
+    const from = e.start_date > start ? e.start_date : start, to = e.end_date && e.end_date < end ? e.end_date : end;
+    const worked = to >= from ? R.workingDaysOuvrables(from, to) : 0;
+    if (worked < total) v.entry_exit_hours = r2(monthly * (total - worked) / total);
+    return v;
+  }
+
+  async function compute(c, e, period, vars) {
+    const headcount = q.get('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1', c.id).n;
+    const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate };
+    return computePayslip({ period, company: { ...c, headcount }, employee, vars });
+  }
+
+  async function upsert(c, e, period, vars) {
+    const slip = await compute(c, e, period, vars);
+    q.run(`INSERT INTO payslips (company_id, employee_id, period, vars, data, net_paid_cents, engine_version) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(employee_id, period) DO UPDATE SET vars = excluded.vars, data = excluded.data, net_paid_cents = excluded.net_paid_cents,
+      engine_version = excluded.engine_version, computed_at = datetime('now') WHERE payslips.status = 'draft'`,
+    c.id, e.id, period, JSON.stringify(vars), JSON.stringify(slip), Math.round(slip.totals.net_paid * 100), slip.engine.version);
+    return slip;
+  }
+
+  const rowOut = (p, e) => {
+    const data = JSON.parse(p.data);
+    return {
+      id: p.id, employee_id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, contract_type: e.contract_type,
+      status: p.status, vars: JSON.parse(p.vars), brut: data.brut, totals: data.totals, warnings: data.warnings, regime: data.regime,
+      lines: data.lines, gross: data.gross, engine_version: p.engine_version, computed_at: p.computed_at, validated_at: p.validated_at,
+    };
+  };
+
+  // ---------- Paramètres de paie de l'entreprise ----------
+  app.put('/api/paie/settings', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const c = company(req.user.company_id);
+    const num = (k, min, max) => {
+      if (b[k] === undefined) return c[k];
+      if (b[k] === null || b[k] === '') return null;
+      const n = Number(b[k]); if (!(n >= min && n <= max)) throw bad(`Valeur invalide : ${k}`); return n;
+    };
+    if (b.lodeom_bareme !== undefined && b.lodeom_bareme && !['compétitivité', 'compétitivité renforcée', 'innovation et croissance'].includes(b.lodeom_bareme)) throw bad('Barème LODEOM inconnu');
+    const mut = b.mutuelle_euros !== undefined ? (b.mutuelle_euros === '' || b.mutuelle_euros === null ? null : Math.round(Number(b.mutuelle_euros) * 100)) : c.mutuelle_cents;
+    if (mut != null && !(mut >= 0 && mut <= 100000)) throw bad('Cotisation mutuelle invalide');
+    q.run(`UPDATE companies SET address=?, ape=?, at_rate=?, lodeom_bareme=?, mutuelle_cents=?, mutuelle_employer_pct=?, prev_employer_pct=?,
+      prev_employee_pct=?, prev_employer_pct_t2=?, prev_employee_pct_t2=?, payroll_live=? WHERE id=?`,
+    b.address !== undefined ? String(b.address || '').slice(0, 200) || null : c.address, b.ape !== undefined ? String(b.ape || '').slice(0, 10) || null : c.ape,
+    num('at_rate', 0, 20), b.lodeom_bareme !== undefined ? b.lodeom_bareme || null : c.lodeom_bareme, mut,
+    num('mutuelle_employer_pct', 50, 100) ?? 50, num('prev_employer_pct', 0, 10) ?? 0, num('prev_employee_pct', 0, 10) ?? 0,
+    num('prev_employer_pct_t2', 0, 10), num('prev_employee_pct_t2', 0, 10),
+    b.payroll_live === undefined ? c.payroll_live : (b.payroll_live ? 1 : 0), c.id);
+    audit(req, 'paie.settings', { payroll_live: b.payroll_live });
+    res.json(settingsOut(company(c.id)));
+  });
+  const settingsOut = (c) => ({
+    address: c.address, ape: c.ape, at_rate: c.at_rate, lodeom_bareme: c.lodeom_bareme, mutuelle_euros: c.mutuelle_cents != null ? c.mutuelle_cents / 100 : null,
+    mutuelle_employer_pct: c.mutuelle_employer_pct, prev_employer_pct: c.prev_employer_pct, prev_employee_pct: c.prev_employee_pct,
+    prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
+  });
+  app.get('/api/paie/settings', auth, role('admin'), (req, res) => res.json(settingsOut(company(req.user.company_id))));
+
+  // ---------- Calcul ----------
+  app.get('/api/paie/:period', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const c = company(req.user.company_id);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? ORDER BY last_name', c.id);
+    const slips = q.all('SELECT * FROM payslips WHERE company_id = ? AND period = ?', c.id, period);
+    const { start, end } = monthBounds(period);
+    const rows = emps.filter((e) => e.start_date <= end && (!e.end_date || e.end_date >= start)).map((e) => {
+      const p = slips.find((s) => s.employee_id === e.id);
+      if (p) return rowOut(p, e);
+      return { employee_id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, contract_type: e.contract_type, status: 'todo',
+        warnings: e.contract_type === 'STAGE' ? ['Gratification de stage : calcul non encore pris en charge.'] : e.base_salary_cents ? [] : ['Salaire de base à renseigner dans la fiche.'] };
+    });
+    res.json({ period, payroll_live: Boolean(c.payroll_live), rows });
+  });
+
+  app.post('/api/paie/:period/run', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      const vars = variablesFor(c.id, period);
+      const { start, end } = monthBounds(period);
+      const emps = q.all("SELECT * FROM employees WHERE company_id = ? AND contract_type != 'STAGE' AND start_date <= ? AND (end_date IS NULL OR end_date >= ?)", c.id, end, start);
+      let n = 0;
+      for (const e of emps) {
+        const existing = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
+        if (existing?.status === 'validated') continue;
+        // Une saisie manuelle de la RH sur le brouillon est conservée lors d'un nouveau calcul
+        const v = existing ? JSON.parse(existing.vars) : suggestedVars(c, e, period, vars.rows.find((r) => r.employee_id === e.id));
+        await upsert(c, e, period, v);
+        n++;
+      }
+      audit(req, 'paie.run', { period, count: n });
+      res.json({ computed: n });
+    } catch (err) { next(err); }
+  });
+
+  app.put('/api/paie/:period/:employeeId', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      const e = ownEmployee(req, req.params.employeeId);
+      const cur = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
+      if (cur?.status === 'validated') throw bad('Bulletin déjà validé');
+      const b = (req.body || {}).vars || {};
+      const v = {};
+      for (const k of VARS) {
+        if (b[k] === undefined || b[k] === null || b[k] === '') continue;
+        const n = Number(b[k]); if (!Number.isFinite(n) || n < 0 || n > 100000) throw bad(`Valeur invalide : ${k}`);
+        v[k] = n;
+      }
+      if (b.reset) Object.assign(v, suggestedVars(c, e, period, variablesFor(c.id, period).rows.find((r) => r.employee_id === e.id)));
+      await upsert(c, e, period, v);
+      res.json(rowOut(q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period), e));
+    } catch (err) { next(err); }
+  });
+
+  app.get('/api/paie/:period/:employeeId/pdf', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const e = ownEmployee(req, req.params.employeeId);
+      const p = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
+      if (!p) throw new HttpError(404, 'Bulletin non calculé');
+      const c = company(req.user.company_id);
+      const buf = await renderBulletin({ company: c, employee: e, slip: JSON.parse(p.data), draft: p.status !== 'validated', leaveBalance: e.leave_balance_days });
+      res.set('Content-Type', 'application/pdf').set('Content-Disposition', `inline; filename="bulletin-${period}-${e.matricule || e.id}.pdf"`).send(buf);
+    } catch (err) { next(err); }
+  });
+
+  // Validation : bulletin publié au coffre-fort du salarié, net à payer transmis au virement
+  app.post('/api/paie/:period/validate', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      if (!c.payroll_live) throw bad('Mode paie à blanc : comparez d\'abord avec vos bulletins actuels, puis passez en production dans les paramètres de paie.');
+      const drafts = q.all("SELECT * FROM payslips WHERE company_id = ? AND period = ? AND status = 'draft'", c.id, period);
+      if (!drafts.length) throw bad('Aucun bulletin à valider');
+      let n = 0;
+      for (const p of drafts) {
+        const e = q.get('SELECT * FROM employees WHERE id = ?', p.employee_id);
+        const slip = JSON.parse(p.data);
+        const buf = await renderBulletin({ company: c, employee: e, slip, draft: false, leaveBalance: e.leave_balance_days });
+        const docId = storeDocument(req, e.id, 'bulletin', period, `Bulletin de paie ${period}`, buf);
+        db.exec('BEGIN');
+        try {
+          q.run("UPDATE payslips SET status = 'validated', validated_at = datetime('now'), validated_by = ?, document_id = ? WHERE id = ?", req.user.id, docId, p.id);
+          q.run(`INSERT INTO payroll_nets (company_id, employee_id, period, net_cents) VALUES (?,?,?,?)
+            ON CONFLICT(employee_id, period) DO UPDATE SET net_cents = excluded.net_cents`, c.id, e.id, period, p.net_paid_cents);
+          db.exec('COMMIT');
+        } catch (err) { db.exec('ROLLBACK'); throw err; }
+        n++;
+      }
+      audit(req, 'paie.validate', { period, count: n });
+      res.json({ validated: n });
+    } catch (err) { next(err); }
+  });
+
+  // ---------- Paie à blanc : comparaison avec les bulletins actuels (PDF multi-salariés) ----------
+  // Le fichier est lu en mémoire puis oublié : rien n'est conservé.
+  app.post('/api/paie/:period/compare', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '25mb' }), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
+      const pages = await extractPages(buf);
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
+      const num = (re, t) => { const m = re.exec(t); return m ? Number(m[1].replace(/\s/g, '').replace(',', '.')) : null; };
+      const rows = [];
+      for (const [i, text] of pages.entries()) {
+        const brut = num(/Salaire\s+Brut\s+(-?[\d\s]+[.,]\d{2})/i, text);
+        const net = num(/Net\s+à\s+payer\s+avant\s+impôt\s+sur\s+le\s+revenu\s+(-?[\d\s]+[.,]\d{2})/i, text);
+        if (brut == null && net == null) continue;
+        const m = matchPage(text, emps);
+        const e = m.employee_id ? emps.find((x) => x.id === m.employee_id) : null;
+        const p = e && q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
+        const z = p && JSON.parse(p.data);
+        rows.push({
+          page: i + 1, employee_id: e?.id ?? null, name: e ? `${e.last_name} ${e.first_name}` : null,
+          actual: { brut, net_before_tax: net, net_taxable: num(/Net\s+Imposable\s*:?\s+(-?[\d\s]+[.,]\d{2})/i, text) },
+          zotrh: z ? { brut: z.brut, net_before_tax: z.totals.net_before_tax, net_taxable: z.totals.net_taxable } : null,
+          diff: z && net != null ? r2(z.totals.net_before_tax - net) : null,
+        });
+      }
+      const compared = rows.filter((r) => r.diff != null);
+      audit(req, 'paie.compare', { period, pages: pages.length, compared: compared.length });
+      res.json({ period, rows, compared: compared.length, matching: compared.filter((r) => Math.abs(r.diff) <= 0.05).length });
+    } catch (err) { next(err); }
+  });
+
+  // ---------- Veille réglementaire ----------
+  const SOURCES = [
+    { id: 'urssaf', name: 'Moteur de cotisations officiel Urssaf / beta.gouv (« modèle social »)', how: 'Automatique : nouvelle version détectée, testée sur des bulletins de référence, puis appliquée par l\'équipe ZotRH.', url: 'https://github.com/betagouv/mon-entreprise' },
+    { id: 'pas', name: 'Taux de prélèvement à la source (DGFiP)', how: 'Compte rendu mensuel de la DSN sur net-entreprises : import du fichier (prochaine étape).', url: 'https://www.net-entreprises.fr' },
+    { id: 'kali', name: 'Convention collective et avenants (Légifrance, base KALI)', how: 'API Légifrance (PISTE) : compte développeur gratuit à créer.', url: 'https://piste.gouv.fr' },
+    { id: 'dsn', name: 'Cahier technique de la DSN (NEODeS)', how: 'Veille annuelle sur dsn-info.fr : rappel chaque automne.', url: 'https://www.dsn-info.fr' },
+    { id: 'feries', name: 'Jours fériés de La Réunion (Etalab)', how: 'Calendrier intégré à ZotRH, vérifiable sur l\'API officielle.', url: 'https://calendrier.api.gouv.fr/jours-feries/la-reunion.json' },
+  ];
+  app.get('/api/veille', auth, role('admin'), async (req, res, next) => {
+    try {
+      const now = clock();
+      const today = R.localDate(now);
+      const [y, m] = today.split('-');
+      const current = await keyParameters(`01/${m}/${y}`);
+      const nextYear = await keyParameters(`01/01/${Number(y) + 1}`);
+      let latest = null, error = null;
+      try {
+        const r = await fetchImpl('https://registry.npmjs.org/modele-social/latest', { headers: { Accept: 'application/json' } });
+        if (r.ok) latest = (await r.json()).version; else error = `registre indisponible (${r.status})`;
+      } catch { error = 'registre injoignable'; }
+      const alerts = [];
+      if (latest && latest !== current.version) alerts.push({ level: 'medium', title: `Mise à jour réglementaire disponible : moteur ${latest} (installé : ${current.version})`, detail: 'Elle sera appliquée après passage des tests de paie. Les bulletins déjà validés ne changent pas.' });
+      if (Number(m) >= 11) alerts.push({ level: 'info', title: `Préparer le 1er janvier ${Number(y) + 1}`, detail: 'Nouveau SMIC, plafond de la Sécurité sociale, taux : vérifiez que le moteur intègre les valeurs publiées avant la paie de janvier.' });
+      const c = company(req.user.company_id);
+      if (!c.at_rate) alerts.push({ level: 'medium', title: 'Taux accidents du travail non renseigné', detail: 'Il figure sur votre compte AT/MP (net-entreprises) et change chaque année.' });
+      res.json({ engine: { installed: current.version, latest, error }, parameters: { current, next_year: nextYear }, sources: SOURCES, alerts });
+    } catch (err) { next(err); }
+  });
+
+  return { suggestedVars };
+}
+
+module.exports = { register };

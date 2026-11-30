@@ -68,6 +68,7 @@ const ROUTES = {
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
   '#/variables': { label: 'Variables de paie', roles: ['admin', 'manager'], view: viewVariables },
+  '#/paie': { label: 'Paie', roles: ['admin'], view: viewPaie },
   '#/virements': { label: 'Virements', roles: ['admin'], view: viewPayroll },
   '#/parametres': { label: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
@@ -978,6 +979,9 @@ function employeeForm(e, sites, emps = []) {
       <label>Solde CP (j ouvrables)<input type="number" step="0.5" name="leave_balance_days" value="${esc(x.leave_balance_days ?? 0)}"></label>
       <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
       <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
+      <label>Salaire de base brut mensuel (€)<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
+      <label>Classification (convention)<input name="classification" value="${esc(x.classification)}" placeholder="ex. E1, D1…" data-allow-empty="1"></label>
+      <label>Taux de prélèvement à la source (%)<input type="number" step="0.1" min="0" max="43" name="pas_rate" value="${x.pas_rate ?? ''}" data-allow-empty="1" placeholder="vide = taux neutre"></label>
       <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
       <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
@@ -986,6 +990,7 @@ function employeeForm(e, sites, emps = []) {
     <div class="row small">
       <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
       <label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label>
+      <label><input type="checkbox" name="cadre" ${x.cadre ? 'checked' : ''} style="width:auto"> Statut cadre</label>
       <label><input type="checkbox" name="ebulletin_optout" ${x.ebulletin_optout ? 'checked' : ''} style="width:auto"> Refuse le bulletin électronique (remise papier)</label>
       ${e ? `<label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label>` : ''}
     </div>
@@ -1001,6 +1006,7 @@ function employeeForm(e, sites, emps = []) {
   onSubmit($('#ef'), async (d) => {
     if (d.site_id === '') d.site_id = null; else if (d.site_id) d.site_id = Number(d.site_id);
     if (d.manager_id === '') d.manager_id = null; else if (d.manager_id) d.manager_id = Number(d.manager_id);
+    if (d.base_salary !== undefined) d.base_salary = String(d.base_salary).replace(/\s/g, '').replace(',', '.');
     await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d);
     toast('Salarié enregistré'); router();
   });
@@ -1040,6 +1046,113 @@ async function viewVariables(v, period = currentPeriod()) {
     if (!confirm(`Enregistrer les CP acquis sur la période ${period} et mettre à jour les soldes ?`)) return;
     try { const r = await api('POST', `/api/leave-accruals/${period}`); toast(`${r.changed} solde(s) mis à jour`); viewVariables(v, period); } catch (e) { toast(e.message); }
   });
+}
+
+// ---------------- Paie ----------------
+const VAR_LABELS = {
+  overtime_25: 'Heures sup à 25 % (h)', overtime_50: 'Heures sup à 50 % (h)', complementary: 'Heures complémentaires (h)',
+  entry_exit_hours: 'Absence entrée / sortie (h)', absence_hours_unpaid: 'Absence non rémunérée (h)', sick_hours: 'Absence maladie (h)',
+  sick_maintain_pct: 'Maintien de salaire maladie (%)', ijss_cents: 'IJSS perçues (centimes)', bonus_cents: 'Prime (centimes)',
+  holiday_hours: 'Heures travaillées un jour férié', pas_rate: 'Taux de prélèvement à la source (%)',
+};
+let PAIE_PERIOD = null;
+async function viewPaie(v) {
+  const period = PAIE_PERIOD || today().slice(0, 7); // mois de salaire (calendaire)
+  PAIE_PERIOD = period;
+  const [data, st, veille] = await Promise.all([api('GET', `/api/paie/${period}`), api('GET', '/api/paie/settings'), api('GET', '/api/veille').catch((e) => ({ error: e.message }))]);
+  const done = data.rows.filter((r) => r.totals);
+  const sum = (k) => done.reduce((s, r) => s + (r.totals[k] || 0), 0);
+  v.innerHTML = `<h1>Paie</h1>
+    ${data.payroll_live ? '' : `<div class="alert medium">Mode <strong>paie à blanc</strong> : ZotRH calcule les bulletins en parallèle de votre paie actuelle. Comparez-les avec vos bulletins (bouton « Comparer »), puis passez en production dans les paramètres ci-dessous quand les écarts sont nuls.</div>`}
+    <div class="card row" style="justify-content:space-between">
+      <div class="row"><label style="margin:0">Mois<input type="month" id="pper" value="${period}"></label>
+        <button id="prun">Calculer la paie</button>
+        <label class="ghost-file"><input type="file" id="pcmp" accept="application/pdf" hidden><span class="btnlike">Comparer avec mes bulletins actuels (PDF)</span></label></div>
+      <button id="pval" class="secondary" ${data.payroll_live && done.some((r) => r.status === 'draft') ? '' : 'disabled'}>Valider et publier les bulletins</button></div>
+    <div id="pcmpres"></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Brut</th><th class="num">Cotis. salariales</th><th class="num">Net avant impôt</th><th class="num">Impôt (PAS)</th><th class="num">Net payé</th><th class="num">Coût employeur</th><th>Statut</th><th></th></tr></thead>
+      <tbody>${data.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong>${r.matricule ? `<small class="muted" style="display:block">${esc(r.matricule)}</small>` : ''}
+          ${(r.warnings || []).map((w) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(w)}</small>`).join('')}</td>
+        <td>${CONTRACTS[r.contract_type]}</td>
+        ${r.totals ? `<td class="num">${euros(r.brut * 100)}</td><td class="num">${euros(r.totals.employee * 100)}</td><td class="num"><strong>${euros(r.totals.net_before_tax * 100)}</strong></td>
+          <td class="num">${euros(r.totals.pas * 100)}<small class="muted" style="display:block">${num(r.totals.pas_rate)} %${r.totals.pas_neutral ? ' neutre' : ''}</small></td><td class="num">${euros(r.totals.net_paid * 100)}</td><td class="num">${euros(r.totals.employer_cost * 100)}</td>`
+    : '<td colspan="6" class="muted">Non calculé</td>'}
+        <td>${{ draft: '<span class="pill warn">brouillon</span>', validated: '<span class="pill ok">validé</span>', todo: '<span class="pill">à calculer</span>' }[r.status]}</td>
+        <td class="row">${r.totals ? `<button class="ghost small" data-pd="${r.employee_id}">Détail</button><button class="ghost small" data-pp="${r.employee_id}">PDF</button>` : ''}</td></tr>`).join('')}</tbody>
+      ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th colspan="2"></th></tr></tfoot>` : ''}
+    </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
+    <div id="pdet"></div>
+    <div class="card"><h2>Veille réglementaire</h2>${veille.error ? `<p class="muted">${esc(veille.error)}</p>` : `
+      <div class="grid">
+        <div><div class="muted small">Moteur officiel installé</div><div class="kpi" style="font-size:1.4rem">${esc(veille.engine.installed)}</div><div class="small ${veille.engine.latest && veille.engine.latest !== veille.engine.installed ? 'warn-t' : 'muted'}">${veille.engine.latest ? (veille.engine.latest === veille.engine.installed ? 'à jour' : `version ${esc(veille.engine.latest)} disponible`) : `dernière version : ${esc(veille.engine.error || '?')}`}</div></div>
+        <div><div class="muted small">SMIC horaire</div><div class="kpi" style="font-size:1.4rem">${num(veille.parameters.current.smic_hourly)} €</div><div class="small muted">au 1er janvier ${Number(today().slice(0, 4)) + 1} dans le moteur : ${num(veille.parameters.next_year.smic_hourly)} €</div></div>
+        <div><div class="muted small">Plafond de la Sécurité sociale</div><div class="kpi" style="font-size:1.4rem">${num(veille.parameters.current.pmss)} €</div><div class="small muted">au 1er janvier : ${num(veille.parameters.next_year.pmss)} €</div></div>
+      </div>
+      ${veille.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail)}</small></div>`).join('')}
+      <h2>Sources officielles suivies</h2>${veille.sources.map((x) => `<div class="absent"><strong>${esc(x.name)}</strong><span class="small muted">${esc(x.how)} <a href="${esc(x.url)}" target="_blank" rel="noopener">source</a></span></div>`).join('')}`}</div>
+    <div class="card"><h2>Paramètres de paie</h2><form id="psf"><div class="grid">
+      <label>Adresse de l'établissement (bulletin)<input name="address" value="${esc(st.address || '')}" data-allow-empty="1"></label>
+      <label>Code APE<input name="ape" value="${esc(st.ape || '')}" data-allow-empty="1" placeholder="8559A"></label>
+      <label>Taux accidents du travail (%)<input type="number" step="0.01" name="at_rate" value="${st.at_rate ?? ''}" data-allow-empty="1"></label>
+      <label>Barème LODEOM<select name="lodeom_bareme">${[['', 'Aucun (réduction générale)'], ['compétitivité', 'Compétitivité'], ['compétitivité renforcée', 'Compétitivité renforcée'], ['innovation et croissance', 'Innovation et croissance']].map(([k, l]) => `<option value="${k}" ${k === (st.lodeom_bareme || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Complémentaire santé : cotisation totale (€/mois)<input name="mutuelle_euros" inputmode="decimal" value="${st.mutuelle_euros ?? ''}" data-allow-empty="1"></label>
+      <label>Part employeur de la mutuelle (%)<input type="number" step="1" min="50" max="100" name="mutuelle_employer_pct" value="${st.mutuelle_employer_pct}"></label>
+      <label>Prévoyance tranche 1 : salarié (%)<input type="number" step="0.001" name="prev_employee_pct" value="${st.prev_employee_pct}"></label>
+      <label>Prévoyance tranche 1 : employeur (%)<input type="number" step="0.001" name="prev_employer_pct" value="${st.prev_employer_pct}"></label>
+      <label>Prévoyance tranche 2 : salarié (%)<input type="number" step="0.001" name="prev_employee_pct_t2" value="${st.prev_employee_pct_t2 ?? ''}" data-allow-empty="1" placeholder="= tranche 1"></label>
+      <label>Prévoyance tranche 2 : employeur (%)<input type="number" step="0.001" name="prev_employer_pct_t2" value="${st.prev_employer_pct_t2 ?? ''}" data-allow-empty="1" placeholder="= tranche 1"></label>
+    </div>
+    <label class="small"><input type="checkbox" name="payroll_live" ${st.payroll_live ? 'checked' : ''} style="width:auto"> Production : ZotRH produit la paie (bulletins publiés au coffre-fort, nets transmis au virement)</label>
+    <button type="submit">Enregistrer</button></form>
+    <p class="notice">Les valeurs de mutuelle et de prévoyance figurent sur vos contrats (ou sur un bulletin actuel). Le taux AT/MP est sur votre compte accidents du travail (net-entreprises).</p></div>`;
+  $('#pper').addEventListener('change', (e) => { PAIE_PERIOD = e.target.value; viewPaie(v); });
+  $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
+  $('#pval').addEventListener('click', async () => {
+    if (!confirm(`Valider les bulletins de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;
+    try { const r = await api('POST', `/api/paie/${period}/validate`); toast(`${r.validated} bulletin(s) validé(s) et publié(s)`); viewPaie(v); } catch (e) { toast(e.message); }
+  });
+  v.querySelectorAll('[data-pp]').forEach((b) => b.addEventListener('click', () => window.open(`/api/paie/${period}/${b.dataset.pp}/pdf`, '_blank', 'noopener')));
+  v.querySelectorAll('[data-pd]').forEach((b) => b.addEventListener('click', () => paieDetail(v, period, data.rows.find((r) => r.employee_id === Number(b.dataset.pd)))));
+  $('#pcmp').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      toast('Comparaison en cours…');
+      const res = await fetch(`/api/paie/${period}/compare`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: f });
+      const r = await res.json(); if (!res.ok) throw new Error(r.error);
+      $('#pcmpres').innerHTML = `<div class="card"><h2>Comparaison avec vos bulletins actuels : ${r.matching}/${r.compared} identiques à 5 centimes près</h2>
+        <div class="table-wrap"><table><thead><tr><th>Page</th><th>Salarié</th><th class="num">Brut actuel</th><th class="num">Brut ZotRH</th><th class="num">Net actuel</th><th class="num">Net ZotRH</th><th class="num">Écart</th></tr></thead><tbody>
+        ${r.rows.map((x) => `<tr><td>${x.page}</td><td>${esc(x.name || 'non reconnu')}</td><td class="num">${x.actual.brut != null ? euros(x.actual.brut * 100) : ''}</td><td class="num">${x.zotrh ? euros(x.zotrh.brut * 100) : '—'}</td>
+          <td class="num">${x.actual.net_before_tax != null ? euros(x.actual.net_before_tax * 100) : ''}</td><td class="num">${x.zotrh ? euros(x.zotrh.net_before_tax * 100) : '—'}</td>
+          <td class="num">${x.diff == null ? '' : Math.abs(x.diff) <= 0.05 ? '<span class="pill ok">identique</span>' : `<span class="pill bad">${x.diff > 0 ? '+' : ''}${num(x.diff)} €</span>`}</td></tr>`).join('')}</tbody></table></div>
+        <p class="notice">Le fichier a été lu puis oublié : il n'est pas conservé. Un écart vient le plus souvent d'une variable du mois (absence, prime, heures) ou d'un paramètre (mutuelle, prévoyance) : ouvrez « Détail » pour corriger.</p></div>`;
+    } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+  });
+  onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
+}
+
+function paieDetail(v, period, r) {
+  const box = $('#pdet');
+  const editable = r.status === 'draft';
+  box.innerHTML = `<div class="card"><h2>${esc(r.name)} — ${monthLabel(period)}</h2>
+    ${r.regime ? `<p class="small muted">Régime : ${esc(r.regime)}</p>` : ''}
+    <form id="pvf"><div class="grid">${Object.entries(VAR_LABELS).map(([k, l]) => `<label>${l}<input type="number" step="0.01" min="0" name="${k}" value="${r.vars[k] ?? ''}" data-allow-empty="1" ${editable ? '' : 'disabled'}></label>`).join('')}</div>
+    ${editable ? '<div class="row"><button type="submit">Recalculer</button><button type="button" class="ghost" id="preset">Revenir aux valeurs proposées par ZotRH</button></div>' : '<p class="small muted">Bulletin validé : non modifiable.</p>'}</form>
+    <div class="table-wrap"><table><thead><tr><th>Élément</th><th class="num">Part salarié</th><th class="num">Part employeur</th></tr></thead><tbody>
+      ${r.gross.map((g) => `<tr><td>${esc(g.label)}${g.base != null ? ` <small class="muted">${num(g.base)} ${g.unit || ''}</small>` : ''}</td><td class="num">${euros(g.amount * 100)}</td><td></td></tr>`).join('')}
+      <tr><th>Salaire brut</th><th class="num">${euros(r.brut * 100)}</th><th></th></tr>
+      ${r.lines.map((l) => `<tr><td>${esc(l.label)}<small class="muted" style="display:block">${esc(l.group)}</small></td><td class="num">${l.employee ? euros(l.employee * 100) : ''}</td><td class="num">${l.employer ? euros(l.employer * 100) : ''}</td></tr>`).join('')}
+      <tr><th>Total cotisations</th><th class="num">${euros(r.totals.employee * 100)}</th><th class="num">${euros(r.totals.employer * 100)}</th></tr>
+      <tr><th>Net à payer avant impôt</th><th class="num">${euros(r.totals.net_before_tax * 100)}</th><th></th></tr>
+      <tr><td>Net imposable</td><td class="num">${euros(r.totals.net_taxable * 100)}</td><td></td></tr>
+      <tr><th>Net payé</th><th class="num">${euros(r.totals.net_paid * 100)}</th><th></th></tr></tbody></table></div></div>`;
+  box.scrollIntoView({ behavior: 'smooth' });
+  if (!editable) return;
+  onSubmit($('#pvf'), async (d) => {
+    const vars = {}; for (const [k, val] of Object.entries(d)) if (val !== '' && val != null) vars[k] = Number(val);
+    const nr = await api('PUT', `/api/paie/${period}/${r.employee_id}`, { vars }); toast('Bulletin recalculé'); await viewPaie(v); paieDetail(v, period, nr);
+  });
+  $('#preset').addEventListener('click', async () => { const nr = await api('PUT', `/api/paie/${period}/${r.employee_id}`, { vars: { reset: true } }); await viewPaie(v); paieDetail(v, period, nr); });
 }
 
 // ---------------- Virements ----------------

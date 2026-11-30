@@ -247,6 +247,24 @@ CREATE TABLE IF NOT EXISTS leave_accruals (
   PRIMARY KEY (employee_id, period)
 );
 
+-- Bulletins de paie calculés par ZotRH (brouillon tant qu'ils ne sont pas validés)
+CREATE TABLE IF NOT EXISTS payslips (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','validated')),
+  vars TEXT NOT NULL,
+  data TEXT NOT NULL,
+  net_paid_cents INTEGER NOT NULL,
+  engine_version TEXT,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  computed_at TEXT NOT NULL DEFAULT (datetime('now')),
+  validated_at TEXT,
+  validated_by INTEGER REFERENCES users(id),
+  UNIQUE (employee_id, period)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -311,6 +329,22 @@ function migrate(db) {
   add('punches', 'shift_id', 'INTEGER REFERENCES shifts(id) ON DELETE SET NULL');
   add('punches', 'method', 'TEXT'); // 'gps', 'qr', 'qr+gps', 'none'
   add('punches', 'place_label', 'TEXT');
+  // Paie : paramètres de l'entreprise et du salarié
+  add('companies', 'address', 'TEXT');
+  add('companies', 'ape', 'TEXT');
+  add('companies', 'at_rate', 'REAL');
+  add('companies', 'lodeom_bareme', 'TEXT'); // 'compétitivité', 'compétitivité renforcée', 'innovation et croissance'
+  add('companies', 'mutuelle_cents', 'INTEGER'); // cotisation mensuelle totale de la complémentaire santé
+  add('companies', 'mutuelle_employer_pct', 'REAL NOT NULL DEFAULT 50');
+  add('companies', 'prev_employer_pct', 'REAL NOT NULL DEFAULT 0');
+  add('companies', 'prev_employee_pct', 'REAL NOT NULL DEFAULT 0');
+  add('companies', 'prev_employer_pct_t2', 'REAL');
+  add('companies', 'prev_employee_pct_t2', 'REAL');
+  add('companies', 'payroll_live', 'INTEGER NOT NULL DEFAULT 0'); // 0 = paie à blanc (en parallèle), 1 = ZotRH produit la paie
+  add('employees', 'base_salary_cents', 'INTEGER');
+  add('employees', 'cadre', 'INTEGER NOT NULL DEFAULT 0');
+  add('employees', 'pas_rate', 'REAL');
+  add('employees', 'classification', 'TEXT');
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));

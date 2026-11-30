@@ -19,6 +19,7 @@ const { parseDsn } = require('./lib/dsn');
 const R = require('./lib/reunion');
 const attendance = require('./routes/attendance');
 const field = require('./routes/field');
+const paie = require('./routes/paie');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -265,7 +266,8 @@ function createApp(db, opts = {}) {
   function publicEmployee(e, withBank) {
     const { iban_enc, ...rest } = e;
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
-    if (!withBank) delete out.bic;
+    // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
+    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; }
     return out;
   }
 
@@ -278,7 +280,7 @@ function createApp(db, opts = {}) {
   const EMP_FIELDS = ['first_name', 'last_name', 'job_title', 'department', 'site_id', 'contract_type',
     'cdd_reason', 'start_date', 'end_date', 'weekly_hours', 'bic', 'medical_visit_date', 'mutuelle',
     'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active', 'matricule', 'ebulletin_optout',
-    'manager_id', 'phone_pro', 'email_pro', 'contact_visibility'];
+    'manager_id', 'phone_pro', 'email_pro', 'contact_visibility', 'cadre', 'pas_rate', 'classification', 'base_salary_cents'];
 
   function validateEmployee(b, current = {}) {
     const e = { ...current };
@@ -293,6 +295,9 @@ function createApp(db, opts = {}) {
     const wh = Number(e.weekly_hours ?? 35);
     if (!(wh > 0 && wh <= 48)) throw bad('Durée hebdomadaire invalide');
     e.weekly_hours = wh;
+    if (b.base_salary !== undefined) e.base_salary_cents = b.base_salary === '' || b.base_salary === null ? null : Math.round(Number(b.base_salary) * 100);
+    if (e.base_salary_cents != null && !(e.base_salary_cents >= 0 && e.base_salary_cents <= 10000000)) throw bad('Salaire de base invalide');
+    if (e.pas_rate != null && e.pas_rate !== '' && !(Number(e.pas_rate) >= 0 && Number(e.pas_rate) <= 43)) throw bad('Taux de prélèvement à la source invalide');
     if (e.contact_visibility && !['all', 'app', 'none'].includes(e.contact_visibility)) throw bad('Visibilité des coordonnées inconnue');
     if (e.email_pro && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.email_pro)) throw bad('E-mail professionnel invalide');
     if (b.iban !== undefined) {
@@ -327,13 +332,15 @@ function createApp(db, opts = {}) {
     if (e.site_id && !q.get('SELECT 1 FROM sites WHERE id=? AND company_id=?', e.site_id, req.user.company_id)) throw bad('Site inconnu');
     const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id,
       contract_type, cdd_reason, start_date, end_date, weekly_hours, iban_enc, bic, medical_visit_date, mutuelle,
-      mutuelle_proof, sst_trained, leave_balance_days, matricule, ebulletin_optout, manager_id, phone_pro, email_pro, contact_visibility)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      mutuelle_proof, sst_trained, leave_balance_days, matricule, ebulletin_optout, manager_id, phone_pro, email_pro, contact_visibility,
+      cadre, pas_rate, classification, base_salary_cents)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     req.user.company_id, e.first_name, e.last_name, e.job_title || null, e.department || null, e.site_id || null,
     e.contract_type, e.cdd_reason || null, e.start_date, e.end_date || null, e.weekly_hours, e.iban_enc || null,
     e.bic || null, e.medical_visit_date || null, e.mutuelle || 'a_traiter', e.mutuelle_proof ? 1 : 0,
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0,
-    checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, e.contact_visibility || 'all');
+    checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, e.contact_visibility || 'all',
+    e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate), e.classification || null, e.base_salary_cents ?? null);
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
   });
@@ -344,12 +351,13 @@ function createApp(db, opts = {}) {
     q.run(`UPDATE employees SET first_name=?, last_name=?, job_title=?, department=?, site_id=?, contract_type=?,
       cdd_reason=?, start_date=?, end_date=?, weekly_hours=?, iban_enc=?, bic=?, medical_visit_date=?, mutuelle=?,
       mutuelle_proof=?, sst_trained=?, leave_balance_days=?, active=?, matricule=?, ebulletin_optout=?, manager_id=?, phone_pro=?,
-      email_pro=?, contact_visibility=? WHERE id=? AND company_id=?`,
+      email_pro=?, contact_visibility=?, cadre=?, pas_rate=?, classification=?, base_salary_cents=? WHERE id=? AND company_id=?`,
     e.first_name, e.last_name, e.job_title, e.department, e.site_id, e.contract_type, e.cdd_reason, e.start_date,
     e.end_date, e.weekly_hours, e.iban_enc, e.bic, e.medical_visit_date, e.mutuelle, e.mutuelle_proof ? 1 : 0,
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.active ? 1 : 0, e.matricule || null,
     e.ebulletin_optout ? 1 : 0, checkManager(req, e.manager_id, cur.id), e.phone_pro || null, e.email_pro || null,
-    e.contact_visibility || 'all', cur.id, req.user.company_id);
+    e.contact_visibility || 'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
+    e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
   });
@@ -1297,6 +1305,17 @@ function createApp(db, opts = {}) {
   });
 
   // ---------- Temps de travail, demandes, compteur, CP, organigramme ----------
+  /** Dépose un PDF chiffré dans le coffre-fort d'un salarié ; renvoie l'identifiant du document. */
+  function storeDocument(req, employeeId, kind, period, title, buf) {
+    const key = `${req.user.company_id}/${token()}.bin`;
+    fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+    fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+    const r = q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
+      VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, employeeId, kind, period, title, key, buf.length, sha256(buf), req.user.id);
+    return Number(r.lastInsertRowid);
+  }
+  paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });
+
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
   const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod });
 

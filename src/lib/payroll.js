@@ -1,0 +1,214 @@
+'use strict';
+// Moteur de paie ZotRH, appuyé sur le moteur de calcul officiel de l'Urssaf et de beta.gouv
+// (« modèle social », publicodes, licence MIT : https://github.com/betagouv/mon-entreprise).
+// Les taux légaux, le SMIC, le plafond de la Sécurité sociale, la réduction générale et la LODEOM
+// viennent de ce moteur, mis à jour par l'Urssaf. ZotRH y ajoute ce qu'il ne couvre pas :
+// prévoyance conventionnelle, absences, maintien de salaire, prélèvement à la source au taux transmis.
+
+let loaded = null;
+/** Charge le moteur officiel (module ES) une seule fois. */
+async function load() {
+  if (!loaded) {
+    loaded = (async () => {
+      const [{ default: Engine }, { default: rules }] = await Promise.all([import('publicodes'), import('modele-social')]);
+      const pkg = require('modele-social/package.json');
+      return { Engine, rules, version: pkg.version };
+    })();
+  }
+  return loaded;
+}
+
+const quiet = { log() {}, warn() {}, error() {} };
+const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+const euro = (x) => `${r2(x)} €/mois`;
+
+// Lignes du bulletin, dans l'ordre et avec les libellés du bulletin clarifié (arrêté du 25 février 2016)
+const LINES = [
+  { group: 'Santé', label: 'Sécurité sociale - Maladie, maternité, invalidité, décès', sal: 'salarié . cotisations . maladie . salarié', pat: 'salarié . cotisations . maladie . employeur' },
+  { group: 'Santé', label: 'Complémentaire santé (mutuelle)', sal: 'salarié . cotisations . prévoyances . santé . salarié', pat: 'salarié . cotisations . prévoyances . santé . employeur' },
+  { group: 'Accidents du travail - maladies professionnelles', label: 'Accidents du travail - maladies professionnelles', pat: 'salarié . cotisations . ATMP' },
+  { group: 'Retraite', label: 'Sécurité sociale plafonnée', sal: 'salarié . cotisations . vieillesse . plafonnée . salarié', pat: 'salarié . cotisations . vieillesse . plafonnée . employeur' },
+  { group: 'Retraite', label: 'Sécurité sociale déplafonnée', sal: 'salarié . cotisations . vieillesse . déplafonnée . salarié', pat: 'salarié . cotisations . vieillesse . déplafonnée . employeur' },
+  { group: 'Retraite', label: 'Complémentaire Agirc-Arrco (tranche 1 et 2, CEG, CET)', sal: 'salarié . cotisations . retraite complémentaire-CEG-CET . salarié', pat: 'salarié . cotisations . retraite complémentaire-CEG-CET . employeur' },
+  { group: 'Retraite', label: 'APEC (cadres)', sal: 'salarié . cotisations . APEC . salarié', pat: 'salarié . cotisations . APEC . employeur' },
+  { group: 'Famille', label: 'Famille - Sécurité sociale', pat: 'salarié . cotisations . allocations familiales' },
+  { group: 'Assurance chômage', label: 'Assurance chômage (y compris AGS)', pat: 'salarié . cotisations . assurance chômage' },
+  { group: "Autres contributions dues par l'employeur", label: "Autres contributions dues par l'employeur", detail: "FNAL, CSA, formation professionnelle, taxe d'apprentissage, dialogue social", pat: 'salarié . cotisations . autres employeur' },
+  { group: 'CSG / CRDS', label: "CSG déductible de l'impôt sur le revenu", sal: 'salarié . cotisations . CSG-CRDS . CSG . déductible' },
+  { group: 'CSG / CRDS', label: "CSG/CRDS non déductible de l'impôt sur le revenu", sal: 'salarié . cotisations . CSG-CRDS . sur revenus imposables non déductible' },
+  { group: 'CSG / CRDS', label: 'CSG/CRDS sur heures supplémentaires défiscalisées', sal: 'salarié . cotisations . CSG-CRDS . sur revenus non imposables' },
+];
+
+/**
+ * Calcule le bulletin d'un salarié pour un mois.
+ * @param {object} p
+ * @param {string} p.period 'YYYY-MM'
+ * @param {object} p.company { at_rate, lodeom_bareme, headcount, mutuelle_cents, mutuelle_employer_pct,
+ *   prev_employer_pct, prev_employee_pct, prev_cadre_employer_pct }
+ * @param {object} p.employee { contract_type, cadre, weekly_hours, base_salary_cents, start_date, mutuelle, pas_rate }
+ * @param {object} p.vars { overtime_25, overtime_50, complementary, absence_hours_unpaid, sick_hours, sick_maintain_pct,
+ *   ijss_cents, bonus_cents, holiday_hours }
+ */
+async function computePayslip({ period, company, employee, vars = {} }) {
+  const { Engine, rules, version } = await load();
+  const e = new Engine(rules, { logger: quiet });
+  const warnings = [];
+  const [y, m] = period.split('-');
+  const weekly = Number(employee.weekly_hours || 35);
+  const monthlyHours = Math.round(weekly * 52 / 12 * 100) / 100; // 151,67 h pour 35 h
+  const base = (employee.base_salary_cents || 0) / 100;
+  if (!base) warnings.push('Salaire de base non renseigné dans la fiche du salarié.');
+  const hourly = monthlyHours ? base / monthlyHours : 0;
+
+  // Éléments de brut calculés par ZotRH (absences, maintien de salaire, prime, férié travaillé)
+  const gross = [{ label: 'Salaire de base', base: monthlyHours, rate: r2(hourly * 10000) / 10000, amount: r2(base), unit: 'h' }];
+  const unpaid = Number(vars.absence_hours_unpaid || 0), sick = Number(vars.sick_hours || 0);
+  const entryExit = Number(vars.entry_exit_hours || 0);
+  if (entryExit) gross.push({ label: 'Absences entrée / sortie', base: entryExit, rate: r2(hourly * 10000) / 10000, amount: -r2(entryExit * hourly), unit: 'h' });
+  if (unpaid) gross.push({ label: 'Absence non rémunérée', base: unpaid, rate: r2(hourly * 10000) / 10000, amount: -r2(unpaid * hourly), unit: 'h' });
+  if (sick) {
+    gross.push({ label: 'Absence maladie', base: sick, rate: r2(hourly * 10000) / 10000, amount: -r2(sick * hourly), unit: 'h' });
+    const pct = Number(vars.sick_maintain_pct ?? 0);
+    if (pct) {
+      // Maintien de salaire conventionnel, sous déduction des indemnités journalières de la Sécurité sociale
+      const ijss = (vars.ijss_cents || 0) / 100;
+      const maintain = Math.max(0, r2(sick * hourly * pct / 100 - ijss));
+      gross.push({ label: `Maintien de salaire (${pct} %)${ijss ? ', IJSS déduites' : ''}`, amount: maintain });
+      if (!vars.ijss_cents) warnings.push('Arrêt maladie : indemnités journalières (IJSS) non saisies, maintien calculé sans les déduire.');
+    }
+  }
+  const bonus = (vars.bonus_cents || 0) / 100;
+  if (bonus) gross.push({ label: 'Prime', amount: r2(bonus) });
+  const holidayH = Number(vars.holiday_hours || 0);
+  if (holidayH) gross.push({ label: 'Majoration jour férié travaillé (100 %)', base: holidayH, rate: r2(hourly * 10000) / 10000, amount: r2(holidayH * hourly) });
+  const brutHorsHeures = r2(gross.reduce((s, g) => s + g.amount, 0));
+
+  const contract = { CDI: "'CDI'", CDD: "'CDD'", APPRENTISSAGE: "'apprentissage'", STAGE: "'stage'" }[employee.contract_type] || "'CDI'";
+  const otHours = Number(vars.overtime_25 || 0) + Number(vars.overtime_50 || 0);
+  const situation = {
+    date: `01/${m}/${y}`,
+    'salarié . contrat': contract,
+    'salarié . contrat . salaire brut': euro(brutHorsHeures),
+    'salarié . contrat . statut cadre': employee.cadre ? 'oui' : 'non',
+    'salarié . contrat . date d\'embauche': employee.start_date.split('-').reverse().join('/'),
+    'établissement . commune . département': "'La Réunion'",
+    'entreprise . salariés . effectif': String(company.headcount || 1),
+  };
+  // CDD : le moteur officiel répartit les indemnités de fin de contrat sur chaque mois ; en paie réelle, elles
+  // sont versées à la fin du contrat. ZotRH les neutralise et prévient le dernier mois.
+  if (employee.contract_type === 'CDD') {
+    situation['salarié . rémunération . indemnités CDD'] = '0 €/mois';
+    if (employee.end_date && employee.end_date.slice(0, 7) === period) warnings.push("Dernier mois du CDD : ajoutez l'indemnité de fin de contrat (10 % des salaires bruts du contrat) et l'indemnité compensatrice de congés payés non pris (champ « Prime »).");
+  }
+  if (company.lodeom_bareme) situation['salarié . cotisations . exonérations . lodeom . zone un . barèmes'] = `'${company.lodeom_bareme}'`;
+  if (company.at_rate != null) situation['établissement . taux ATMP'] = `${company.at_rate}%`;
+  if (weekly < 35) {
+    situation['salarié . contrat . temps de travail . temps partiel'] = 'oui';
+    situation['salarié . contrat . temps de travail . temps partiel . heures par semaine'] = `${weekly} heures/semaine`;
+  }
+  // Mois incomplet (entrée, sortie, absence) : le SMIC de référence des exonérations est proratisé
+  if (entryExit || unpaid || sick) situation['salarié . mois incomplet . rémunération équivalente mois complet'] = euro(base);
+  if (otHours) situation['salarié . temps de travail . heures supplémentaires'] = `${r2(otHours)} heure/mois`;
+  if (vars.complementary) situation['salarié . temps de travail . heures complémentaires'] = `${r2(vars.complementary)} heure/mois`;
+  const mutuelle = employee.mutuelle === 'adherent' ? (company.mutuelle_cents || 0) / 100 : 0;
+  situation['salarié . cotisations . prévoyances . santé . montant'] = euro(mutuelle);
+  if (mutuelle) situation['salarié . cotisations . prévoyances . santé . taux employeur'] = `${company.mutuelle_employer_pct ?? 50}%`;
+  if (employee.pas_rate != null && employee.pas_rate !== '') {
+    situation['impôt . méthode de calcul'] = "'taux personnalisé'";
+    situation['impôt . taux personnalisé'] = `${employee.pas_rate}%`;
+  } else {
+    situation['impôt . méthode de calcul'] = "'taux neutre'";
+    if (employee.contract_type !== 'APPRENTISSAGE') warnings.push('Taux de prélèvement à la source non transmis : taux neutre (barème Réunion) appliqué.');
+  }
+  // Apprentis sous contrat conclu avant le 1er mars 2025 : ancien régime (exonération des cotisations salariales
+  // jusqu'à 79 % du SMIC, pas de CSG/CRDS). Le moteur officiel n'applique que le nouveau régime : ZotRH corrige.
+  const oldApprentice = employee.contract_type === 'APPRENTISSAGE' && employee.start_date < '2025-03-01';
+  if (oldApprentice) {
+    e.setSituation({ ...situation });
+    const smicM = r2(e.evaluate('SMIC').nodeValue || 0);
+    const prorata = entryExit || unpaid || sick ? brutHorsHeures / (base || 1) : 1;
+    situation['salarié . contrat . apprentissage . assiette réduite apprentissage'] = euro(Math.max(0, brutHorsHeures - 0.79 * smicM * prorata));
+    situation['salarié . contrat . apprentissage . assiette réduite apprentissage . CSG-CRDS'] = '0 €/mois';
+  }
+  e.setSituation(situation);
+  const v = (name) => { try { return r2(e.evaluate(name).nodeValue || 0); } catch { return 0; } };
+
+  const brut = v('salarié . rémunération . brut');
+  const otAmount = r2(brut - brutHorsHeures);
+  if (otAmount > 0.004) gross.push({ label: 'Heures supplémentaires / complémentaires majorées', base: r2(otHours + Number(vars.complementary || 0)), amount: otAmount, unit: 'h' });
+
+  const lines = LINES.map((l) => ({ group: l.group, label: l.label, employee: l.sal ? v(l.sal) : 0, employer: l.pat ? v(l.pat) : 0 }))
+    .filter((l) => l.employee || l.employer);
+
+  // Prévoyance conventionnelle (non couverte par le moteur officiel) : taux de l'entreprise sur la tranche 1
+  // (jusqu'au plafond de la Sécurité sociale) et sur la tranche 2 (au-delà)
+  const pmss = v('plafond sécurité sociale');
+  const t1 = Math.min(brut, pmss), t2 = Math.max(0, brut - pmss);
+  const rate = (k, k2) => [Number(company[k] || 0), Number(company[k2] ?? company[k] ?? 0)];
+  const [pe1, pe2] = rate('prev_employer_pct', 'prev_employer_pct_t2'), [ps1, ps2] = rate('prev_employee_pct', 'prev_employee_pct_t2');
+  const prevE = r2((t1 * pe1 + t2 * pe2) / 100), prevS = r2((t1 * ps1 + t2 * ps2) / 100);
+  const prevCadre = employee.cadre ? v('salarié . cotisations . prévoyances . employeur . cadres') : 0;
+  if (prevE || prevS || prevCadre) {
+    const lastHealth = lines.reduce((k, l, i) => (l.group === 'Santé' ? i : k), -1);
+    lines.splice(lastHealth + 1, 0, { group: 'Santé', label: 'Prévoyance incapacité, invalidité, décès', employee: prevS, employer: r2(prevE + prevCadre) });
+  }
+  // La part patronale de prévoyance entre dans l'assiette de la CSG/CRDS (9,70 %)
+  // Apprentis : pas de CSG/CRDS sur la prévoyance patronale sous l'ancien régime, ni sous 50 % du SMIC
+  const apprenticeCsgFree = employee.contract_type === 'APPRENTISSAGE' && (oldApprentice
+    || brutHorsHeures <= 0.5 * v('SMIC') * (entryExit || unpaid || sick ? brutHorsHeures / (base || 1) : 1));
+  const csgPrev = apprenticeCsgFree ? 0 : r2(prevE * 0.097);
+  if (csgPrev) lines.push({ group: 'CSG / CRDS', label: 'CSG/CRDS sur prévoyance patronale', employee: csgPrev, employer: 0 });
+
+  const exoEmployer = v('salarié . cotisations . exonérations . employeur');
+  const exoEmployee = v('salarié . cotisations . exonérations . salarié');
+  const lodeom = v('salarié . cotisations . exonérations . lodeom . montant');
+  const rgdu = v('salarié . cotisations . exonérations . RGDU');
+  if (exoEmployer) lines.push({ group: 'Exonérations, écrêtements et allègements de cotisations', label: lodeom >= rgdu && lodeom ? 'Exonération LODEOM (Outre-mer)' : 'Réduction générale des cotisations', employee: 0, employer: -exoEmployer });
+  if (exoEmployee) lines.push({ group: 'Exonérations, écrêtements et allègements de cotisations', label: 'Réduction de cotisations salariales (heures supplémentaires)', employee: -exoEmployee, employer: 0 });
+
+  const extraEmployee = r2(prevS + csgPrev);
+  const totalEmployee = r2(lines.reduce((s, l) => s + l.employee, 0));
+  const totalEmployer = r2(lines.reduce((s, l) => s + l.employer, 0));
+  const netBefore = r2(v('salarié . rémunération . net . à payer avant impôt') - extraEmployee);
+  // Net imposable = net à payer + CSG/CRDS non déductible + part patronale de la complémentaire santé
+  // (la prévoyance patronale obligatoire n'est pas imposable)
+  const csgNonDed = v('salarié . cotisations . CSG-CRDS . sur revenus imposables non déductible') + (apprenticeCsgFree ? 0 : r2(prevE * 0.029));
+  const netTaxable = r2(netBefore + csgNonDed + v('salarié . cotisations . prévoyances . santé . employeur'));
+  // Salaire d'apprenti exonéré d'impôt sur le revenu dans la limite du SMIC : base du prélèvement réduite
+  const pasBase = employee.contract_type === 'APPRENTISSAGE' ? Math.max(0, r2(netTaxable - v('SMIC'))) : netTaxable;
+  const pasRate = employee.pas_rate != null && employee.pas_rate !== '' ? Number(employee.pas_rate) : null;
+  const neutral = () => { // grille officielle du taux neutre « Guadeloupe, Réunion, Martinique » sur la base du prélèvement
+    const g = new Engine(rules, { logger: quiet });
+    g.setSituation({ date: situation.date, 'établissement . commune . département': "'La Réunion'", 'impôt . méthode de calcul': "'taux neutre'", 'impôt . revenu imposable': euro(pasBase) });
+    try { return r2(g.evaluate("impôt . taux neutre d'impôt sur le revenu . barème Guadeloupe Réunion Martinique").nodeValue || 0); } catch { return 0; }
+  };
+  const appliedRate = pasRate != null ? pasRate : neutral();
+  const pas = r2(pasBase * appliedRate / 100);
+  const netPaid = r2(netBefore - pas);
+  const netSocial = r2(v('salarié . rémunération . montant net social') - prevS);
+
+  if (Math.abs(totalEmployee - r2(brut - netBefore)) > 0.05) warnings.push(`Contrôle : écart de ${r2(totalEmployee - (brut - netBefore))} € entre cotisations salariales et brut − net.`);
+  return {
+    engine: { name: 'modèle social (Urssaf / beta.gouv)', version },
+    period, gross, brut, lines,
+    totals: {
+      employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
+      pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      exonerations: r2(exoEmployer), lodeom: r2(lodeom),
+    },
+    parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },
+    regime: oldApprentice ? 'apprenti, contrat antérieur au 1er mars 2025 (exonération jusqu\'à 79 % du SMIC)' : null,
+    warnings,
+  };
+}
+
+/** Valeurs réglementaires clés du moteur à une date donnée (pour la veille). */
+async function keyParameters(dateStr) {
+  const { Engine, rules, version } = await load();
+  const e = new Engine(rules, { logger: quiet });
+  e.setSituation({ date: dateStr });
+  const v = (n) => { try { return r2(e.evaluate(n).nodeValue); } catch { return null; } };
+  return { version, date: dateStr, smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale') };
+}
+
+module.exports = { computePayslip, keyParameters, load };
