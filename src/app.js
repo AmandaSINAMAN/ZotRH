@@ -9,6 +9,7 @@ const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban
 const { matchSite } = require('./lib/geo');
 const { weeklySummary, pairPunches } = require('./lib/timesheet');
 const { buildSalaryTransfer } = require('./lib/sepa');
+const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
 const R = require('./lib/reunion');
 
 const SESSION_DAYS = 7;
@@ -544,6 +545,133 @@ function createApp(db) {
       .set('Content-Disposition', `attachment; filename="virements-salaires-${period}.xml"`)
       .set('X-Transfer-Count', String(count)).set('X-Transfer-Total', (totalCents / 100).toFixed(2))
       .send(xml);
+  });
+
+  // ---------- Planning ----------
+  const mondayOf = (d) => {
+    const dow = new Date(d + 'T00:00:00Z').getUTCDay();
+    return R.addDays(d, dow === 0 ? -6 : 1 - dow);
+  };
+
+  function validateShift(req, b, cur = {}) {
+    const s = { ...cur };
+    for (const f of ['employee_id', 'site_id', 'date', 'start_time', 'end_time', 'break_minutes', 'label']) {
+      if (b[f] !== undefined) s[f] = b[f] === '' ? null : b[f];
+    }
+    ownEmployee(req, s.employee_id);
+    if (s.site_id && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', s.site_id, req.user.company_id)) throw bad('Site inconnu');
+    if (!isDate(s.date)) throw bad('Date invalide');
+    s.break_minutes = Number(s.break_minutes || 0);
+    if (!(s.break_minutes >= 0 && s.break_minutes <= 240)) throw bad('Pause invalide');
+    let iv;
+    try { iv = shiftInterval(s); } catch (e) { throw bad(e.message); }
+    const near = q.all(`SELECT * FROM shifts WHERE employee_id = ? AND date BETWEEN ? AND ? AND id IS NOT ?`,
+      s.employee_id, R.addDays(s.date, -1), R.addDays(s.date, 1), s.id ?? null);
+    for (const o of near) {
+      const x = shiftInterval(o);
+      if (iv.st < x.en && x.st < iv.en) {
+        throw new HttpError(409, `Ce salarié a déjà un créneau ${o.start_time}–${o.end_time} le ${o.date.split('-').reverse().join('/')}`);
+      }
+    }
+    return s;
+  }
+
+  app.get('/api/shifts', auth, (req, res) => {
+    const weekStart = mondayOf(isDate(req.query.week) ? req.query.week : R.localDate(new Date()));
+    const weekEnd = R.addDays(weekStart, 6);
+    const mgr = req.user.role !== 'employee';
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const emps = mgr
+      ? q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.weekly_hours, e.site_id, s.name AS site_name
+               FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+               WHERE e.company_id = ? AND e.active = 1 ORDER BY s.name, e.last_name`, c.id)
+      : q.all('SELECT id, first_name, last_name, job_title, weekly_hours, site_id FROM employees WHERE id = ?', req.user.employee_id);
+    // La veille et le lendemain servent au contrôle du repos entre deux semaines.
+    const all = q.all(`SELECT sh.*, s.name AS site_name FROM shifts sh LEFT JOIN sites s ON s.id = sh.site_id
+      WHERE sh.company_id = ? AND sh.date BETWEEN ? AND ? ORDER BY sh.date, sh.start_time`,
+    c.id, R.addDays(weekStart, -1), R.addDays(weekEnd, 1));
+    const rows = emps.map((e) => {
+      const mine = all.filter((s) => s.employee_id === e.id && (mgr || s.published));
+      const week = mine.filter((s) => s.date >= weekStart && s.date <= weekEnd);
+      const leaves = q.all(`SELECT start_date, end_date, status, type FROM leave_requests
+        WHERE employee_id = ? AND status IN ('approved','pending') AND end_date >= ? AND start_date <= ?`, e.id, weekStart, weekEnd);
+      const actual = weeklySummary(punchesBetween(e.id, weekStart, weekEnd), e.weekly_hours, { tier1Hours: c.ot_tier1_hours });
+      return {
+        employee: e,
+        shifts: week.map((s) => ({ ...s, worked_minutes: shiftInterval(s).worked })),
+        planned_minutes: week.reduce((sum, s) => sum + shiftInterval(s).worked, 0),
+        actual_hours_by_day: actual.weeks.find((w) => w.week === weekStart)?.days || {},
+        leaves,
+        violations: mgr ? checkEmployeeWeek(mine, { weekStart, contractHours: e.weekly_hours, leaves }) : [],
+      };
+    });
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = R.addDays(weekStart, i);
+      return { date: d, holiday: R.holidays(Number(d.slice(0, 4)))[d] || null };
+    });
+    res.json({
+      week: weekStart, days, rows,
+      unpublished: mgr ? all.filter((s) => s.date >= weekStart && s.date <= weekEnd && !s.published).length : 0,
+    });
+  });
+
+  app.post('/api/shifts', auth, role('admin', 'manager'), (req, res) => {
+    const s = validateShift(req, req.body || {});
+    const r = q.run(`INSERT INTO shifts (company_id, employee_id, site_id, date, start_time, end_time, break_minutes, label, created_by)
+      VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, s.employee_id, s.site_id || null, s.date, s.start_time,
+    s.end_time, s.break_minutes, s.label || null, req.user.id);
+    res.status(201).json(q.get('SELECT * FROM shifts WHERE id = ?', r.lastInsertRowid));
+  });
+
+  function ownShift(req, id) {
+    const s = q.get('SELECT * FROM shifts WHERE id = ? AND company_id = ?', id, req.user.company_id);
+    if (!s) throw new HttpError(404, 'Créneau introuvable');
+    return s;
+  }
+
+  app.put('/api/shifts/:id', auth, role('admin', 'manager'), (req, res) => {
+    const s = validateShift(req, req.body || {}, ownShift(req, req.params.id));
+    // Toute modification repasse le créneau en brouillon : il faudra republier.
+    q.run(`UPDATE shifts SET employee_id=?, site_id=?, date=?, start_time=?, end_time=?, break_minutes=?, label=?,
+      published=0, updated_at=datetime('now') WHERE id=?`, s.employee_id, s.site_id || null, s.date, s.start_time,
+    s.end_time, s.break_minutes, s.label || null, s.id);
+    res.json(q.get('SELECT * FROM shifts WHERE id = ?', s.id));
+  });
+
+  app.delete('/api/shifts/:id', auth, role('admin', 'manager'), (req, res) => {
+    const s = ownShift(req, req.params.id);
+    q.run('DELETE FROM shifts WHERE id = ?', s.id);
+    if (s.published) audit(req, 'shift.delete_published', { id: s.id, employee_id: s.employee_id, date: s.date });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/shifts/copy-week', auth, role('admin', 'manager'), (req, res) => {
+    const { from, to } = req.body || {};
+    if (!isDate(from) || !isDate(to)) throw bad('Semaines invalides');
+    const src = mondayOf(from), dst = mondayOf(to);
+    if (src === dst) throw bad('Choisissez deux semaines différentes');
+    const shift = daysBetween(src, dst);
+    const rows = q.all('SELECT * FROM shifts WHERE company_id = ? AND date BETWEEN ? AND ?', req.user.company_id, src, R.addDays(src, 6));
+    db.exec('BEGIN');
+    try {
+      for (const s of rows) {
+        q.run(`INSERT INTO shifts (company_id, employee_id, site_id, date, start_time, end_time, break_minutes, label, created_by)
+          VALUES (?,?,?,?,?,?,?,?,?)`, s.company_id, s.employee_id, s.site_id, R.addDays(s.date, shift), s.start_time,
+        s.end_time, s.break_minutes, s.label, req.user.id);
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    res.json({ copied: rows.length });
+  });
+
+  app.post('/api/shifts/publish', auth, role('admin', 'manager'), (req, res) => {
+    const week = (req.body || {}).week;
+    if (!isDate(week)) throw bad('Semaine invalide');
+    const start = mondayOf(week);
+    const r = q.run(`UPDATE shifts SET published = 1 WHERE company_id = ? AND date BETWEEN ? AND ? AND published = 0`,
+      req.user.company_id, start, R.addDays(start, 6));
+    audit(req, 'planning.publish', { week: start, count: Number(r.changes) });
+    res.json({ published: Number(r.changes) });
   });
 
   // ---------- Alertes RH ----------

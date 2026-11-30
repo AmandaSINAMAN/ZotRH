@@ -111,6 +111,22 @@ CREATE TABLE IF NOT EXISTS payroll_nets (
   PRIMARY KEY (employee_id, period)
 );
 
+CREATE TABLE IF NOT EXISTS shifts (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+  date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  break_minutes INTEGER NOT NULL DEFAULT 0,
+  label TEXT,
+  published INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_shifts_company_date ON shifts(company_id, date);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,

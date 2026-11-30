@@ -49,6 +49,7 @@ function onSubmit(form, fn) {
 // ---------------- Navigation ----------------
 const ROUTES = {
   '#/badger': { label: 'Badger', roles: ['admin', 'manager', 'employee'], view: viewPunch },
+  '#/planning': { label: 'Planning', roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/temps': { label: 'Mon temps', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
@@ -151,6 +152,114 @@ function locate(required) {
     navigator.geolocation.getCurrentPosition(resolve,
       (e) => (required ? reject(new Error(e.code === 1 ? 'Localisation refusée : autorisez-la pour badger.' : 'Position indisponible, réessayez.')) : resolve(null)),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+
+// ---------------- Planning ----------------
+let PLAN_WEEK = null;
+const DAYS = ['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'];
+const hhmm = (min) => `${Math.floor(min / 60)} h${min % 60 ? String(min % 60).padStart(2, '0') : ''}`;
+const addDaysStr = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const LEVEL = { error: 'high', warning: 'medium', info: 'info' };
+
+async function viewPlanning(v) {
+  const mgr = ME.user.role !== 'employee';
+  const [data, sites] = await Promise.all([api('GET', `/api/shifts?week=${PLAN_WEEK || today()}`), mgr ? api('GET', '/api/sites') : []]);
+  PLAN_WEEK = data.week;
+  const end = addDaysStr(data.week, 6);
+  const violations = data.rows.flatMap((r) => r.violations.map((x) => ({ ...x, who: `${r.employee.first_name} ${r.employee.last_name}` })));
+  const nbErr = violations.filter((x) => x.level === 'error').length;
+  v.innerHTML = `<h1>${mgr ? 'Planning' : 'Mon planning'}</h1>
+    <div class="card row" style="justify-content:space-between">
+      <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button>
+        <strong>Semaine du ${fr(data.week)} au ${fr(end)}</strong>
+        <button class="ghost" id="next" aria-label="Semaine suivante">▶</button>
+        <button class="ghost" id="now">Aujourd'hui</button></div>
+      ${mgr ? `<div class="row"><button class="ghost" id="copy">Copier la semaine précédente</button>
+        <button id="pub" ${data.unpublished ? '' : 'disabled'}>Publier${data.unpublished ? ` (${data.unpublished} modif.)` : ''}</button></div>` : ''}
+    </div>
+    <div id="shf"></div>
+    ${mgr && violations.length ? `<div class="card"><h2>Contrôle du Code du travail : ${nbErr} blocage(s), ${violations.length - nbErr} point(s) d'attention</h2>
+      ${violations.map((x) => `<div class="alert ${LEVEL[x.level]}">${esc(x.message)}<small>${esc(x.who)}</small></div>`).join('')}</div>` : ''}
+    ${!mgr ? `<div class="card">${data.days.map((d, i) => {
+        const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {} };
+        const shifts = r.shifts.filter((s) => s.date === d.date);
+        const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
+        const actual = r.actual_hours_by_day[d.date];
+        return `<div class="dayline ${d.date === today() ? 'today' : ''}"><div class="dl-date"><strong>${DAYS[i]} ${d.date.slice(8)}</strong>${d.holiday ? `<span class="pill bad">férié</span>` : ''}</div>
+          <div class="dl-body">${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absence validée' : 'Absence demandée'}</span>` : ''}
+          ${shifts.map((s) => `<div class="shift">${s.start_time}–${s.end_time}${s.break_minutes ? ` <small>pause ${s.break_minutes} min</small>` : ''}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}</div>`).join('')
+            || (leave ? '' : '<span class="muted small">Repos</span>')}
+          ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div></div>`;
+      }).join('')}
+      <p class="notice">Total prévu : <strong>${hhmm(data.rows[0]?.planned_minutes || 0)}</strong>. Seuls les créneaux publiés par votre responsable apparaissent ici.</p></div>` : ''}
+    <div class="card" ${mgr ? '' : 'hidden'}><div class="table-wrap"><table class="plan">
+      <thead><tr><th>Salarié</th>${data.days.map((d, i) => `<th class="${d.holiday ? 'hol' : ''}">${DAYS[i]} ${d.date.slice(8)}${d.holiday ? `<br><span class="pill bad" title="${esc(d.holiday)}">férié</span>` : ''}</th>`).join('')}</tr></thead>
+      <tbody>${data.rows.map((r) => {
+        const e = r.employee, contract = Math.round(e.weekly_hours * 60);
+        const over = r.planned_minutes > contract;
+        return `<tr><td class="who"><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}
+            <small>${esc(e.job_title || '')}</small>
+            <small class="${over ? 'warn-t' : ''}">prévu ${hhmm(r.planned_minutes)} / contrat ${hhmm(contract)}</small></td>
+          ${data.days.map((d) => {
+            const shifts = r.shifts.filter((s) => s.date === d.date);
+            const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
+            const actual = r.actual_hours_by_day[d.date];
+            return `<td class="cell">
+              ${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absent' : 'Absence demandée'}</span>` : ''}
+              ${shifts.map((s) => `<button type="button" class="shift ${s.published ? '' : 'draft'}" ${mgr ? `data-sid="${s.id}"` : 'disabled'}>
+                ${s.start_time}–${s.end_time}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}
+                ${s.published ? '' : '<small>brouillon</small>'}</button>`).join('')}
+              ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}
+              ${mgr ? `<button type="button" class="add" data-emp="${e.id}" data-date="${d.date}" aria-label="Ajouter un créneau">+</button>` : ''}
+            </td>`;
+          }).join('')}</tr>`;
+      }).join('') || '<tr><td colspan="8" class="muted">Aucun salarié</td></tr>'}</tbody>
+    </table></div>
+    <p class="notice">${mgr ? 'Les créneaux en brouillon (bordure marron) ne sont visibles par les salariés qu\'après publication. Toute modification d\'un créneau publié le repasse en brouillon.'
+      : 'Seuls les créneaux publiés par votre responsable apparaissent ici.'} « Badgé » indique les heures réellement pointées.</p></div>`;
+  const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
+  $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
+  $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
+  $('#now').addEventListener('click', () => go(today()));
+  if (!mgr) return;
+  $('#pub').addEventListener('click', async () => { const r = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r.published} créneau(x) publié(s)`); viewPlanning(v); });
+  $('#copy').addEventListener('click', async () => {
+    if (!confirm('Copier tous les créneaux de la semaine précédente sur cette semaine ?')) return;
+    const r = await api('POST', '/api/shifts/copy-week', { from: addDaysStr(data.week, -7), to: data.week });
+    toast(`${r.copied} créneau(x) copié(s), en brouillon`); viewPlanning(v);
+  });
+  const all = data.rows.flatMap((r) => r.shifts);
+  v.querySelectorAll('[data-sid]').forEach((b) => b.addEventListener('click', () => shiftForm(v, data, sites, all.find((s) => s.id === Number(b.dataset.sid)))));
+  v.querySelectorAll('.add').forEach((b) => b.addEventListener('click', () => {
+    const emp = data.rows.find((r) => r.employee.id === Number(b.dataset.emp)).employee;
+    shiftForm(v, data, sites, { employee_id: emp.id, date: b.dataset.date, start_time: '08:00', end_time: '16:00', break_minutes: 60, site_id: emp.site_id });
+  }));
+}
+
+function shiftForm(v, data, sites, s) {
+  const f = $('#shf');
+  f.innerHTML = `<div class="card"><h2>${s.id ? 'Modifier le créneau' : 'Nouveau créneau'}</h2><form id="sform"><div class="grid">
+    <label>Salarié<select name="employee_id">${data.rows.map((r) => `<option value="${r.employee.id}" ${r.employee.id === s.employee_id ? 'selected' : ''}>${esc(r.employee.last_name)} ${esc(r.employee.first_name)}</option>`).join('')}</select></label>
+    <label>Date<input type="date" name="date" required value="${esc(s.date)}"></label>
+    <label>Début<input type="time" name="start_time" required value="${esc(s.start_time)}"></label>
+    <label>Fin<input type="time" name="end_time" required value="${esc(s.end_time)}"></label>
+    <label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="${esc(s.break_minutes ?? 0)}"></label>
+    <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((x) => `<option value="${x.id}" ${x.id === s.site_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+    <label>Mission / note<input name="label" maxlength="80" value="${esc(s.label)}" placeholder="Salon, accueil, JPO…"></label>
+  </div><div class="row"><button type="submit">Enregistrer</button>
+    ${s.id ? '<button type="button" class="ghost" id="sdel">Supprimer</button>' : ''}
+    <button type="button" class="ghost" id="sclose">Fermer</button></div></form></div>`;
+  f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#sclose').addEventListener('click', () => { f.innerHTML = ''; });
+  onSubmit($('#sform'), async (d) => {
+    d.employee_id = Number(d.employee_id); d.site_id = d.site_id ? Number(d.site_id) : null;
+    await api(s.id ? 'PUT' : 'POST', s.id ? `/api/shifts/${s.id}` : '/api/shifts', d);
+    toast('Créneau enregistré (brouillon)'); viewPlanning(v);
+  });
+  if (s.id) $('#sdel').addEventListener('click', async () => {
+    if (!confirm('Supprimer ce créneau ?')) return;
+    await api('DELETE', `/api/shifts/${s.id}`); toast('Créneau supprimé'); viewPlanning(v);
   });
 }
 

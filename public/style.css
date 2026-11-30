@@ -72,6 +72,25 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .punch-btn.out { background: var(--bordeaux); border-color: var(--bordeaux-soft); box-shadow: 0 8px 24px rgba(110,27,44,.25); }
 .muted { color: var(--muted); } .small { font-size: .85rem; }
 
+/* Planning */
+table.plan th, table.plan td { vertical-align: top; }
+table.plan th.hol { color: var(--danger); }
+table.plan td.who { min-width: 170px; }
+table.plan td.who small, .shift small, .real { display: block; font-size: .75rem; color: var(--muted); }
+table.plan td.who small.warn-t { color: var(--warn); font-weight: 600; }
+table.plan td.cell { min-width: 118px; white-space: normal; }
+.shift { display: block; width: 100%; text-align: left; margin: 0 0 4px; padding: 4px 7px; font-size: .82rem; font-weight: 600; color: var(--text); background: var(--foret-soft); border: 0; border-left: 4px solid var(--foret); border-radius: 6px; }
+.shift.draft { background: var(--marron-soft); border-left: 4px dashed var(--marron); }
+.shift:disabled { opacity: 1; cursor: default; }
+.real { color: var(--ok) !important; font-weight: 600; margin-bottom: 4px; }
+.add { padding: 0 8px; font-size: 1rem; line-height: 1.6; background: transparent; color: var(--muted); border: 1px dashed var(--line); width: 100%; }
+.add:hover { color: var(--accent); border-color: var(--accent); }
+
+.dayline { display: grid; grid-template-columns: 84px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dayline:last-of-type { border-bottom: 0; }
+.dayline.today .dl-date strong { color: var(--accent); }
+.dl-date { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+
 /* Connexion */
 .auth-wrap { min-height: 560px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 0; max-width: 1000px; margin: 16px auto; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
 .auth-hero { background: linear-gradient(160deg, var(--noir) 0%, var(--bordeaux-dark) 60%, var(--marron) 100%); color: #fff; padding: 40px 32px; display: flex; flex-direction: column; justify-content: space-between; }

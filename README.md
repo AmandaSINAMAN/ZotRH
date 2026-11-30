@@ -21,6 +21,7 @@ Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé
 | Module | Détail |
 |---|---|
 | Badgeage | Bouton Arrivée/Départ sur téléphone. La position est lue au moment du badgeage, rapprochée du site le plus proche (rayon paramétrable), puis jetée : seuls le site, la distance et la précision sont conservés. Hors zone : badgeage accepté mais signalé. Mode obligatoire / facultatif / désactivé. |
+| Planning | Grille semaine par salarié, créneaux par site et par mission, brouillon puis publication, copie de la semaine précédente, prévu comparé au badgé. Contrôle automatique : 10 h par jour, 48 h par semaine, 11 h de repos quotidien, 35 h de repos hebdomadaire, pause de 20 min après 6 h, dimanche, jours fériés, congés, chevauchements (refusés). Vue « Mon planning » sur téléphone pour les salariés. |
 | Corrections | Un responsable peut ajouter un badgeage oublié, avec un motif obligatoire, tracé dans le journal d'audit. |
 | Temps | Totaux par semaine civile ; heures supplémentaires à 25 % puis 50 % (seuil paramétrable) ; heures complémentaires pour le temps partiel ; détection des oublis. |
 | Congés | Demande, validation, décompte en jours ouvrables (lundi au samedi, hors fériés), contrôle du solde. |
