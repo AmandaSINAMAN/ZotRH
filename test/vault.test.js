@@ -72,7 +72,9 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
   r = await noe('GET', `/api/documents/${leaDocs[0].id}/file`);
   assert.equal(r.status, 404, "un salarié n'accède pas au bulletin d'un autre");
   r = await boss('GET', '/api/documents');
-  assert.equal(r.status, 403, 'un responsable ne voit pas les coffres');
+  assert.deepEqual(r.data, [], 'un responsable ne voit que son propre coffre-fort');
+  r = await boss('GET', '/api/documents?scope=all');
+  assert.equal(r.status, 403, 'un responsable ne voit pas les coffres des autres');
   r = await boss('GET', `/api/documents/${leaDocs[0].id}/file`);
   assert.equal(r.status, 404);
 

@@ -151,6 +151,35 @@ CREATE TABLE IF NOT EXISTS imports (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('info','reunion','evenement','resultats')),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+  event_at TEXT,
+  location TEXT,
+  ack_required INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS post_reads (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at TEXT NOT NULL,
+  acked_at TEXT,
+  PRIMARY KEY (post_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS post_comments (
+  id INTEGER PRIMARY KEY,
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -178,6 +207,11 @@ function migrate(db) {
   // Date à laquelle le salarié a été informé du bulletin électronique (écran de première connexion)
   if (!cols.has('ebulletin_info_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_info_at TEXT');
   if (!cols.has('ebulletin_choice_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_choice_at TEXT');
+  const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
+  // Action demandée au salarié sur un document : accusé de réception ('ack') ou signature ('sign')
+  if (!dcols.has('action')) db.exec("ALTER TABLE documents ADD COLUMN action TEXT CHECK (action IN ('ack','sign'))");
+  if (!dcols.has('action_done_at')) db.exec('ALTER TABLE documents ADD COLUMN action_done_at TEXT');
+  if (!dcols.has('action_proof')) db.exec('ALTER TABLE documents ADD COLUMN action_proof TEXT');
 }
 
 module.exports = { openDb };

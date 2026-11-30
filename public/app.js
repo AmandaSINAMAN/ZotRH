@@ -51,7 +51,8 @@ const ROUTES = {
   '#/badger': { label: 'Badger', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/planning': { label: 'Planning', roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/temps': { label: 'Mon temps', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
-  '#/coffre': { label: 'Coffre-fort', roles: ['admin', 'employee'], view: viewVault },
+  '#/equipe': { label: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
+  '#/coffre': { label: 'Coffre-fort', roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
@@ -297,14 +298,27 @@ function download(url, fallbackName) {
 }
 const monthLabel = (p) => (p ? new Date(p + '-01T00:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
 
+let KINDS = {};
 async function viewVault(v) {
   const admin = ME.user.role === 'admin';
-  const mine = ME.employee ? await api('GET', '/api/documents') : [];
+  const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
+  KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
     ${admin ? `<div class="card"><h2>Déposer les bulletins du mois</h2>
       <p class="muted small">Déposez le PDF complet fourni par votre gestionnaire de paie. ZotRH reconnaît chaque bulletin (par le matricule, sinon par le nom et le prénom), vous montre la répartition, puis le range dans le coffre-fort de chaque salarié. Chaque salarié ne voit que ses propres bulletins.</p>
       <div class="row"><input type="file" id="pdf" accept="application/pdf" style="max-width:420px"><button id="read">Lire le fichier</button></div>
       <div id="preview"></div></div>
+      <div class="card"><h2>Déposer un autre document</h2>
+      <p class="muted small">Contrat, avenant, attestation de suivi de la médecine du travail, règlement intérieur, charte… pour un salarié ou pour tous. Vous pouvez demander un accusé de réception ou une signature.</p>
+      <form id="up" class="grid">
+        <label>Salarié<select name="employee_id" required><option value="">— Choisir —</option><option value="all">Tous les salariés actifs</option></select></label>
+        <label>Type<select name="kind">${Object.entries(KINDS).filter(([k]) => k !== 'bulletin').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Titre<input name="title" maxlength="120" placeholder="ex. Avenant n°2 — changement de site"></label>
+        <label>Demander au salarié<select name="action"><option value="">Rien (simple dépôt)</option><option value="ack">Un accusé de réception</option><option value="sign">Une signature</option></select></label>
+        <label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
+        <div><button type="submit">Déposer</button></div>
+      </form>
+      <p class="notice">Ne déposez jamais d'information médicale : pour la médecine du travail, seule l'attestation de suivi ou l'avis d'aptitude remis par le service de santé au travail a sa place ici.</p></div>
       <div class="card"><h2>Bulletins déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
     ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
       <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
@@ -313,9 +327,14 @@ async function viewVault(v) {
           <small>Choix enregistré le ${dateTime(ME.employee.ebulletin_choice_at || ME.employee.ebulletin_info_at)}</small></div>
         <button class="ghost" id="eb-switch">${ME.employee.ebulletin_optout ? 'Revenir au bulletin électronique' : 'Je préfère le papier'}</button></div>
       ${mine.map((d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+          ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
           ${/rectificatif/.test(d.title) ? '<span class="pill warn">rectificatif</span>' : ''}${d.first_viewed_at ? '' : '<span class="pill ok">nouveau</span>'}
+          ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'à signer' : 'accusé de réception demandé'}</span>` : ''}
+          ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : ''}
           <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
-        <button class="ghost" data-dl="${d.id}">Télécharger</button></div>`).join('') || '<p class="muted">Aucun document pour le moment.</p>'}
+        <div class="row"><button class="ghost" data-dl="${d.id}">${d.action && !d.first_viewed_at ? 'Lire' : 'Télécharger'}</button>
+          ${d.action && !d.action_done_at && d.first_viewed_at ? `<button data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
+          ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`).join('') || '<p class="muted">Aucun document pour le moment.</p>'}
       </div>` : ''}`;
   $('#eb-switch')?.addEventListener('click', async () => {
     const paper = !ME.employee.ebulletin_optout;
@@ -323,9 +342,28 @@ async function viewVault(v) {
     ME.employee = await api('POST', '/api/me/ebulletin', { choice: paper ? 'paper' : 'electronic' });
     toast('Choix enregistré'); viewVault(v);
   });
+  v.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => actionDialog(v, Number(b.dataset.act), b.dataset.kind, mine)));
+  v.querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
   if (!admin) return;
   loadAllDocs();
+  api('GET', '/api/employees').then((emps) => {
+    $('#up').elements.employee_id.insertAdjacentHTML('beforeend', emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join(''));
+  });
+  $('#up').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    // form.title et form.action sont des attributs du formulaire : on passe par elements.
+    const f = ev.target, el = f.elements, file = el.file.files[0];
+    if (!file) return toast('Choisissez un PDF');
+    if (el.employee_id.value === 'all' && !confirm('Déposer ce document dans le coffre-fort de TOUS les salariés ?')) return;
+    const qs = new URLSearchParams({ employee_id: el.employee_id.value, kind: el.kind.value, title: el.title.value || '', action: el.action.value });
+    if (!el.action.value) qs.delete('action');
+    try {
+      const res = await fetch(`/api/documents/upload?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+      const data = await res.json(); if (!res.ok) throw new Error(data.error);
+      toast(`${data.created} document(s) déposé(s)`); f.reset(); loadAllDocs();
+    } catch (e) { toast(e.message); }
+  });
   $('#read').addEventListener('click', async () => {
     const f = $('#pdf').files[0];
     if (!f) return toast('Choisissez le PDF des bulletins');
@@ -366,17 +404,126 @@ async function viewVault(v) {
 
   async function loadAllDocs() {
     const all = await api('GET', '/api/documents?scope=all');
-    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Déposé le</th><th>Consulté</th><th></th></tr></thead><tbody>
+    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
       ${all.map((d) => `<tr><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td>${dateTime(d.uploaded_at + 'Z')}</td>
         <td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">pas encore</span>'}</td>
-        <td><button class="ghost" data-del="${d.id}">Retirer</button></td></tr>`).join('')}</tbody></table></div>
+        <td>${!d.action ? '—' : d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : `<span class="pill warn">${d.action === 'sign' ? 'signature' : 'accusé'} en attente</span>`}</td>
+        <td class="row">${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}${d.action === 'sign' && d.action_done_at ? '' : `<button class="ghost" data-del="${d.id}">Retirer</button>`}</td></tr>`).join('')}</tbody></table></div>
       <p class="notice">Retirer un bulletin sert à corriger une erreur de dépôt. Chaque dépôt, consultation et retrait est enregistré dans le journal d'audit.</p>`
       : '<p class="muted">Aucun bulletin déposé.</p>';
+    $('#alldocs').querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
     $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
       await api('DELETE', `/api/documents/${b.dataset.del}`); toast('Bulletin retiré'); loadAllDocs();
     }));
   }
+}
+
+function actionDialog(v, id, kind, docs) {
+  const d = docs.find((x) => x.id === id);
+  const box = document.createElement('div');
+  box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>${kind === 'sign' ? 'Signer le document' : 'Accuser réception'}</h2>
+    <p><strong>${esc(d.title)}</strong></p>
+    ${kind === 'sign' ? `<form id="sg"><label class="row small" style="align-items:flex-start"><input type="checkbox" name="consent" required style="width:auto;margin-top:3px">
+        <span>J'ai lu ce document et je le signe électroniquement. Je sais que cette signature a la même valeur que ma signature manuscrite pour ce document.</span></label>
+      <label>Mon mot de passe ZotRH (pour confirmer que c'est bien moi)<input type="password" name="password" required autocomplete="current-password"></label>
+      <div class="row"><button type="submit">Signer</button><button type="button" class="ghost" id="cx">Annuler</button></div></form>`
+      : `<p class="small">En cliquant, vous confirmez avoir reçu ce document. La date et l'heure sont enregistrées.</p>
+      <div class="row"><button id="ok">J'accuse réception</button><button type="button" class="ghost" id="cx">Annuler</button></div>`}</div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.querySelector('#cx').addEventListener('click', close);
+  const done = async (body) => {
+    try { await api('POST', `/api/documents/${id}/action`, body); close(); toast(kind === 'sign' ? 'Document signé' : 'Réception confirmée'); viewVault(v); }
+    catch (e) { toast(e.message); }
+  };
+  if (kind === 'sign') box.querySelector('#sg').addEventListener('submit', (e) => { e.preventDefault(); done({ consent: e.target.consent.checked, password: e.target.password.value }); });
+  else box.querySelector('#ok').addEventListener('click', () => done({}));
+}
+
+async function showProof(id) {
+  try {
+    const p = await api('GET', `/api/documents/${id}/proof`);
+    const box = document.createElement('div');
+    box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Preuve — ${esc(p.type)}</h2><table><tbody>
+      <tr><th>Document</th><td style="white-space:normal">${esc(p.document_title)}</td></tr>
+      <tr><th>Salarié</th><td>${esc(p.employee)} (${esc(p.signer_email)})</td></tr>
+      <tr><th>Date et heure</th><td>${dateTime(p.at)} (heure de La Réunion)</td></tr>
+      <tr><th>Authentification</th><td>${esc(p.authentication)}</td></tr>
+      <tr><th>Adresse IP</th><td>${esc(p.ip)}</td></tr>
+      <tr><th>Empreinte du document</th><td style="white-space:normal;word-break:break-all;font-family:monospace;font-size:.75rem">${esc(p.document_sha256)}</td></tr>
+    </tbody></table><p class="notice">L'empreinte (SHA-256) prouve que le document signé n'a pas été modifié : le moindre changement donnerait une empreinte différente.</p>
+    <button class="ghost" id="cx">Fermer</button></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#cx').addEventListener('click', () => box.remove());
+  } catch (e) { toast(e.message); }
+}
+
+// ---------------- Espace Équipe ----------------
+const POST_KINDS = { info: 'Information', reunion: 'Réunion', evenement: 'Événement', resultats: 'Résultats' };
+const nl2br = (t) => esc(t).replace(/\n/g, '<br>');
+
+async function viewTeam(v) {
+  const mgr = ME.user.role !== 'employee';
+  const [posts, sites] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : []]);
+  v.innerHTML = `<h1>Équipe</h1>
+    ${mgr ? `<div class="card"><h2>Nouvelle publication</h2><form id="pf2"><div class="grid">
+      <label>Type<select name="kind">${Object.entries(POST_KINDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label>Titre<input name="title" required maxlength="150"></label>
+      <label>Pour<select name="site_id" data-allow-empty="1"><option value="">Toute l'équipe</option>${sites.map((x) => `<option value="${x.id}">Site ${esc(x.name)}</option>`).join('')}</select></label>
+      <label>Date et heure (réunion, événement)<input type="datetime-local" name="event_at"></label>
+      <label>Lieu<input name="location" maxlength="150"></label></div>
+      <label>Message<textarea name="body" rows="4" required maxlength="5000"></textarea></label>
+      <div class="row small"><label><input type="checkbox" name="ack_required" style="width:auto"> Information importante : demander « J'ai pris connaissance »</label>
+        <label><input type="checkbox" name="pinned" style="width:auto"> Épingler en haut</label></div>
+      <button type="submit">Publier</button></form></div>` : ''}
+    <div id="feed">${posts.map((p) => postCard(p, mgr)).join('') || '<div class="card muted">Aucune publication pour le moment.</div>'}</div>`;
+  if (mgr) onSubmit($('#pf2'), async (d) => { d.site_id = d.site_id ? Number(d.site_id) : null; await api('POST', '/api/posts', d); toast('Publié'); viewTeam(v); });
+  v.querySelectorAll('[data-ack]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/posts/${b.dataset.ack}/ack`); toast('Merci, c\'est noté'); viewTeam(v); }));
+  v.querySelectorAll('[data-reads]').forEach((b) => b.addEventListener('click', async () => {
+    const list = await api('GET', `/api/posts/${b.dataset.reads}/reads`);
+    const box = b.closest('.post').querySelector('.reads');
+    box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Personne</th><th>Lu</th><th>Pris connaissance</th></tr></thead><tbody>
+      ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${u.read_at ? dateTime(u.read_at) : '<span class="pill warn">non</span>'}</td>
+        <td>${u.acked_at ? dateTime(u.acked_at) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+  }));
+  v.querySelectorAll('[data-com]').forEach((b) => b.addEventListener('click', () => loadComments(v, b.closest('.post'), Number(b.dataset.com))));
+  v.querySelectorAll('[data-pdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Supprimer cette publication ?')) return; await api('DELETE', `/api/posts/${b.dataset.pdel}`); viewTeam(v);
+  }));
+}
+
+function postCard(p, mgr) {
+  const author = p.author_first ? `${p.author_first} ${p.author_last}` : 'Direction';
+  return `<div class="card post ${p.pinned ? 'pinned' : ''}">
+    <div class="row" style="justify-content:space-between"><div class="row">
+      <span class="pill kind-${p.kind}">${POST_KINDS[p.kind]}</span>${p.pinned ? '<span class="pill">épinglé</span>' : ''}
+      ${p.site_name ? `<span class="pill">Site ${esc(p.site_name)}</span>` : ''}${p.ack_required ? '<span class="pill bad">important</span>' : ''}
+      ${!p.read_at ? '<span class="pill ok">nouveau</span>' : ''}</div>
+      <small class="muted">${esc(author)} · ${dateTime(p.created_at + 'Z')}</small></div>
+    <h2 style="margin:10px 0 6px;color:var(--text)">${esc(p.title)}</h2>
+    ${p.event_at || p.location ? `<p class="small" style="margin:0 0 8px"><strong>${p.event_at ? new Date(p.event_at).toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' }) : ''}</strong>${p.location ? ` — ${esc(p.location)}` : ''}</p>` : ''}
+    <p style="margin:0">${nl2br(p.body)}</p>
+    <div class="row" style="margin-top:12px;justify-content:space-between"><div class="row">
+      ${p.ack_required && !p.acked_at ? `<button data-ack="${p.id}">J'ai pris connaissance</button>` : ''}
+      ${p.ack_required && p.acked_at ? `<span class="pill ok">pris connaissance le ${dateTime(p.acked_at)}</span>` : ''}
+      <button class="ghost" data-com="${p.id}">Commentaires (${p.comments})</button></div>
+      ${mgr ? `<div class="row"><button class="ghost" data-reads="${p.id}">Lu par ${p.read_count}/${p.audience}${p.ack_required ? ` · pris connaissance ${p.ack_count}/${p.audience}` : ''}</button>
+        <button class="ghost" data-pdel="${p.id}">Supprimer</button></div>` : ''}</div>
+    <div class="reads"></div><div class="comments"></div></div>`;
+}
+
+async function loadComments(v, card, id) {
+  const list = await api('GET', `/api/posts/${id}/comments`);
+  const box = card.querySelector('.comments');
+  box.innerHTML = `${list.map((c) => `<div class="comment"><strong>${esc(c.first_name || '')} ${esc(c.last_name || '')}</strong>
+      <small class="muted">${dateTime(c.created_at + 'Z')}</small>${c.user_id === ME.user.id || ME.user.role === 'admin' ? ` <button class="ghost tiny" data-cdel="${c.id}">supprimer</button>` : ''}
+      <div>${nl2br(c.body)}</div></div>`).join('')}
+    <form class="row cform"><input name="body" maxlength="1000" placeholder="Écrire un commentaire…" required style="flex:1"><button type="submit">Envoyer</button></form>`;
+  onSubmit(box.querySelector('.cform'), async (d) => { await api('POST', `/api/posts/${id}/comments`, d); loadComments(v, card, id); });
+  box.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/posts/${id}/comments/${b.dataset.cdel}`); loadComments(v, card, id); }));
 }
 
 // ---------------- Mon temps ----------------

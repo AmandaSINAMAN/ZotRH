@@ -95,6 +95,20 @@ table.plan td.cell { min-width: 118px; white-space: normal; }
 .doc:last-child { border-bottom: 0; }
 .doc small { display: block; } .doc .pill { margin-left: 6px; }
 
+.overlay { position: fixed; inset: 0; background: rgba(22,18,18,.55); display: grid; place-items: center; z-index: 20; padding: 16px; }
+.dialog th, .dialog td { white-space: normal; vertical-align: top; }
+.dialog th { hyphens: auto; width: 38%; }
+.dialog td { overflow-wrap: anywhere; }
+.dialog { max-width: 560px; width: 100%; margin: 0; max-height: 90vh; overflow: auto; }
+.post.pinned { border-left: 4px solid var(--bordeaux); }
+.pill.kind-info { background: var(--foret-soft); color: var(--ok); }
+.pill.kind-reunion { background: var(--marron-soft); color: var(--warn); }
+.pill.kind-evenement { background: var(--bordeaux-soft); color: var(--accent); }
+.pill.kind-resultats { background: var(--noir); color: #fff; }
+.comment { padding: 8px 0; border-top: 1px solid var(--line); font-size: .9rem; }
+.comments .cform { margin-top: 8px; } .comments .cform input { margin-top: 0; }
+button.tiny { padding: 0 6px; font-size: .75rem; }
+
 /* Connexion */
 .auth-wrap { min-height: 560px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 0; max-width: 1000px; margin: 16px auto; border-radius: 16px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
 .auth-hero { background: linear-gradient(160deg, var(--noir) 0%, var(--bordeaux-dark) 60%, var(--marron) 100%); color: #fff; padding: 40px 32px; display: flex; flex-direction: column; justify-content: space-between; }

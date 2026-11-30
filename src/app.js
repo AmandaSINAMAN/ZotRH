@@ -767,14 +767,82 @@ function createApp(db) {
     } catch (err) { next(err); }
   });
 
+  const DOC_KINDS = {
+    bulletin: 'Bulletin de paie', contrat: 'Contrat de travail', avenant: 'Avenant', medecine: 'Médecine du travail (attestation de suivi)',
+    reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
+  };
+  const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
+    d.action, d.action_done_at, d.sha256`;
+
   app.get('/api/documents', auth, (req, res) => {
-    if (req.user.role === 'manager') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
+    if (req.user.role === 'manager' && req.query.scope === 'all') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
     const rows = req.user.role === 'admin' && req.query.scope === 'all'
-      ? q.all(`SELECT d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at, e.first_name, e.last_name
-          FROM documents d JOIN employees e ON e.id = d.employee_id WHERE d.company_id = ? ORDER BY d.period DESC, e.last_name`, req.user.company_id)
-      : q.all(`SELECT id, employee_id, kind, period, title, size_bytes, uploaded_at, first_viewed_at FROM documents
-          WHERE employee_id = ? ORDER BY period DESC, id DESC`, req.user.employee_id || -1);
+      ? q.all(`SELECT ${DOC_COLS}, e.first_name, e.last_name FROM documents d JOIN employees e ON e.id = d.employee_id
+          WHERE d.company_id = ? ORDER BY d.uploaded_at DESC, e.last_name`, req.user.company_id)
+      : q.all(`SELECT ${DOC_COLS} FROM documents d WHERE d.employee_id = ? ORDER BY d.uploaded_at DESC, d.id DESC`, req.user.employee_id || -1);
     res.json(rows);
+  });
+
+  app.get('/api/document-kinds', auth, (req, res) => res.json(DOC_KINDS));
+
+  // Dépôt d'un document pour un salarié, ou pour tous (ex. règlement intérieur à signer par chacun)
+  app.post('/api/documents/upload', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '15mb' }), (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
+    const { employee_id, kind = 'autre', title, action } = req.query;
+    if (!DOC_KINDS[kind]) throw bad('Type de document inconnu');
+    if (action && !['ack', 'sign'].includes(action)) throw bad('Action inconnue');
+    const docTitle = String(title || DOC_KINDS[kind]).slice(0, 120);
+    const targets = employee_id === 'all'
+      ? q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', req.user.company_id)
+      : [ownEmployee(req, employee_id)];
+    const hash = sha256(buf);
+    for (const e of targets) {
+      const key = `${req.user.company_id}/${token()}.bin`;
+      fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+      fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+      q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by, action)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, kind, R.localDate(new Date()).slice(0, 7), docTitle, key,
+      buf.length, hash, req.user.id, action || null);
+    }
+    audit(req, 'document.upload', { kind, title: docTitle, count: targets.length, action: action || null });
+    res.status(201).json({ created: targets.length });
+  });
+
+  // Accusé de réception ou signature électronique simple par le salarié lui-même.
+  // La signature exige le mot de passe (nouvelle authentification) ; la preuve conserve l'empreinte
+  // du document signé, l'horodatage, l'adresse IP et le navigateur.
+  app.post('/api/documents/:id/action', auth, (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d || d.employee_id !== req.user.employee_id) throw new HttpError(404, 'Document introuvable');
+    if (!d.action) throw bad('Aucune action demandée sur ce document');
+    if (d.action_done_at) throw bad('Déjà fait le ' + d.action_done_at);
+    if (!d.first_viewed_at) throw bad("Ouvrez d'abord le document pour le lire");
+    if (d.action === 'sign') {
+      const { password, consent } = req.body || {};
+      if (!consent) throw bad('Cochez la case de consentement');
+      if (!verifyPassword(password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
+    }
+    const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
+    const now = new Date().toISOString();
+    const proof = {
+      type: d.action === 'sign' ? 'Signature électronique simple' : 'Accusé de réception', at: now,
+      document_sha256: d.sha256, document_title: d.title, signer_user_id: req.user.id, signer_email: req.user.email,
+      ip: req.ip, user_agent: String(req.get('user-agent') || '').slice(0, 300),
+      authentication: d.action === 'sign' ? 'session + mot de passe ressaisi' : 'session',
+    };
+    q.run('UPDATE documents SET action_done_at = ?, action_proof = ? WHERE id = ?', now, JSON.stringify(proof), d.id);
+    audit(req, d.action === 'sign' ? 'document.sign' : 'document.ack', { id: d.id, sha256: d.sha256 });
+    res.json({ ok: true, proof });
+  });
+
+  app.get('/api/documents/:id/proof', auth, (req, res) => {
+    const d = q.get(`SELECT d.*, e.first_name, e.last_name FROM documents d JOIN employees e ON e.id = d.employee_id
+      WHERE d.id = ? AND d.company_id = ?`, req.params.id, req.user.company_id);
+    if (!d || (d.employee_id !== req.user.employee_id && req.user.role !== 'admin')) throw new HttpError(404, 'Document introuvable');
+    if (!d.action_proof) throw new HttpError(404, 'Aucune preuve : action pas encore réalisée');
+    res.json({ employee: `${d.first_name} ${d.last_name}`, ...JSON.parse(d.action_proof) });
   });
 
   app.get('/api/documents/:id/file', auth, (req, res) => {
@@ -793,9 +861,129 @@ function createApp(db) {
   app.delete('/api/documents/:id', auth, role('admin'), (req, res) => {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     if (!d) throw new HttpError(404, 'Document introuvable');
+    if (d.action === 'sign' && d.action_done_at) throw bad('Un document signé est une preuve : il ne peut pas être retiré');
     fs.rmSync(vaultPath(d.storage_key), { force: true });
     q.run('DELETE FROM documents WHERE id = ?', d.id);
     audit(req, 'document.delete', { id: d.id, employee_id: d.employee_id, period: d.period });
+    res.json({ ok: true });
+  });
+
+  // ---------- Espace Équipe ----------
+  // Informations, réunions, événements et résultats, avec traçabilité de lecture et
+  // « j'ai pris connaissance » pour les informations importantes.
+  const POST_KINDS = ['info', 'reunion', 'evenement', 'resultats'];
+
+  function audienceUsers(companyId, siteId) {
+    return q.all(`SELECT u.id, u.role, e.first_name, e.last_name, e.site_id FROM users u LEFT JOIN employees e ON e.id = u.employee_id
+      WHERE u.company_id = ? AND (e.id IS NULL OR e.active = 1)`, companyId)
+      .filter((u) => !siteId || u.role !== 'employee' || u.site_id === siteId);
+  }
+  function userSite(req) {
+    return req.user.employee_id ? q.get('SELECT site_id FROM employees WHERE id = ?', req.user.employee_id)?.site_id : null;
+  }
+  function visiblePost(req, id) {
+    const p = q.get('SELECT * FROM posts WHERE id = ? AND company_id = ?', id, req.user.company_id);
+    if (!p || (p.site_id && req.user.role === 'employee' && p.site_id !== userSite(req))) throw new HttpError(404, 'Publication introuvable');
+    return p;
+  }
+
+  app.get('/api/posts', auth, (req, res) => {
+    const mgr = req.user.role !== 'employee';
+    const site = userSite(req);
+    const posts = q.all(`SELECT p.*, s.name AS site_name, ea.first_name AS author_first, ea.last_name AS author_last,
+        r.read_at, r.acked_at, (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comments
+      FROM posts p LEFT JOIN sites s ON s.id = p.site_id
+      LEFT JOIN users ua ON ua.id = p.author_id LEFT JOIN employees ea ON ea.id = ua.employee_id
+      LEFT JOIN post_reads r ON r.post_id = p.id AND r.user_id = ?
+      WHERE p.company_id = ? ORDER BY p.pinned DESC, p.created_at DESC LIMIT 200`, req.user.id, req.user.company_id)
+      .filter((p) => mgr || !p.site_id || p.site_id === site);
+    // Affichées = lues (l'information « nouveau » renvoyée reste celle d'avant cet affichage).
+    const now = new Date().toISOString();
+    for (const p of posts.filter((x) => !x.read_at)) {
+      q.run('INSERT INTO post_reads (post_id, user_id, read_at) VALUES (?,?,?) ON CONFLICT(post_id, user_id) DO NOTHING', p.id, req.user.id, now);
+    }
+    if (mgr) {
+      for (const p of posts) {
+        const aud = audienceUsers(req.user.company_id, p.site_id);
+        const reads = q.all('SELECT user_id, acked_at FROM post_reads WHERE post_id = ?', p.id);
+        const ids = new Set(aud.map((u) => u.id));
+        p.audience = aud.length;
+        p.read_count = reads.filter((r) => ids.has(r.user_id)).length;
+        p.ack_count = reads.filter((r) => ids.has(r.user_id) && r.acked_at).length;
+      }
+    }
+    res.json(posts);
+  });
+
+  app.post('/api/posts', auth, role('admin', 'manager'), (req, res) => {
+    const b = req.body || {};
+    if (!POST_KINDS.includes(b.kind)) throw bad('Type de publication inconnu');
+    if (!b.title || !b.body) throw bad('Titre et texte obligatoires');
+    if (String(b.body).length > 5000) throw bad('Texte trop long (5000 caractères maximum)');
+    if (b.site_id && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', b.site_id, req.user.company_id)) throw bad('Site inconnu');
+    if (b.event_at && Number.isNaN(Date.parse(b.event_at))) throw bad("Date de l'événement invalide");
+    const r = q.run(`INSERT INTO posts (company_id, author_id, kind, title, body, site_id, event_at, location, ack_required, pinned)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, req.user.id, b.kind, String(b.title).slice(0, 150), b.body,
+    b.site_id || null, b.event_at || null, b.location ? String(b.location).slice(0, 150) : null, b.ack_required ? 1 : 0, b.pinned ? 1 : 0);
+    audit(req, 'post.create', { id: Number(r.lastInsertRowid), kind: b.kind, ack_required: Boolean(b.ack_required) });
+    res.status(201).json(q.get('SELECT * FROM posts WHERE id = ?', r.lastInsertRowid));
+  });
+
+  app.post('/api/posts/:id/read', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    q.run(`INSERT INTO post_reads (post_id, user_id, read_at) VALUES (?,?,?) ON CONFLICT(post_id, user_id) DO NOTHING`,
+      p.id, req.user.id, new Date().toISOString());
+    res.json({ ok: true });
+  });
+
+  app.post('/api/posts/:id/ack', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    if (!p.ack_required) throw bad("Cette publication ne demande pas d'accusé");
+    const now = new Date().toISOString();
+    q.run(`INSERT INTO post_reads (post_id, user_id, read_at, acked_at) VALUES (?,?,?,?)
+      ON CONFLICT(post_id, user_id) DO UPDATE SET acked_at = COALESCE(post_reads.acked_at, excluded.acked_at)`, p.id, req.user.id, now, now);
+    audit(req, 'post.ack', { id: p.id });
+    res.json({ ok: true, acked_at: now });
+  });
+
+  app.get('/api/posts/:id/reads', auth, role('admin', 'manager'), (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    const reads = new Map(q.all('SELECT * FROM post_reads WHERE post_id = ?', p.id).map((r) => [r.user_id, r]));
+    res.json(audienceUsers(req.user.company_id, p.site_id).map((u) => ({
+      name: u.first_name ? `${u.last_name} ${u.first_name}` : `Compte ${u.id}`,
+      read_at: reads.get(u.id)?.read_at || null, acked_at: reads.get(u.id)?.acked_at || null,
+    })));
+  });
+
+  app.get('/api/posts/:id/comments', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    res.json(q.all(`SELECT c.id, c.body, c.created_at, c.user_id, e.first_name, e.last_name FROM post_comments c
+      LEFT JOIN users u ON u.id = c.user_id LEFT JOIN employees e ON e.id = u.employee_id WHERE c.post_id = ? ORDER BY c.created_at`, p.id));
+  });
+
+  app.post('/api/posts/:id/comments', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    const body = String((req.body || {}).body || '').trim();
+    if (!body || body.length > 1000) throw bad('Commentaire vide ou trop long (1000 caractères maximum)');
+    q.run('INSERT INTO post_comments (post_id, user_id, body) VALUES (?,?,?)', p.id, req.user.id, body);
+    res.status(201).json({ ok: true });
+  });
+
+  app.delete('/api/posts/:id', auth, role('admin', 'manager'), (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    if (req.user.role !== 'admin' && p.author_id !== req.user.id) throw new HttpError(403, "Seul l'auteur ou l'administrateur peut supprimer");
+    q.run('DELETE FROM posts WHERE id = ?', p.id);
+    audit(req, 'post.delete', { id: p.id, title: p.title });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/posts/:pid/comments/:cid', auth, (req, res) => {
+    visiblePost(req, req.params.pid);
+    const c = q.get('SELECT * FROM post_comments WHERE id = ? AND post_id = ?', req.params.cid, req.params.pid);
+    if (!c) throw new HttpError(404, 'Commentaire introuvable');
+    if (c.user_id !== req.user.id && req.user.role !== 'admin') throw new HttpError(403, 'Action réservée');
+    q.run('DELETE FROM post_comments WHERE id = ?', c.id);
+    if (c.user_id !== req.user.id) audit(req, 'comment.moderate', { id: c.id });
     res.json({ ok: true });
   });
 
@@ -827,6 +1015,9 @@ function createApp(db) {
       if (e.mutuelle === 'a_traiter' && e.contract_type !== 'STAGE') push('medium', 'Mutuelle : adhésion ou dispense à traiter', name, e.id);
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('medium', 'Dispense de mutuelle sans justificatif', name, e.id);
       if (!e.iban_enc && e.contract_type !== 'STAGE') push('low', 'IBAN manquant (virement impossible)', name, e.id);
+      const pend = q.get(`SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND action IS NOT NULL
+        AND action_done_at IS NULL AND uploaded_at < datetime('now', '-7 days')`, e.id).n;
+      if (pend) push('medium', `${pend} document(s) en attente de signature ou d'accusé de réception depuis plus de 7 jours`, name, e.id);
       if (e.ebulletin_optout) push('info', 'Bulletin de paie à remettre en papier', `${name} a choisi le papier`, e.id);
       else if (!e.ebulletin_info_at && q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) {
         push('low', 'Pas encore informé(e) du bulletin électronique', `${name} — l'information s'affichera à sa prochaine connexion`, e.id);
