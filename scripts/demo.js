@@ -14,9 +14,10 @@ const { createApp } = require('../src/app');
   };
   await call('POST', '/api/signup', { companyName: 'Démo Réunion SARL', siret: '00000000000000', firstName: 'Camille', lastName: 'Admin', email: 'admin@demo.re', password: 'demo-zotrh-2026' });
   await call('PUT', '/api/company', { iban: 'FR7630006000011234567890189', bic: 'AGRIFRPP' });
-  const nord = await call('POST', '/api/sites', { name: 'Nord — Sainte-Marie', lat: -20.8957, lng: 55.5492, radius_m: 150 });
-  const ouest = await call('POST', '/api/sites', { name: 'Ouest — Saint-Paul', lat: -21.0096, lng: 55.2707, radius_m: 150 });
-  await call('POST', '/api/sites', { name: 'Sud — Saint-Pierre', lat: -21.3393, lng: 55.4781, radius_m: 150 });
+  await call('PUT', '/api/company', { region: 'Réunion', siret: '00000000000011' });
+  const nord = await call('POST', '/api/sites', { name: 'Nord — Sainte-Marie', lat: -20.8957, lng: 55.5492, radius_m: 150, siret: '00000000000011' });
+  const ouest = await call('POST', '/api/sites', { name: 'Ouest — Saint-Paul', lat: -21.0096, lng: 55.2707, radius_m: 150, siret: '00000000000029' });
+  await call('POST', '/api/sites', { name: 'Sud — Saint-Pierre', lat: -21.3393, lng: 55.4781, radius_m: 150, siret: '00000000000045' });
   const people = [
     ['Léa', 'Hoarau', 'Chargée de recrutement', 'CDI', null, nord.id, 'FR7630006000011234567890189'],
     ['Kévin', 'Payet', 'Commercial', 'APPRENTISSAGE', '2028-08-31', ouest.id, 'FR7630006000011234567890189'],
@@ -57,6 +58,29 @@ const { createApp } = require('../src/app');
     label: "Salon de l'apprentissage", address: 'Parc des expositions, Saint-Denis', lat: -20.8823, lng: 55.4504 });
   await call('POST', '/api/shifts/publish', { week: today });
   await call('PUT', '/api/company', { qr_mode: 'optional' });
+  // Suivi RH (fictif)
+  const depts = [['Recrutement', 'hors_pedagogie'], ['Commercial', 'hors_pedagogie'], ['Pédagogie', 'pedagogie']];
+  for (const [i, id] of ids.entries()) await call('PUT', `/api/suivi/${id}`, { department: depts[i][0], pole: depts[i][1], image_rights: i === 1 ? 'refus' : 'ok', benefits: i === 1 ? 'Carte essence 100 €/mois' : '' });
+  await call('PUT', `/api/suivi/${adminEmp.id}`, { department: 'Direction', pole: 'hors_pedagogie', image_rights: 'ok', medical_visit_date: '2026-03-12' });
+  const rec = (id, r) => call('POST', `/api/suivi/${id}/records`, r);
+  await rec(ids[0], { kind: 'equipment', title: 'Ordinateur portable n°12', status: 'remis', date: '2026-10-05' });
+  await rec(ids[0], { kind: 'equipment', title: 'Téléphone professionnel', status: 'remis', date: '2026-10-05' });
+  await rec(ids[0], { kind: 'training', category: 'sst', title: 'SST initial', date: '2026-08-20', details: 'Organisme fictif' });
+  await rec(ids[0], { kind: 'training', category: 'handicap', title: 'Accueil des personnes en situation de handicap', date: '2026-11-04' });
+  await rec(ids[0], { kind: 'interview', category: 'professionnel', title: 'Entretien', date: '2026-11-20', details: 'Souhaite se former au sourcing sur les réseaux sociaux.' });
+  await rec(ids[0], { kind: 'checklist', category: 'reglement', title: 'Règlement intérieur remis', status: 'ok', date: '2026-10-05' });
+  await rec(ids[2], { kind: 'training', category: 'qualiopi', title: 'Sensibilisation Qualiopi', date: '2026-10-15' });
+  await rec(ids[1], { kind: 'equipment', title: 'Ordinateur portable n°7', status: 'remis', date: '2026-10-05' });
+  for (const [i, id] of ids.entries()) for (const t of ['Messagerie / Google', 'CRM', 'Drive partagé']) await rec(id, { kind: 'access', title: t, status: i === 2 && t === 'CRM' ? 'non_attribue' : 'ouvert' });
+  // Deuxième société du groupe (autre SIREN), gérée par la même RH, et un compte gérant
+  const fr = await call('POST', '/api/companies', { name: 'Démo France SAS', siret: '00000000100012', region: 'France' });
+  await call('PUT', '/api/group', { name: 'Groupe Démo' });
+  await call('POST', '/api/session/company', { company_id: fr.id });
+  await call('POST', '/api/sites', { name: 'Lyon', lat: 45.764, lng: 4.8357, radius_m: 150, siret: '00000000100012' });
+  for (const [f, l, j] of [['Paul', 'Martin', 'Formateur'], ['Julie', 'Bernard', 'Assistante administrative']]) {
+    await call('POST', '/api/employees', { first_name: f, last_name: l, job_title: j, start_date: '2025-09-01', department: j === 'Formateur' ? 'Pédagogie' : 'Gestion', base_salary: '2300' });
+  }
+  await call('POST', '/api/group/access', { email: 'gerant@demo.re', password: 'demo-zotrh-2026', role: 'gerant' });
   console.log('Démo prête. Admin : admin@demo.re / demo-zotrh-2026 — salariés : lea@demo.re, kevin@demo.re, ines@demo.re (même mot de passe)');
   server.close();
 })().catch((e) => { console.error(e.message); process.exit(1); });

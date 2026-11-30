@@ -1,0 +1,301 @@
+'use strict';
+// Reprise de l'historique : import d'un tableau de suivi Excel (aperçu puis application) et
+// import de documents en lot (PDF rapprochés du salarié et classés d'après le nom du fichier).
+// Les fichiers sont lus en mémoire et ne sont jamais conservés tels quels.
+
+const express = require('express');
+const crypto = require('node:crypto');
+const ExcelJS = require('exceljs');
+const { norm } = require('../lib/payslips');
+
+const PLAN_TTL_MS = 30 * 60 * 1000;
+
+// Intitulés de colonnes reconnus (en minuscules, sans accents) → champ ZotRH
+const COLS = {
+  department: ['departement', 'service', 'secteur'], job_title: ['intitule de poste', 'poste', 'emploi', 'fonction'],
+  name: ['nom & prenom', 'nom et prenom', 'nom prenom', 'salarie', 'collaborateur'], last_name: ['nom'], first_name: ['prenom'],
+  siret: ['siret affilie', 'siret'], start_date: ["date d'embauche", 'date embauche', 'entree', "date d'entree"],
+  end_date: ['fin de contrat', 'date de fin'], birth_date: ['date de naissance', 'naissance'], contact: ['telephone / mail', 'contact', 'mail'],
+  phone_pro: ['telephone'], computer: ['ordinateur'], other_equipment: ['autre materiel pro', 'materiel'], overtime: ['heures supp', 'heures supplementaires'],
+  medical: ['medecine du travail', 'visite medicale'], mutuelle: ['mutuel entreprise', 'mutuelle entreprise', 'mutuelle'], image: ["droit a l'image", 'droit image'],
+  reglement: ['reglement interieur'], fiche: ['fiche de poste'], gerant: ['signature gerant'], discipline: ['discipline et suivi salaries', 'discipline'],
+  remark: ['remarque', 'remarques', 'commentaires', 'commentaire'], contract: ['type de contrat', 'contrat'], hours: ['heures hebdomadaires', 'heures'],
+  pole: ['pedagogie / hors pedagogie', 'pole'], benefits: ['bon essence/ frais kilo.', 'bon essence', 'frais kilo', 'avantages'],
+  exit_date: ["date d'effet de rupture", 'date de depart', 'date de sortie'], exit_reason: ['motif'],
+};
+// Intitulé en minuscules, sans accents, espaces normalisés (la ponctuation est conservée)
+const key = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const TRAINING_COLS = { 'sst initial': 'sst', 'mac sst / recyclage': 'mac_sst', qualiopi: 'qualiopi', 'accueil des personnes handicapees': 'handicap', 'harcelement et discriminations': 'harcelement', autres: 'autre' };
+const SKIP_ACCESS = ['departement', 'intitule de poste', 'nom & prenom', 'site', 'dossiers du drive partage', 'adresses generiques', 'agendas partages', 'groupes whatsapp'];
+
+function cellText(v) {
+  if (v == null) return '';
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (typeof v === 'object') {
+    if (v.richText) return v.richText.map((t) => t.text).join('');
+    if (v.text) return String(v.text);
+    if (v.result !== undefined) return cellText(v.result);
+    if (v.hyperlink) return String(v.text || v.hyperlink);
+  }
+  return String(v).trim();
+}
+/** Date ISO depuis une cellule Excel (date, ou texte contenant jj/mm/aaaa : on garde la dernière). */
+function toDate(v) {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  const all = [...cellText(v).matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g)];
+  if (!all.length) return null;
+  const m = all[all.length - 1];
+  return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+}
+/** « Prénom NOM » ou « NOM Prénom » : les mots en majuscules forment le nom de famille. */
+function splitName(full) {
+  const t = String(full || '').trim().split(/\s+/).filter(Boolean);
+  if (t.length < 2) return { first_name: t[0] || '', last_name: t[0] || '' };
+  const up = t.map((w) => w.length > 1 && w === w.toUpperCase() && /[A-ZÀ-Ý]/.test(w));
+  if (up.some(Boolean) && !up.every(Boolean)) return { last_name: t.filter((_, i) => up[i]).join(' '), first_name: t.filter((_, i) => !up[i]).join(' ') };
+  return { first_name: t[0], last_name: t.slice(1).join(' ') };
+}
+const contractOf = (s) => { const k = key(s); return k.startsWith('apprenti') ? 'APPRENTISSAGE' : k.startsWith('cdd') ? 'CDD' : k.startsWith('stag') ? 'STAGE' : k.startsWith('cdi') ? 'CDI' : null; };
+const okStatus = (s) => { const k = key(s); if (!k) return null; if (k.startsWith('ok') || k === 'oui' || k.startsWith('a deja')) return 'ok'; if (k.startsWith('refus') || k === 'non') return 'refus'; return 'a_discuter'; };
+
+/** Lit les feuilles d'un classeur : en-tête = première ligne contenant au moins 3 intitulés. */
+async function readWorkbook(buf) {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  const sheets = [];
+  wb.eachSheet((ws) => {
+    let header = null, headerRow = 0, orig = {};
+    for (let r = 1; r <= Math.min(ws.rowCount, 12) && !header; r++) {
+      const vals = ws.getRow(r).values.slice(1).map(cellText);
+      if (vals.filter(Boolean).length >= 3) {
+        header = vals.map(key); headerRow = r;
+        orig = Object.fromEntries(vals.map((v, i) => [header[i], v.replace(/\s+/g, ' ').trim()]));
+      }
+    }
+    if (!header) return;
+    const rows = [];
+    for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+      const raw = ws.getRow(r).values.slice(1);
+      if (!raw.some((v) => cellText(v))) continue;
+      const o = {};
+      header.forEach((h, i) => { if (h) o[h] = raw[i]; });
+      rows.push(o);
+    }
+    sheets.push({ name: ws.name, header, rows, orig });
+  });
+  return sheets;
+}
+const pick = (row, field) => {
+  const hs = Object.keys(row);
+  for (const name of COLS[field]) if (hs.includes(name)) return row[name]; // intitulé exact d'abord
+  for (const name of COLS[field]) for (const h of hs) if (h.startsWith(name)) return row[h];
+  return undefined;
+};
+
+function register(app, ctx) {
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord, tools, clock } = ctx;
+  const plans = new Map();
+  const purge = () => { const now = Date.now(); for (const [k, p] of plans) if (now - p.at > PLAN_TTL_MS) plans.delete(k); };
+
+  function findEmployee(emps, first, last) {
+    const a = norm(`${first} ${last}`), b = norm(`${last} ${first}`);
+    return emps.find((e) => [norm(`${e.first_name} ${e.last_name}`), norm(`${e.last_name} ${e.first_name}`)].some((n) => n === a || n === b)) || null;
+  }
+
+  app.post('/api/import/suivi', auth, role('admin'), express.raw({ type: () => true, limit: '10mb' }), async (req, res, next) => {
+    try {
+      purge();
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.subarray(0, 2).toString() !== 'PK') throw bad('Fichier Excel (.xlsx) attendu');
+      let sheets;
+      try { sheets = await readWorkbook(buf); } catch { throw bad('Classeur illisible : enregistrez-le au format .xlsx'); }
+      const companyId = req.user.company_id;
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId);
+      const sites = q.all('SELECT * FROM sites WHERE company_id = ?', companyId);
+      const people = new Map(); // nom normalisé → personne à importer
+      const person = (fullName, fl) => {
+        const n = fl || splitName(fullName);
+        if (!n.last_name) return null;
+        const k = norm(`${n.first_name} ${n.last_name}`);
+        if (!people.has(k)) {
+          const existing = findEmployee(emps, n.first_name, n.last_name);
+          people.set(k, { ...n, employee_id: existing?.id ?? null, fields: {}, records: [], warnings: [], sheets: new Set() });
+        }
+        return people.get(k);
+      };
+      const seen = [];
+      for (const sh of sheets) {
+        const hasName = sh.header.some((h) => COLS.name.some((c) => h.startsWith(c)));
+        const sname = key(sh.name);
+        // Grille salariale : rémunérations non importées automatiquement (à reprendre dans la paie)
+        if (!hasName || sname.startsWith('grille')) continue;
+        seen.push(sh.name);
+        for (const row of sh.rows) {
+          const full = cellText(pick(row, 'name'));
+          if (!full || full.split(/\s+/).length < 2) continue;
+          const p = person(full); if (!p) continue;
+          p.sheets.add(sh.name);
+          if (sname.startsWith('depart')) {
+            const d = toDate(pick(row, 'exit_date'));
+            if (d) p.fields.exit_date = d;
+            const reason = cellText(pick(row, 'exit_reason')); if (reason) p.fields.exit_reason = reason;
+            const com = cellText(pick(row, 'remark')); if (com) p.fields.exit_notes = com;
+            if (!p.fields.department) { const dep = cellText(row['role / secteur']); if (dep) p.fields.department = dep; }
+            p.departed = true;
+          } else if (sname.startsWith('acces')) {
+            for (const [h, v] of Object.entries(row)) {
+              if (!h || SKIP_ACCESS.some((s) => h.startsWith(s))) continue;
+              const st = key(cellText(v));
+              if (st === 'oui' || st === 'non') p.records.push({ kind: 'access', title: sh.orig[h] || h, status: st === 'oui' ? 'ouvert' : 'non_attribue' });
+            }
+          } else if (sname.startsWith('actions de competences') || sname.startsWith('formation')) {
+            for (const [h, v] of Object.entries(row)) {
+              const cat = Object.entries(TRAINING_COLS).find(([c]) => h.startsWith(c))?.[1];
+              const txt = cellText(v);
+              if (cat && txt) p.records.push({ kind: 'training', category: cat, title: sh.orig[h] || h, date: toDate(v), status: 'suivie', details: txt });
+            }
+          } else {
+            const f = p.fields;
+            const dep = cellText(pick(row, 'department')); if (dep) f.department = dep;
+            const job = cellText(pick(row, 'job_title')); if (job) f.job_title = job;
+            const sd = toDate(pick(row, 'start_date')); if (sd) f.start_date = sd;
+            const endRaw = pick(row, 'end_date');
+            const ed = toDate(endRaw); if (ed) f.end_date = ed;
+            const bd = toDate(pick(row, 'birth_date')); if (bd) f.birth_date = bd;
+            const ct = contractOf(cellText(pick(row, 'contract'))) || contractOf(cellText(endRaw)); if (ct) f.contract_type = ct;
+            const h = Number(cellText(pick(row, 'hours')).replace(',', '.')); if (h > 0 && h <= 48) f.weekly_hours = h;
+            const pole = key(cellText(pick(row, 'pole'))); if (pole) f.pole = pole.startsWith('hors') ? 'hors_pedagogie' : 'pedagogie';
+            const contact = cellText(pick(row, 'contact')); if (contact) f.personal_contact = contact.slice(0, 300);
+            const ben = cellText(pick(row, 'benefits')); if (ben) f.benefits = ben;
+            const siret = cellText(pick(row, 'siret')).replace(/\.0+$/, '').replace(/\D/g, '');
+            if (siret) {
+              const s14 = siret.length > 14 ? siret.slice(0, 14) : siret;
+              const site = sites.find((x) => x.siret && x.siret === s14);
+              if (site) f.site_id = site.id; else p.warnings.push(`SIRET ${s14} : aucun site ZotRH avec ce SIRET (renseignez-le dans Paramètres → Sites)`);
+            }
+            const mut = okStatus(cellText(pick(row, 'mutuelle'))); if (mut) f.mutuelle = mut === 'ok' ? 'adherent' : 'dispense';
+            const img = okStatus(cellText(pick(row, 'image'))); if (img) f.image_rights = img;
+            const med = okStatus(cellText(pick(row, 'medical'))); if (med) p.records.push({ kind: 'checklist', category: 'medecine', title: 'Visite médicale (repris du tableau)', status: med });
+            const ri = cellText(pick(row, 'reglement')); if (ri) p.records.push({ kind: 'checklist', category: 'reglement', title: `Règlement intérieur : ${ri.replace(/\s+/g, ' ')}`, status: okStatus(ri) || 'ok' });
+            const fiche = cellText(pick(row, 'fiche')); if (fiche) p.records.push({ kind: 'checklist', category: 'fiche_poste', title: `Fiche de poste : ${fiche.replace(/\s+/g, ' ').slice(0, 150)}`, status: okStatus(fiche) || 'ok' });
+            const ger = cellText(pick(row, 'gerant')); if (ger) p.records.push({ kind: 'checklist', category: 'signature_gerant', title: `Signature du gérant : ${ger}`, status: okStatus(ger) || 'a_discuter' });
+            const pc = cellText(pick(row, 'computer')); if (pc) p.records.push({ kind: 'equipment', category: 'ordinateur', title: `Ordinateur : ${pc.slice(0, 150)}`, status: 'remis' });
+            const tel = cellText(pick(row, 'phone_pro')); if (tel) p.records.push({ kind: 'equipment', category: 'telephone', title: `Téléphone : ${tel.slice(0, 150)}`, status: 'remis' });
+            const other = cellText(pick(row, 'other_equipment')); if (other) p.records.push({ kind: 'equipment', category: 'autre', title: other.slice(0, 200), status: 'remis' });
+            const disc = cellText(pick(row, 'discipline')); if (disc) p.records.push({ kind: 'note', category: 'suivi', title: 'Discipline et suivi (repris du tableau)', details: disc });
+            const rem = cellText(pick(row, 'remark')); if (rem) p.records.push({ kind: 'note', category: 'remarque', title: 'Remarque (reprise du tableau)', details: rem });
+            const ot = Number(cellText(pick(row, 'overtime')).replace(',', '.')); if (ot) p.overtime_hours = ot;
+          }
+        }
+      }
+      const list = [...people.values()];
+      if (!list.length) throw bad('Aucune colonne « Nom & Prénom » trouvée dans le classeur');
+      for (const p of list) {
+        // Salarié parti sans date d'embauche dans le registre : créé pour l'historique, entrée à compléter
+        if (!p.employee_id && !p.fields.start_date && p.departed && p.fields.exit_date) {
+          p.fields.start_date = p.fields.exit_date; p.start_unknown = true;
+          p.warnings.push("Salarié parti : date d'embauche inconnue, à compléter dans sa fiche");
+        }
+        if (!p.employee_id && !p.fields.start_date) p.warnings.push("Date d'embauche absente : salarié non créé (complétez le tableau ou créez-le à la main)");
+        if (p.fields.contract_type && p.fields.contract_type !== 'CDI' && !p.fields.end_date && !p.employee_id) p.warnings.push('Date de fin absente pour ce contrat');
+      }
+      const token = crypto.randomBytes(12).toString('hex');
+      plans.set(token, { at: Date.now(), company_id: companyId, user_id: req.user.id, list });
+      audit(req, 'import.suivi.preview', { sheets: seen, people: list.length });
+      res.json({
+        token, sheets: seen,
+        summary: {
+          people: list.length, create: list.filter((p) => !p.employee_id && p.fields.start_date).length, update: list.filter((p) => p.employee_id).length,
+          skipped: list.filter((p) => !p.employee_id && !p.fields.start_date).length, records: list.reduce((s, p) => s + p.records.length, 0),
+          departures: list.filter((p) => p.departed).length,
+        },
+        rows: list.map((p) => ({
+          name: `${p.first_name} ${p.last_name}`, action: p.employee_id ? 'mise à jour' : p.fields.start_date ? 'création' : 'ignoré',
+          fields: Object.keys(p.fields), records: p.records.length, departed: Boolean(p.departed), sheets: [...p.sheets], warnings: p.warnings,
+        })),
+      });
+    } catch (err) { next(err); }
+  });
+
+  app.post('/api/import/suivi/:token/apply', auth, role('admin'), (req, res) => {
+    const plan = plans.get(req.params.token);
+    if (!plan || plan.company_id !== req.user.company_id) throw bad('Aperçu expiré : relancez l\'import');
+    plans.delete(req.params.token);
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+    let created = 0, updated = 0, records = 0;
+    const toolSet = new Set(tools(c.id));
+    db.exec('BEGIN');
+    try {
+      for (const p of plan.list) {
+        const f = { ...p.fields };
+        let id = p.employee_id;
+        if (!id) {
+          if (!f.start_date) continue;
+          const ct = f.contract_type || 'CDI';
+          const end = f.end_date || (ct !== 'CDI' ? f.exit_date || null : null);
+          const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id, contract_type, start_date, end_date, weekly_hours, mutuelle, active)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`, c.id, p.first_name, p.last_name, f.job_title || null, f.department || null, f.site_id || null,
+          ct === 'CDI' || end ? ct : 'CDI', f.start_date, end, f.weekly_hours || 35, f.mutuelle || 'a_traiter');
+          id = Number(r.lastInsertRowid); created++;
+          if (p.start_unknown) insertRecord(c.id, id, { kind: 'note', category: 'import', title: "Date d'embauche à compléter (non indiquée dans le registre des départs)", status: null, date: null, due_date: null, details: null, document_id: null }, req.user.id);
+        } else updated++;
+        const allowed = ['job_title', 'department', 'site_id', 'contract_type', 'start_date', 'end_date', 'weekly_hours', 'mutuelle', 'pole', 'birth_date',
+          'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes'];
+        const keys = allowed.filter((k) => f[k] !== undefined);
+        if (keys.length) q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => f[k]), id);
+        if (p.departed && f.exit_date && f.exit_date <= today) q.run('UPDATE employees SET active = 0, end_date = COALESCE(end_date, ?) WHERE id = ?', f.exit_date, id);
+        // Évite les doublons si le même classeur est importé deux fois
+        for (const r of p.records) {
+          if (q.get('SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = ? AND title = ? AND COALESCE(details, \'\') = COALESCE(?, \'\')', id, r.kind, r.title, r.details || null)) continue;
+          insertRecord(c.id, id, { category: null, status: null, date: null, due_date: null, details: null, document_id: null, ...r }, req.user.id);
+          if (r.kind === 'access') toolSet.add(r.title);
+          records++;
+        }
+        if (p.overtime_hours && c.overtime_mode === 'rcc' && !q.get("SELECT 1 FROM rcc_adjustments WHERE employee_id = ? AND note LIKE 'Reprise du tableau de suivi%'", id)) {
+          q.run('INSERT INTO rcc_adjustments (company_id, employee_id, date, minutes, note, created_by) VALUES (?,?,?,?,?,?)',
+            c.id, id, today, Math.round(p.overtime_hours * 60), 'Reprise du tableau de suivi (heures sup)', req.user.id);
+        }
+      }
+      q.run('UPDATE companies SET tools = ? WHERE id = ?', JSON.stringify([...toolSet]), c.id);
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'import.suivi.apply', { created, updated, records });
+    res.json({ created, updated, records });
+  });
+
+  // ---------- Documents en lot : un PDF par appel, rapproché d'après son nom ----------
+  const KIND_WORDS = [
+    ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
+    ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
+    ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
+    ['fin_contrat', /certificat de travail|solde|france travail|pole emploi|attestation employeur/], ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
+  ];
+  app.post('/api/import/document', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '15mb' }), (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
+    const filename = String(req.query.filename || '').slice(0, 200);
+    const clean = filename.replace(/\.pdf$/i, '').replace(/[_\-.]+/g, ' ');
+    const base = norm(clean), low = key(clean);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
+    let emp = req.query.employee_id ? ownEmployee(req, req.query.employee_id) : null;
+    let method = emp ? 'choisi' : null;
+    if (!emp) {
+      const byMat = emps.filter((e) => e.matricule && new RegExp(`(^|\\D)${e.matricule}(\\D|$)`).test(base));
+      const byName = emps.filter((e) => base.includes(norm(e.last_name)) && base.includes(norm(e.first_name)));
+      const byLast = emps.filter((e) => norm(e.last_name).length > 2 && new RegExp(`\\b${norm(e.last_name)}\\b`).test(base));
+      emp = byMat.length === 1 ? byMat[0] : byName.length === 1 ? byName[0] : byLast.length === 1 ? byLast[0] : null;
+      method = byMat.length === 1 ? 'matricule' : byName.length === 1 ? 'nom et prénom' : byLast.length === 1 ? 'nom' : null;
+    }
+    if (!emp) return res.status(200).json({ stored: false, filename, reason: 'Salarié non reconnu dans le nom du fichier : choisissez-le à la main.' });
+    const kind = req.query.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || 'autre';
+    const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
+    const period = pm ? `${pm[1]}-${pm[2]}` : null;
+    const title = filename.replace(/\.pdf$/i, '').slice(0, 120) || 'Document importé';
+    const id = storeDocument(req, emp.id, kind, period, title, buf);
+    audit(req, 'import.document', { employee_id: emp.id, kind, method });
+    res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method });
+  });
+}
+
+module.exports = { register, splitName, toDate };

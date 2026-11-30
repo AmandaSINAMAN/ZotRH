@@ -67,6 +67,8 @@ const ROUTES = {
   '#/ecarts': { label: 'Prévu / réalisé', roles: ['admin', 'manager'], view: viewAttendance },
   '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
+  '#/suivi': { label: 'Suivi RH', roles: ['admin'], view: viewSuivi },
+  '#/groupe': { label: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
   '#/variables': { label: 'Variables de paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Paie', roles: ['admin'], view: viewPaie },
   '#/virements': { label: 'Virements', roles: ['admin'], view: viewPayroll },
@@ -77,10 +79,18 @@ async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return viewAuth(); }
   const def = ME.user.role === 'employee' ? '#/badger' : '#/tableau';
-  const hash = ROUTES[location.hash] && ROUTES[location.hash].roles.includes(ME.user.role) ? location.hash : def;
+  const can = (r) => r.roles.includes(ME.user.role) && (!r.show || r.show());
+  const hash = ROUTES[location.hash] && can(ROUTES[location.hash]) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
   $('#topbar').hidden = false;
-  $('#nav').innerHTML = Object.entries(ROUTES).filter(([, r]) => r.roles.includes(ME.user.role))
+  // Sélecteur de société (compte ayant accès à plusieurs sociétés)
+  const cs = $('#cosel');
+  cs.hidden = (ME.companies || []).length < 2;
+  if (!cs.hidden) {
+    cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
+    cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
+  }
+  $('#nav').innerHTML = Object.entries(ROUTES).filter(([, r]) => can(r))
     .map(([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${r.label}${h === '#/ecarts' ? '<span class="nbadge" id="nb-ecarts" hidden></span>' : ''}</a>`).join('');
   if (ME.user.role !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => { const b = $('#nb-ecarts'); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }).catch(() => {});
@@ -1048,6 +1058,200 @@ async function viewVariables(v, period = currentPeriod()) {
   });
 }
 
+// ---------------- Suivi RH ----------------
+const CL_STATUS = { ok: '<span class="pill ok">fait</span>', dispense: '<span class="pill">dispense</span>', papier: '<span class="pill">papier</span>',
+  refus: '<span class="pill bad">refus</span>', a_discuter: '<span class="pill warn">à discuter</span>', justificatif: '<span class="pill warn">justificatif ?</span>',
+  a_faire: '<span class="pill warn">à faire</span>', non_concerne: '<span class="pill">non concerné</span>' };
+const POLES = { pedagogie: 'Pédagogie', hors_pedagogie: 'Hors pédagogie' };
+let SUIVI_TAB = 'liste';
+async function viewSuivi(v, openId) {
+  const tabs = [['liste', 'Salariés'], ['qualiopi', 'Synthèse Qualiopi'], ['departs', 'Départs'], ['import', 'Importer l\'historique']];
+  v.innerHTML = `<h1>Suivi RH</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === SUIVI_TAB ? '' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div><div id="sv"></div>`;
+  v.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { SUIVI_TAB = b.dataset.tab; viewSuivi(v); }));
+  const box = $('#sv');
+  if (openId) return suiviDossier(v, box, openId);
+  if (SUIVI_TAB === 'liste') {
+    const d = await api('GET', '/api/suivi');
+    box.innerHTML = `<div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Salarié</th><th>Service</th><th>Pôle</th><th>Contrat</th><th class="num">ETP</th><th>Intégration</th><th>Entretien pro.</th><th class="num">Matériel</th><th class="num">Formations</th><th></th></tr></thead>
+      <tbody>${d.rows.map((r) => `<tr><td><strong>${esc(r.last_name)}</strong> ${esc(r.first_name)}<small class="muted" style="display:block">${esc(r.job_title || '')}</small></td>
+        <td>${esc(r.department || '—')}</td><td>${POLES[r.pole] || '—'}</td><td>${CONTRACTS[r.contract_type]}${r.end_date ? `<small class="muted" style="display:block">fin ${fr(r.end_date)}</small>` : ''}</td>
+        <td class="num">${num(r.etp)}</td>
+        <td><div class="bar" title="${r.checklist.done}/${r.checklist.total}"><span style="width:${Math.round(r.checklist.done / r.checklist.total * 100)}%"></span></div><small class="muted">${r.checklist.done}/${r.checklist.total}</small></td>
+        <td>${r.interview.overdue ? `<span class="pill bad">en retard</span>` : `<small>${fr(r.interview.next)}</small>`}</td>
+        <td class="num">${r.equipment}</td><td class="num">${r.trainings}${r.trainings_expired ? ` <span class="pill bad">${r.trainings_expired} à renouveler</span>` : ''}</td>
+        <td><button class="ghost small" data-open="${r.id}">Dossier</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">Aucun salarié</td></tr>'}</tbody></table></div>
+      <p class="notice">Intégration : contrat, visite médicale, mutuelle, droit à l'image, règlement intérieur, fiche de poste, signature du gérant, bulletin électronique. Entretien professionnel tous les 2 ans (art. L6315-1), état des lieux à 6 ans.</p></div>`;
+    box.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => viewSuivi(v, b.dataset.open)));
+  } else if (SUIVI_TAB === 'qualiopi') {
+    const d = await api('GET', '/api/qualiopi');
+    box.innerHTML = `<div class="grid">
+        <div class="card"><div class="muted small">Effectif</div><div class="kpi">${d.headcount}</div><div class="small muted">${num(d.etp)} ETP · ${d.apprentices} apprenti(s)</div></div>
+        <div class="card"><div class="muted small">Pédagogie / hors pédagogie</div><div class="kpi">${d.pedagogie} / ${d.hors_pedagogie}</div><div class="small muted">formateurs : ${d.trainers.with_cv}/${d.trainers.count} CV, ${d.trainers.with_diploma}/${d.trainers.count} diplômes</div></div>
+        <div class="card"><div class="muted small">Entretiens professionnels en retard</div><div class="kpi" style="color:${d.interviews_overdue ? 'var(--danger)' : 'var(--ok)'}">${d.interviews_overdue}</div></div></div>
+      <div class="card row" style="justify-content:space-between"><span class="small muted">Synthèse au ${fr(d.generated_at)}, à présenter à l'auditeur (indicateurs 21 et 22 : compétences des intervenants et leur développement).</span>
+        <div class="row"><a href="/api/qualiopi?format=csv"><button type="button">Exporter le registre (CSV)</button></a><button type="button" class="ghost" onclick="window.print()">Imprimer</button></div></div>
+      <div class="card"><h2>Par service</h2><div class="table-wrap"><table><thead><tr><th>Service</th><th class="num">Effectif</th><th class="num">ETP</th><th class="num">Dont apprentissage</th></tr></thead><tbody>
+        ${d.departments.map((x) => `<tr><td>${esc(x.department)}</td><td class="num">${x.headcount}</td><td class="num">${num(x.etp)}</td><td class="num">${x.apprentices}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><h2>Formations à jour</h2>${Object.values(d.coverage).map((c) => `<div class="absent"><span>${esc(c.label)}</span><strong>${c.count} / ${d.headcount}</strong></div>`).join('')}
+        <h2>Sauveteurs secouristes par site</h2>${d.sites.map((x) => `<div class="absent"><span>${esc(x.site)}</span><span>${x.sst ? `<span class="pill ok">${x.sst} SST</span>` : '<span class="pill bad">aucun SST</span>'} <small class="muted">sur ${x.headcount}</small></span></div>`).join('')}</div>
+      <div class="card"><h2>Registre des compétences</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Service</th><th>Formations</th><th>CV</th><th>Diplôme</th><th>Dernier entretien</th></tr></thead><tbody>
+        ${d.people.map((p) => `<tr><td>${esc(p.name)}<small class="muted" style="display:block">${esc(p.job_title || '')}</small></td><td>${esc(p.department)}</td>
+          <td style="white-space:normal">${p.trainings.map((t) => `<span class="pill ${t.expired ? 'bad' : 'ok'}">${esc(t.title)}${t.date ? ` · ${fr(t.date)}` : ''}</span>`).join(' ') || '<span class="muted small">—</span>'}</td>
+          <td>${p.cv ? '✓' : (p.pole === 'pedagogie' ? '<span class="pill warn">manquant</span>' : '')}</td><td>${p.diploma ? '✓' : (p.pole === 'pedagogie' ? '<span class="pill warn">manquant</span>' : '')}</td>
+          <td>${p.interview_last ? fr(p.interview_last) : '—'}${p.interview_overdue ? ' <span class="pill bad">en retard</span>' : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+  } else if (SUIVI_TAB === 'departs') {
+    const d = await api('GET', '/api/departs');
+    box.innerHTML = `<div class="grid"><div class="card"><div class="muted small">Départs sur 12 mois</div><div class="kpi">${d.summary.last12}</div><div class="small muted">taux de rotation ${num(d.summary.turnover_pct)} %</div></div>
+      <div class="card"><div class="muted small">Motifs</div>${Object.entries(d.summary.by_reason).map(([k, n]) => `<div class="absent"><span>${esc(k)}</span><strong>${n}</strong></div>`).join('') || '<p class="muted small">—</p>'}</div></div>
+      <div class="card"><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Départ</th><th>Motif</th><th>À restituer</th><th>Accès à fermer</th><th>Documents de fin</th><th></th></tr></thead><tbody>
+      ${d.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.job_title || r.department || '')}</small></td><td>${fr(r.exit_date)}</td><td>${esc(r.exit_reason || '—')}${r.exit_notes ? `<small class="muted" style="display:block;white-space:normal">${esc(r.exit_notes)}</small>` : ''}</td>
+        <td style="white-space:normal">${r.to_return.map((x) => `<span class="pill warn">${esc(x)}</span>`).join(' ') || '<span class="pill ok">rien</span>'}</td>
+        <td style="white-space:normal">${r.to_close.map((x) => `<span class="pill warn">${esc(x)}</span>`).join(' ') || '<span class="pill ok">rien</span>'}</td>
+        <td style="white-space:normal">${r.docs_todo.map((x) => `<span class="pill warn">${esc(x)}</span>`).join(' ') || '<span class="pill ok">fait</span>'}</td>
+        <td><button class="ghost small" data-open="${r.id}">Dossier</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun départ enregistré</td></tr>'}</tbody></table></div></div>`;
+    box.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => viewSuivi(v, b.dataset.open)));
+  } else {
+    box.innerHTML = `<div class="card"><h2>1. Votre tableau de suivi (Excel)</h2>
+      <p class="muted small">Onglets reconnus : Salariés, Accès, Actions de compétences, Départs. Les colonnes sont reconnues d'après leur intitulé (Nom & Prénom, Département, Date d'embauche, Mutuelle, Droit à l'image…). Vous voyez un aperçu avant toute modification ; un même fichier peut être réimporté sans créer de doublon. Le fichier n'est pas conservé.</p>
+      <label class="ghost-file"><input type="file" id="ixls" accept=".xlsx" hidden><span class="btnlike">Choisir le fichier .xlsx</span></label><div id="ixres"></div></div>
+      <div class="card"><h2>2. Documents des salariés (PDF, en lot)</h2>
+      <p class="muted small">Sélectionnez plusieurs PDF à la fois (contrats, avenants, visites médicales, fiches de poste, diplômes, anciens bulletins…). Chaque fichier est rattaché au salarié reconnu dans son nom (matricule, ou nom et prénom) et classé d'après des mots-clés : « Contrat_HOARAU_Lea.pdf » va dans le coffre-fort de Léa Hoarau, rubrique Contrat.</p>
+      <label class="ghost-file"><input type="file" id="idocs" accept="application/pdf" multiple hidden><span class="btnlike">Choisir les PDF</span></label><div id="idres"></div></div>
+      <div class="card"><h2>3. Autres reprises</h2><ul class="small">
+        <li><strong>Anciens bulletins</strong> (un PDF par mois, tous salariés) : Coffre-fort → « Déposer les bulletins du mois ».</li>
+        <li><strong>DSN</strong> : Salariés → « Contrôler avec une DSN », pour vérifier contrats, dates et sorties.</li>
+        <li><strong>Soldes</strong> de congés et compteurs d'heures : dans la fiche de chaque salarié (solde CP) et « Ajuster le compteur ».</li></ul></div>`;
+    $('#ixls').addEventListener('change', async (ev) => {
+      const f = ev.target.files[0]; if (!f) return;
+      try {
+        const res = await fetch('/api/import/suivi', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+        const p = await res.json(); if (!res.ok) throw new Error(p.error);
+        $('#ixres').innerHTML = `<div class="alert info">Onglets lus : ${p.sheets.map(esc).join(', ')}. ${p.summary.create} salarié(s) à créer, ${p.summary.update} à mettre à jour, ${p.summary.departures} départ(s), ${p.summary.records} élément(s) de suivi${p.summary.skipped ? `, ${p.summary.skipped} ignoré(s)` : ''}.</div>
+          <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Action</th><th>Onglets</th><th class="num">Éléments</th><th>Points d'attention</th></tr></thead><tbody>
+          ${p.rows.map((r) => `<tr><td>${esc(r.name)}${r.departed ? ' <span class="pill">parti</span>' : ''}</td><td>${esc(r.action)}</td><td><small>${r.sheets.map(esc).join(', ')}</small></td><td class="num">${r.records}</td>
+            <td style="white-space:normal">${r.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`).join('')}</td></tr>`).join('')}</tbody></table></div>
+          <button id="ixgo">Importer ces données</button>`;
+        $('#ixgo').addEventListener('click', async () => { try { const r = await api('POST', `/api/import/suivi/${p.token}/apply`); toast(`${r.created} créé(s), ${r.updated} mis à jour, ${r.records} élément(s) repris`); SUIVI_TAB = 'liste'; viewSuivi(v); } catch (e) { toast(e.message); } });
+      } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+    });
+    $('#idocs').addEventListener('change', async (ev) => {
+      const files = [...ev.target.files]; if (!files.length) return;
+      const out = $('#idres'); out.innerHTML = '';
+      for (const f of files) {
+        try {
+          const res = await fetch(`/api/import/document?filename=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: f });
+          const r = await res.json(); if (!res.ok) throw new Error(r.error);
+          out.insertAdjacentHTML('beforeend', `<div class="alert ${r.stored ? 'info' : 'medium'}">${esc(f.name)}<small>${r.stored ? `→ ${esc(r.employee)} · ${esc(r.kind)} (reconnu par ${esc(r.method)})` : esc(r.reason)}</small></div>`);
+        } catch (e) { out.insertAdjacentHTML('beforeend', `<div class="alert high">${esc(f.name)}<small>${esc(e.message)}</small></div>`); }
+      }
+      ev.target.value = '';
+    });
+  }
+}
+
+async function suiviDossier(v, box, id) {
+  const d = await api('GET', `/api/suivi/${id}`);
+  const e = d.employee, L = d.labels;
+  const rec = (k) => d.records.filter((r) => r.kind === k);
+  const access = Object.fromEntries(rec('access').map((r) => [r.title, r]));
+  const tools = [...new Set([...d.tools, ...Object.keys(access)])];
+  const recForm = (kind, fields) => `<form class="recf grid" data-kind="${kind}">${fields}<div><button type="submit">Ajouter</button></div></form>`;
+  box.innerHTML = `<div class="card row" style="justify-content:space-between"><div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
+      <span class="small muted">${esc(e.job_title || '')} · ${esc(e.department || 'service ?')} · ${CONTRACTS[e.contract_type]} depuis le ${fr(e.start_date)}${e.end_date ? ` jusqu'au ${fr(e.end_date)}` : ''} · ${num(e.etp)} ETP${e.site_name ? ` · ${esc(e.site_name)}${e.site_siret ? ` (SIRET ${esc(e.site_siret)})` : ''}` : ''}${e.manager ? ` · responsable : ${esc(e.manager)}` : ''}</span></div>
+      <button class="ghost" id="back">← Retour</button></div>
+    <div class="grid2">
+    <div class="card"><h2>Informations de suivi</h2><form id="sif" class="grid">
+      <label>Service<input name="department" value="${esc(e.department || '')}" data-allow-empty="1"></label>
+      <label>Pôle<select name="pole"><option value="">—</option>${Object.entries(POLES).map(([k, l]) => `<option value="${k}" ${k === e.pole ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Date de naissance<input type="date" name="birth_date" value="${esc(e.birth_date || '')}" data-allow-empty="1"></label>
+      <label>Contact personnel<input name="personal_contact" value="${esc(e.personal_contact || '')}" data-allow-empty="1"></label>
+      <label>Visite médicale (date)<input type="date" name="medical_visit_date" value="${esc(e.medical_visit_date || '')}" data-allow-empty="1"></label>
+      <label>Droit à l'image<select name="image_rights"><option value="">—</option>${[['ok', 'Accepté'], ['refus', 'Refusé'], ['a_discuter', 'À discuter']].map(([k, l]) => `<option value="${k}" ${k === e.image_rights ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label style="grid-column:1/-1">Avantages (carte essence, véhicule, frais…)<input name="benefits" value="${esc(e.benefits || '')}" data-allow-empty="1"></label>
+      <div><button type="submit">Enregistrer</button></div></form></div>
+    <div class="card"><h2>Intégration et conformité (${d.checklist.done}/${d.checklist.total})</h2>
+      ${Object.entries(d.checklist.items).map(([k, st]) => `<div class="absent"><span>${esc(L.checklist[k] || k)}</span><span>${CL_STATUS[st] || esc(st)}
+        ${['contrat', 'medecine', 'reglement', 'fiche_poste', 'signature_gerant'].includes(k) && st !== 'ok' ? `<button class="ghost small" data-cl="${k}">Marquer fait</button>` : ''}</span></div>`).join('')}
+      <p class="small muted">Les étapes passent à « fait » automatiquement quand le document signé est déposé dans le coffre-fort.</p></div>
+    </div>
+    <div class="card"><h2>Matériel remis</h2>${rec('equipment').map((r) => `<div class="absent"><span>${esc(r.title)}${r.date ? ` <small class="muted">remis le ${fr(r.date)}</small>` : ''}</span><span>
+        <select data-rs="${r.id}">${[['remis', 'Remis'], ['a_restituer', 'À restituer'], ['restitue', 'Restitué']].map(([k, l]) => `<option value="${k}" ${k === (r.status || 'remis') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="ghost small" data-rd="${r.id}">Supprimer</button></span></div>`).join('') || '<p class="muted small">Aucun matériel enregistré.</p>'}
+      ${recForm('equipment', `<label>Matériel<input name="title" required placeholder="Ordinateur portable n°12, téléphone, badge, clés…"></label><label>Remis le<input type="date" name="date" value="${today()}"></label><input type="hidden" name="status" value="remis">`)}</div>
+    <div class="card"><h2>Accès aux outils</h2><div class="tools">${tools.map((t) => { const r = access[t]; const st = r?.status || 'non_attribue';
+      return `<button type="button" class="tool ${st}" data-tool="${esc(t)}" data-rid="${r?.id || ''}" data-st="${st}">${esc(t)}<small>${{ ouvert: 'ouvert', a_fermer: 'à fermer', ferme: 'fermé', non_attribue: '—' }[st] || esc(st)}</small></button>`; }).join('')}</div>
+      <p class="small muted">Cliquez pour passer : — → ouvert → fermé. Au départ, les accès ouverts passent « à fermer ».</p></div>
+    <div class="grid2">
+    <div class="card"><h2>Formations et compétences</h2>${rec('training').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong> <small class="muted">${esc(L.trainings[r.category]?.label || '')}${r.date ? ` · ${fr(r.date)}` : ''}</small>${r.details && r.details !== r.title ? `<small class="muted" style="display:block">${esc(r.details)}</small>` : ''}</span>
+        <span>${r.due ? `<span class="pill ${r.expired ? 'bad' : r.soon ? 'warn' : 'ok'}">${r.expired ? 'à renouveler' : 'valable'} jusqu'au ${fr(r.due)}</span>` : ''} <button class="ghost small" data-rd="${r.id}">×</button></span></div>`).join('') || '<p class="muted small">Aucune formation enregistrée.</p>'}
+      ${recForm('training', `<label>Type<select name="category">${Object.entries(L.trainings).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
+        <label>Intitulé<input name="title" required></label><label>Date<input type="date" name="date"></label><label>Organisme / remarque<input name="details"></label>`)}</div>
+    <div class="card"><h2>Entretiens</h2><p class="small ${d.interview.overdue ? 'bad-t' : 'muted'}">Prochain entretien professionnel : ${fr(d.interview.next)}${d.interview.overdue ? ' (en retard)' : ''}${d.interview.bilan6_due ? ` · état des lieux à 6 ans le ${fr(d.interview.bilan6_due)}` : ''}</p>
+      ${rec('interview').map((r) => `<div class="absent"><span><strong>${esc(L.interviews[r.category] || r.title)}</strong> <small class="muted">${fr(r.date)}</small>${r.details ? `<small class="muted" style="display:block;white-space:pre-line">${esc(r.details)}</small>` : ''}</span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucun entretien enregistré.</p>'}
+      ${recForm('interview', `<label>Type<select name="category">${Object.entries(L.interviews).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label>Date<input type="date" name="date" required value="${today()}"></label>
+        <label style="grid-column:1/-1">Compte rendu (souhaits d'évolution, formations envisagées…)<textarea name="details" rows="2"></textarea></label><input type="hidden" name="title" value="Entretien">`)}</div>
+    </div>
+    <div class="card"><h2>Notes RH et discipline <small class="muted">(visibles du seul service RH)</small></h2>${rec('note').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong>${r.date ? ` <small class="muted">${fr(r.date)}</small>` : ''}<small class="muted" style="display:block;white-space:pre-line">${esc(r.details || '')}</small></span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucune note.</p>'}
+      ${recForm('note', `<label>Objet<select name="category"><option value="suivi">Point de suivi</option><option value="felicitations">Félicitations</option><option value="rappel">Rappel à l'ordre</option><option value="avertissement">Avertissement</option><option value="autre">Autre</option></select></label>
+        <label>Titre<input name="title" required></label><label>Date<input type="date" name="date" value="${today()}"></label><label style="grid-column:1/-1">Détail<textarea name="details" rows="2"></textarea></label>`)}</div>
+    <div class="card"><h2>Documents du coffre-fort (${d.documents.length})</h2>${d.documents.map((x) => `<div class="absent"><span>${esc(x.title)}</span><small class="muted">${esc(x.kind)} · ${fr(x.uploaded_at)}${x.action ? (x.action_done_at ? ' · signé' : ' · en attente de signature') : ''}</small></div>`).join('') || '<p class="muted small">Aucun document. Importez-les en lot dans l\'onglet « Importer l\'historique ».</p>'}</div>
+    <div class="card"><h2>Départ</h2>${e.exit_date ? `<p>Départ le <strong>${fr(e.exit_date)}</strong> — ${esc(e.exit_reason || '')}</p>${e.exit_notes ? `<p class="small muted">${esc(e.exit_notes)}</p>` : ''}
+      ${rec('checklist').filter((r) => r.category === 'fin_contrat').map((r) => `<div class="absent"><span>${esc(r.title)}</span>${r.status === 'ok' ? CL_STATUS.ok : `<button class="ghost small" data-done="${r.id}">Marquer fait</button>`}</div>`).join('')}`
+    : `<form id="depf" class="grid"><label>Date de départ<input type="date" name="exit_date" required></label>
+      <label>Motif<select name="exit_reason">${L.exit_reasons.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
+      <label style="grid-column:1/-1">Commentaire<input name="exit_notes" placeholder="Matériel remis, entretien de départ…"></label>
+      <div><button type="submit" class="danger">Enregistrer le départ</button></div></form><p class="small muted">Le matériel passe « à restituer », les accès « à fermer », et la liste des documents de fin de contrat est créée.</p>`}</div>`;
+  const reload = () => suiviDossier(v, box, id);
+  $('#back').addEventListener('click', () => viewSuivi(v));
+  onSubmit($('#sif'), async (x) => { await api('PUT', `/api/suivi/${id}`, x); toast('Dossier mis à jour'); reload(); });
+  box.querySelectorAll('.recf').forEach((f) => onSubmit(f, async (x) => { await api('POST', `/api/suivi/${id}/records`, { ...x, kind: f.dataset.kind }); toast('Ajouté'); reload(); }));
+  box.querySelectorAll('[data-rd]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cet élément ?')) return; await api('DELETE', `/api/suivi/records/${b.dataset.rd}`); reload(); }));
+  box.querySelectorAll('[data-rs]').forEach((s) => s.addEventListener('change', async () => { await api('PUT', `/api/suivi/records/${s.dataset.rs}`, { status: s.value }); toast('Statut mis à jour'); }));
+  box.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', async () => { await api('PUT', `/api/suivi/records/${b.dataset.done}`, { status: 'ok' }); reload(); }));
+  box.querySelectorAll('[data-cl]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/suivi/${id}/records`, { kind: 'checklist', category: b.dataset.cl, title: L.checklist[b.dataset.cl], status: 'ok', date: today() }); reload(); }));
+  box.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', async () => {
+    const next = { non_attribue: 'ouvert', ouvert: 'ferme', a_fermer: 'ferme', ferme: 'ouvert' }[b.dataset.st] || 'ouvert';
+    if (b.dataset.rid) await api('PUT', `/api/suivi/records/${b.dataset.rid}`, { status: next, date: today() });
+    else await api('POST', `/api/suivi/${id}/records`, { kind: 'access', title: b.dataset.tool, status: next, date: today() });
+    reload();
+  }));
+  if ($('#depf')) onSubmit($('#depf'), async (x) => { if (!confirm('Enregistrer le départ de ce salarié ?')) return; await api('POST', `/api/suivi/${id}/depart`, x); toast('Départ enregistré'); reload(); });
+}
+
+// ---------------- Groupe (plusieurs sociétés) ----------------
+async function viewGroupe(v) {
+  const [ov, acc] = await Promise.all([api('GET', '/api/group/overview').catch((e) => ({ error: e.message })), ME.user.role === 'admin' ? api('GET', '/api/group/access').catch(() => null) : null]);
+  v.innerHTML = `<h1>Groupe${ov.group ? ` — ${esc(ov.group.name)}` : ''}</h1>
+    ${ov.error ? `<div class="card">${esc(ov.error)}</div>` : `
+    <div class="grid">
+      <div class="card"><div class="muted small">Effectif du groupe</div><div class="kpi">${ov.totals.headcount}</div><div class="small muted">${num(ov.totals.etp)} ETP · ${ov.totals.apprentices} apprenti(s)</div></div>
+      ${ov.regions.map((r) => `<div class="card"><div class="muted small">${esc(r.region)}</div><div class="kpi">${r.headcount}</div><div class="small muted">${r.companies} société(s) · ${num(r.etp)} ETP${r.cost ? ` · coût ${euros(r.cost * 100)}` : ''}</div></div>`).join('')}
+    </div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Société</th><th>Secteur</th><th class="num">Établissements</th><th class="num">Effectif</th><th class="num">ETP</th><th class="num">Apprentis</th><th class="num">Fins de CDD (45 j)</th><th class="num">Départs 12 mois</th><th class="num">À valider</th><th class="num">Visites méd. à faire</th><th>Dernière paie</th><th></th></tr></thead><tbody>
+      ${ov.companies.map((c) => `<tr><td><strong>${esc(c.name)}</strong>${c.siren ? `<small class="muted" style="display:block">SIREN ${esc(c.siren)}</small>` : ''}</td><td>${esc(c.region || '—')}</td><td class="num">${c.sites}</td>
+        <td class="num">${c.headcount}</td><td class="num">${num(c.etp)}</td><td class="num">${c.apprentices}</td><td class="num">${c.cdd_ending ? `<span class="pill warn">${c.cdd_ending}</span>` : 0}</td><td class="num">${c.departures_12m}</td>
+        <td class="num">${c.pending_leaves + c.pending_time ? `<span class="pill warn">${c.pending_leaves + c.pending_time}</span>` : 0}</td><td class="num">${c.medical_todo ? `<span class="pill warn">${c.medical_todo}</span>` : 0}</td>
+        <td>${c.payroll ? `${monthLabel(c.payroll.period)}<small class="muted" style="display:block">coût ${euros(c.payroll.cost * 100)}</small>` : '<span class="muted small">—</span>'}</td>
+        <td>${ME.companies.some((m) => m.company_id === c.id) && c.id !== ME.company.id ? `<button class="ghost small" data-go="${c.id}">Ouvrir</button>` : c.id === ME.company.id ? '<span class="pill">active</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
+      <p class="notice">${ov.viewer ? 'Vue gérant : lecture seule, consolidée sur toutes les sociétés du groupe. La gestion reste aux administrateurs de chaque société.' : 'Vue des sociétés que vous administrez.'} Chaque société (SIREN) garde sa paie, sa DSN et ses registres séparés.</p></div>`}
+    ${ME.user.role === 'admin' ? `<div class="grid2"><div class="card"><h2>Ajouter une société au groupe</h2>
+      <p class="small muted">Pour une société sous un autre SIREN (ex. filiale en France). Un nouvel établissement de la même société (même SIREN) s'ajoute dans Paramètres → Sites, avec son SIRET.</p>
+      <form id="ncf" class="grid"><label>Raison sociale<input name="name" required></label><label>SIRET du siège<input name="siret" inputmode="numeric" pattern="\\d{14}"></label>
+        <label>Secteur de gestion<input name="region" placeholder="France, Réunion…" list="regions"></label><datalist id="regions"><option>Réunion</option><option>France</option></datalist><div><button type="submit">Créer la société</button></div></form></div>
+    <div class="card"><h2>Accès par société</h2>
+      ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill ok">gérant (tout le groupe)</span> <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
+      ${acc.rows.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
+      <form id="gaf" class="grid"><label>E-mail<input type="email" name="email" required></label><label>Mot de passe provisoire (nouveau compte)<input name="password" minlength="10" data-allow-empty="1"></label>
+        <label>Rôle<select name="role"><option value="admin">Administrateur RH de la société</option><option value="manager">Responsable</option><option value="gerant">Gérant (vue de tout le groupe)</option></select></label>
+        <label>Société<select name="company_id">${acc.companies.map((c) => `<option value="${c.id}" ${c.id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><div><button type="submit">Donner l'accès</button></div></form>` : ''}</div></div>` : ''}`;
+  v.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', async () => { await api('POST', '/api/session/company', { company_id: Number(b.dataset.go) }); ME = null; location.hash = ''; router(); }));
+  if ($('#ncf')) onSubmit($('#ncf'), async (d) => { await api('POST', '/api/companies', d); toast('Société ajoutée au groupe'); ME = null; router(); });
+  if ($('#gaf')) onSubmit($('#gaf'), async (d) => { await api('POST', '/api/group/access', { ...d, company_id: Number(d.company_id) }); toast('Accès donné'); viewGroupe(v); });
+  v.querySelectorAll('[data-rmv]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rmv), role: 'gerant' }); viewGroupe(v); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-rma]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rma), company_id: Number(b.dataset.co) }); viewGroupe(v); } catch (e) { toast(e.message); } }));
+}
+
 // ---------------- Paie ----------------
 const VAR_LABELS = {
   overtime_25: 'Heures sup à 25 % (h)', overtime_50: 'Heures sup à 50 % (h)', complementary: 'Heures complémentaires (h)',
@@ -1239,7 +1443,8 @@ async function viewSettings(v) {
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
-      <label>SIRET<input name="siret" value="${esc(c.siret)}"></label>
+      <label>SIRET du siège<input name="siret" value="${esc(c.siret)}"></label>
+      <label>Secteur de gestion (groupe)<input name="region" value="${esc(c.region || '')}" placeholder="Réunion, France…" data-allow-empty="1"></label>
       <label>IBAN du compte qui paie les salaires ${c.iban_masked ? `(actuel : ${esc(c.iban_masked)})` : ''}<input name="iban" autocomplete="off" placeholder="${c.iban_masked ? 'Laisser vide pour conserver' : 'FR76…'}"></label>
       <label>BIC<input name="bic" value="${esc(c.bic)}"></label>
       <label>Fin de période de paie (jour)<input type="number" min="1" max="28" name="period_end_day" value="${c.period_end_day}"></label>
@@ -1248,14 +1453,15 @@ async function viewSettings(v) {
       <label>Géolocalisation au badgeage<select name="geoloc_mode">${[['required', 'Obligatoire'], ['optional', 'Facultative'], ['off', 'Désactivée']].map(([k, l]) => `<option value="${k}" ${k === c.geoloc_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div><button type="submit">Enregistrer</button></form>
     <p class="notice">Avant d'activer la géolocalisation : informez chaque salarié par écrit, inscrivez le traitement au registre RGPD et consultez le CSE s'il existe. La position n'est lue qu'au moment du badgeage.</p></div>
-    <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
-      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucun site</td></tr>'}</tbody></table></div>
+    <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>SIRET</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
+      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.siret || '—')}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun site</td></tr>'}</tbody></table></div>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
         <label>Adresse<input name="address"></label>
         <label>Latitude<input name="lat" required inputmode="decimal" placeholder="-20.8957"></label>
         <label>Longitude<input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
         <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
+        <label>SIRET de l'établissement<input name="siret" inputmode="numeric" pattern="\d{14}" title="14 chiffres" data-allow-empty="1"></label>
       </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
   if (c.bank_connect_available) {
     api('GET', '/api/bank/providers').then((list) => {

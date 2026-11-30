@@ -20,6 +20,9 @@ const R = require('./lib/reunion');
 const attendance = require('./routes/attendance');
 const field = require('./routes/field');
 const paie = require('./routes/paie');
+const suivi = require('./routes/suivi');
+const importer = require('./routes/importer');
+const groupe = require('./routes/groupe');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -81,9 +84,15 @@ function createApp(db, opts = {}) {
 
   function auth(req, res, next) {
     const t = req.cookies.zotrh_session;
-    const row = t && q.get(`SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+    const row = t && q.get(`SELECT u.*, s.expires_at, s.company_id AS active_company FROM sessions s JOIN users u ON u.id = s.user_id
                              WHERE s.token = ?`, t);
     if (!row || row.expires_at < new Date().toISOString()) return next(new HttpError(401, 'Non connecté'));
+    // Société active (compte ayant accès à plusieurs sociétés) : rôle et fiche salarié propres à cette société
+    if (row.active_company && row.active_company !== row.company_id) {
+      const m = q.get('SELECT * FROM memberships WHERE user_id = ? AND company_id = ?', row.id, row.active_company);
+      if (m) { row.home_company_id = row.company_id; row.company_id = m.company_id; row.role = m.role; row.employee_id = m.employee_id; }
+    }
+    row.session_token = t;
     req.user = row;
     next();
   }
@@ -103,6 +112,7 @@ function createApp(db, opts = {}) {
         R.localDate(new Date()));
       const u = q.run(`INSERT INTO users (company_id, employee_id, email, password_hash, role)
                        VALUES (?,?,?,?, 'admin')`, c.lastInsertRowid, e.lastInsertRowid, email, hashPassword(password));
+      q.run("INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?, 'admin', ?)", u.lastInsertRowid, c.lastInsertRowid, e.lastInsertRowid);
       db.exec('COMMIT');
       startSession(res, u.lastInsertRowid);
       res.status(201).json({ ok: true });
@@ -139,6 +149,8 @@ function createApp(db, opts = {}) {
       user: { id: req.user.id, email: req.user.email, role: req.user.role },
       employee: e ? publicEmployee(e, false) : null,
       company: publicCompany(c, req.user.role === 'admin'),
+      companies: q.all('SELECT m.company_id, m.role, co.name, co.region FROM memberships m JOIN companies co ON co.id = m.company_id WHERE m.user_id = ? ORDER BY co.region, co.name', req.user.id),
+      group_viewer: Boolean(c.group_id && q.get('SELECT 1 FROM group_viewers WHERE user_id = ? AND group_id = ?', req.user.id, c.group_id)),
     });
   });
 
@@ -163,7 +175,7 @@ function createApp(db, opts = {}) {
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
-      qr_mode: c.qr_mode, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
+      qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
     };
     if (full) {
@@ -185,6 +197,7 @@ function createApp(db, opts = {}) {
     if (b.geoloc_mode && !['required', 'optional', 'off'].includes(b.geoloc_mode)) throw bad('Mode de géolocalisation inconnu');
     const endDay = b.period_end_day ?? c.period_end_day;
     if (!(endDay >= 1 && endDay <= 28)) throw bad('Fin de période : jour entre 1 et 28');
+    if (b.region !== undefined) q.run('UPDATE companies SET region = ? WHERE id = ?', b.region ? String(b.region).slice(0, 60) : null, c.id);
     q.run(`UPDATE companies SET name=?, siret=?, iban_enc=?, bic=?, period_end_day=?, variables_cutoff_day=?,
            geoloc_mode=?, ot_tier1_hours=? WHERE id=?`,
       b.name || c.name, b.siret ?? c.siret, ibanEnc, (b.bic || c.bic || '').toUpperCase() || null,
@@ -239,20 +252,22 @@ function createApp(db, opts = {}) {
     const lat = Number(b.lat), lng = Number(b.lng), r = Number(b.radius_m ?? 150);
     if (!(lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180)) throw bad('Coordonnées invalides');
     if (!(r >= 30 && r <= 2000)) throw bad('Rayon entre 30 et 2000 m');
-    return { name: b.name, address: b.address || null, lat, lng, r };
+    const siret = b.siret ? String(b.siret).replace(/\s/g, '') : null;
+    if (siret && !/^\d{14}$/.test(siret)) throw bad('SIRET de l\'établissement : 14 chiffres');
+    return { name: b.name, address: b.address || null, lat, lng, r, siret };
   }
 
   app.post('/api/sites', auth, role('admin'), (req, res) => {
     const s = validateSite(req.body || {});
-    const r = q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m) VALUES (?,?,?,?,?,?)',
-      req.user.company_id, s.name, s.address, s.lat, s.lng, s.r);
+    const r = q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m, siret) VALUES (?,?,?,?,?,?,?)',
+      req.user.company_id, s.name, s.address, s.lat, s.lng, s.r, s.siret);
     res.status(201).json(q.get('SELECT * FROM sites WHERE id = ?', r.lastInsertRowid));
   });
 
   app.put('/api/sites/:id', auth, role('admin'), (req, res) => {
     const s = validateSite(req.body || {});
-    const r = q.run('UPDATE sites SET name=?, address=?, lat=?, lng=?, radius_m=? WHERE id=? AND company_id=?',
-      s.name, s.address, s.lat, s.lng, s.r, req.params.id, req.user.company_id);
+    const r = q.run('UPDATE sites SET name=?, address=?, lat=?, lng=?, radius_m=?, siret=? WHERE id=? AND company_id=?',
+      s.name, s.address, s.lat, s.lng, s.r, s.siret, req.params.id, req.user.company_id);
     if (!r.changes) throw new HttpError(404, 'Site introuvable');
     res.json(q.get('SELECT * FROM sites WHERE id = ?', req.params.id));
   });
@@ -369,8 +384,9 @@ function createApp(db, opts = {}) {
     if (!email || !password || password.length < 10) throw bad('E-mail et mot de passe (10 caractères min.) obligatoires');
     if (q.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad('Adresse déjà utilisée');
     if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un compte');
-    q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)',
+    const nu = q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)',
       req.user.company_id, e.id, email, hashPassword(password), r);
+    q.run('INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?,?,?)', nu.lastInsertRowid, req.user.company_id, r, e.id);
     audit(req, 'account.create', { employee_id: e.id, role: r });
     res.status(201).json({ ok: true });
   });
@@ -952,6 +968,8 @@ function createApp(db, opts = {}) {
   const DOC_KINDS = {
     bulletin: 'Bulletin de paie', contrat: 'Contrat de travail', avenant: 'Avenant', medecine: 'Médecine du travail (attestation de suivi)',
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
+    fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
+    entretien: 'Entretien professionnel / annuel', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
     d.action, d.action_done_at, d.sha256`;
@@ -1314,6 +1332,9 @@ function createApp(db, opts = {}) {
       VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, employeeId, kind, period, title, key, buf.length, sha256(buf), req.user.id);
     return Number(r.lastInsertRowid);
   }
+  const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock });
+  groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
+  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
   paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });
 
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });

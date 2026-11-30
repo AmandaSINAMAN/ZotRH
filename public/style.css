@@ -187,3 +187,23 @@ table.att-grid td.attc { min-width: 84px; padding: 6px; } table.att-grid button.
 .go { display: block; font-size: .8rem; margin-top: 2px; } .go a { font-weight: 600; }
 .alert.place { text-align: left; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .place-f legend { color: var(--warn); } }
+
+/* Suivi RH */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
+.grid2 > .card { margin: 0 0 16px; }
+.bar { width: 90px; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+.bar span { display: block; height: 100%; background: var(--ok); }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.tool { display: inline-flex; flex-direction: column; align-items: flex-start; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: .88rem; cursor: pointer; }
+.tool small { font-size: .72rem; color: var(--muted); }
+.tool.ouvert { border-color: var(--ok); background: var(--foret-soft); } .tool.ouvert small { color: var(--ok); font-weight: 600; }
+.tool.a_fermer { border-color: var(--danger); background: var(--bordeaux-soft); } .tool.a_fermer small { color: var(--danger); font-weight: 600; }
+.tool.ferme { opacity: .7; }
+.recf { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+textarea { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+/* Sélecteur de société */
+.cosel { width: auto; max-width: 240px; padding: 6px 10px; background: #2a2220; color: #fff; border: 1px solid #6b5a52; border-radius: 8px; }
+@media print { .topbar, .tabs, button, .recf { display: none !important; } }
+nav a { padding: 6px 8px; font-size: .93rem; }
+.cosel { max-width: 190px; }

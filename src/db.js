@@ -265,6 +265,45 @@ CREATE TABLE IF NOT EXISTS payslips (
   UNIQUE (employee_id, period)
 );
 
+-- Dossier de suivi : matériel, accès aux outils, formations, entretiens, notes RH, étapes d'intégration
+CREATE TABLE IF NOT EXISTS employee_records (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('equipment','access','training','interview','note','checklist')),
+  title TEXT NOT NULL,
+  category TEXT,
+  status TEXT,
+  date TEXT,
+  due_date TEXT,
+  details TEXT,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_records_emp ON employee_records(employee_id, kind);
+
+-- Groupe de sociétés (SIREN différents) et accès d'un même compte à plusieurs sociétés
+CREATE TABLE IF NOT EXISTS groups (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS memberships (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('admin','manager','employee')),
+  employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+  PRIMARY KEY (user_id, company_id)
+);
+-- Gérant : vue consolidée en lecture seule sur toutes les sociétés du groupe
+CREATE TABLE IF NOT EXISTS group_viewers (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, group_id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -345,6 +384,24 @@ function migrate(db) {
   add('employees', 'cadre', 'INTEGER NOT NULL DEFAULT 0');
   add('employees', 'pas_rate', 'REAL');
   add('employees', 'classification', 'TEXT');
+  // Suivi salarié (dossier RH, Qualiopi, départ)
+  add('employees', 'pole', 'TEXT'); // 'pedagogie' ou 'hors_pedagogie'
+  add('employees', 'birth_date', 'TEXT');
+  add('employees', 'personal_contact', 'TEXT');
+  add('employees', 'benefits', 'TEXT'); // carte essence, véhicule, frais kilométriques…
+  add('employees', 'image_rights', 'TEXT'); // 'ok', 'refus', 'a_discuter'
+  add('employees', 'exit_date', 'TEXT');
+  add('employees', 'exit_reason', 'TEXT');
+  add('employees', 'exit_notes', 'TEXT');
+  add('companies', 'tools', 'TEXT'); // outils dont on suit les accès (JSON)
+  add('sites', 'siret', 'TEXT');
+  // Multi-sociétés : groupe de sociétés, société active de la session
+  add('companies', 'group_id', 'INTEGER REFERENCES groups(id) ON DELETE SET NULL');
+  add('companies', 'region', 'TEXT'); // secteur de gestion (ex. Réunion, France)
+  add('sessions', 'company_id', 'INTEGER');
+  // Chaque compte a au moins l'accès à sa société d'origine
+  db.exec(`INSERT OR IGNORE INTO memberships (user_id, company_id, role, employee_id)
+    SELECT id, company_id, role, employee_id FROM users`);
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
