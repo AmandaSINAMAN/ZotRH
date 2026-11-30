@@ -64,7 +64,8 @@ const ROUTES = {
   '#/coffre': { label: 'Coffre-fort', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mutuelle': { label: 'Ma mutuelle', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
-  '#/equipe': { label: 'Actualités', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
+  '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, badge: 'nb-comm' },
+  '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
@@ -85,7 +86,7 @@ async function router() {
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return viewAuth(); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/equipe', '#/organigramme'];
+  const VIEWER = ['#/groupe', '#/equipe', '#/affichage', '#/organigramme'];
   const def = viewerOnly ? '#/groupe' : ME.user.role === 'employee' ? '#/badger' : '#/tableau';
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
@@ -98,7 +99,8 @@ async function router() {
     cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
-  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h)), hash);
+  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false), ROUTES[hash].parent || hash);
+  api('GET', '/api/affichage').then((x) => setBadge('nb-comm', x.to_ack)).catch(() => {});
   if (ME.user.role !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
@@ -790,7 +792,7 @@ const nl2br = (t) => esc(t).replace(/\n/g, '<br>');
 async function viewTeam(v) {
   const mgr = ME.user.role !== 'employee';
   const [posts, sites] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : []]);
-  v.innerHTML = `<h1>Équipe</h1>
+  v.innerHTML = `${commTabs('fil')}
     ${mgr ? `<div class="card"><h2>Nouvelle publication</h2><form id="pf2"><div class="grid">
       <label>Type<select name="kind">${Object.entries(POST_KINDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
       <label>Titre<input name="title" required maxlength="150"></label>
@@ -1883,5 +1885,90 @@ async function viewMutuelleRh(v) {
   $('#mnf').addEventListener('change', async (ev) => {
     const file = ev.target.files[0]; if (!file) return;
     try { const res = await fetch(`/api/mutuelle/notice?title=${encodeURIComponent(file.name.replace(/\.pdf$/i, ''))}`, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Notice déposée'); viewMutuelleRh(v); } catch (e) { toast(e.message); }
+  });
+}
+
+/* ---------- Communauté : fil d'actualité et affichage ---------- */
+function commTabs(active) {
+  return `<h1>Communauté</h1><div class="tabs">
+    <a href="#/equipe" class="btnlike ${active === 'fil' ? '' : 'ghost'}">Fil d'actualité</a>
+    <a href="#/affichage" class="btnlike ${active === 'affichage' ? '' : 'ghost'}">Affichage et documents internes<span class="nbadge" id="nb-aff" hidden></span></a></div>`;
+}
+
+async function viewAffichage(v) {
+  const a = await api('GET', '/api/affichage');
+  const admin = ME.user.role === 'admin';
+  const docRow = (d) => `<div class="absent"><span><strong>${esc(d.title)}</strong> <small class="muted">mis en ligne le ${fr(d.uploaded_at)}</small>
+      ${d.ack_required ? (d.acked_at ? `<span class="pill ok">lu le ${fr(d.acked_at)}</span>` : '<span class="pill bad">à lire</span>') : ''}
+      ${admin && d.ack_required ? `<button type="button" class="linkbtn" data-acks="${d.id}">${d.ack_count}/${d.ack_total} prise(s) de connaissance</button>` : ''}</span>
+    <span class="row"><button class="ghost small" data-fdl="${d.id}">Lire</button>
+      ${d.ack_required && !d.acked_at ? `<button class="small" data-fack="${d.id}">J'ai pris connaissance</button>` : ''}
+      ${admin ? `<label class="ghost-file small"><input type="file" accept="application/pdf" hidden data-frep="${d.id}" data-title="${esc(d.title)}"><span class="btnlike ghost small">Nouvelle version</span></label><button class="ghost small" data-farch="${d.id}">Retirer</button>` : ''}</span></div>`;
+  const infos = a.items.filter((x) => x.kind === 'info'), docs = a.items.filter((x) => x.kind === 'document');
+  const pill = (s) => ({ ok: '<span class="pill ok">à jour</span>', manquant: '<span class="pill bad">à compléter</span>', non_concerne: '<span class="pill">non concerné</span>' }[s]);
+  const meta = (x) => admin ? `<small class="muted" style="display:block">${esc(x.content)} · ${x.mode === 'affichage' ? 'affichage dans les locaux' : 'communication par tout moyen'} · ${x.min > 1 ? `à partir de ${x.min} salariés` : 'dès le 1er salarié'}${x.ref ? ` · ${esc(x.ref)}` : ''}${x.verify ? ' · <em>à vérifier</em>' : ''}${x.note ? `<br>${esc(x.note)}` : ''}</small>` : '';
+  v.innerHTML = `${commTabs('affichage')}
+    ${admin ? `<div class="card"><h2>Affichage obligatoire : ${a.missing ? `<span class="pill bad">${a.missing} élément(s) à compléter</span>` : '<span class="pill ok">complet</span>'}</h2>
+      <p class="small">Effectif pris en compte : <strong>${a.headcount} salarié(s)</strong>. Renseignez une fois les coordonnées ci-dessous : elles sont consultables par tous dans ZotRH et reprises sur le <strong>panneau à imprimer</strong> pour vos locaux (Nord, Ouest, Sud).
+      Les mentions « à vérifier » sont à confirmer sur la <a href="${esc(a.official)}" target="_blank" rel="noopener">fiche officielle Service-Public</a>.</p>
+      <button type="button" id="panneau">Imprimer le panneau d'affichage (PDF)</button></div>` : `<div class="card"><p class="small">Les informations et documents que l'entreprise met à votre disposition. Les documents marqués « à lire » demandent votre confirmation de lecture.</p>
+      <button type="button" class="ghost" id="panneau">Télécharger le panneau d'affichage (PDF)</button></div>`}
+    <div class="card"><h2>Contacts et informations utiles</h2>
+      ${admin ? `<form id="aff-info">${infos.map((x) => `<fieldset class="affset"><legend>${esc(x.label)} ${pill(x.status)}</legend>${meta(x)}
+          <div class="grid">${x.fields.map(([k, l]) => `<label>${esc(l)}<input data-ik="${x.key}" data-if="${k}" value="${esc(x.values[k] || '')}" maxlength="600"></label>`).join('')}</div></fieldset>`).join('')}
+        <button type="submit">Enregistrer</button></form>`
+      : infos.map((x) => `<div class="affinfo"><strong>${esc(x.label)}</strong>${x.fields.map(([k, l]) => x.values[k] ? `<div>${x.fields.length > 1 ? `<span class="muted">${esc(l)} : </span>` : ''}${esc(x.values[k])}</div>` : '').join('')}</div>`).join('') || '<p class="muted">Rien pour le moment.</p>'}</div>
+    ${!admin && !docs.length ? '' : `<div class="card"><h2>Documents à porter à la connaissance des salariés</h2>
+      ${docs.map((x) => (admin || x.docs.length) ? `<div class="affdoc"><div class="row" style="justify-content:space-between"><strong>${esc(x.label)}</strong>${admin ? pill(x.status) : ''}</div>${meta(x)}
+        ${x.docs.map(docRow).join('')}
+        ${admin ? `<label class="ghost-file small"><input type="file" accept="application/pdf" hidden data-fup="${x.key}" data-title="${esc(x.label)}"><span class="btnlike ghost small">${x.docs.length ? 'Ajouter un document' : 'Déposer le PDF'}</span></label>` : ''}</div>` : '').join('')}</div>`}
+    <div class="card"><h2>Autres documents internes <small class="muted">(chartes, notes de service, livret d'accueil…)</small></h2>
+      ${a.others.map(docRow).join('') || '<p class="muted small">Aucun document.</p>'}
+      ${admin ? `<form id="aff-up" class="grid" style="margin-top:10px"><label>Titre<input name="title" required maxlength="150" placeholder="ex. Charte informatique"></label>
+        <label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
+        <label class="row small"><input type="checkbox" name="ack" style="width:auto" checked> Demander « J'ai pris connaissance »</label><div><button type="submit">Mettre en ligne</button></div></form>` : ''}</div>`;
+  setBadge('nb-aff', a.to_ack);
+  const upload = async (file, params) => {
+    const res = await fetch(`/api/affichage/files?${new URLSearchParams(params)}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+    if (!res.ok) throw new Error((await res.json()).error);
+    toast('Document mis en ligne'); viewAffichage(v);
+  };
+  $('#panneau').addEventListener('click', () => download('/api/affichage/panneau.pdf', 'affichage-obligatoire.pdf').catch((e) => toast(e.message)));
+  v.querySelectorAll('[data-fdl]').forEach((b) => b.addEventListener('click', () => download(`/api/affichage/files/${b.dataset.fdl}`, 'document.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-fack]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/api/affichage/files/${b.dataset.fack}/ack`); toast('Merci, lecture confirmée'); viewAffichage(v); api('GET', '/api/affichage').then((x) => setBadge('nb-comm', x.to_ack)); } catch (e) { toast(e.message); }
+  }));
+  if (!admin) return;
+  v.querySelectorAll('[data-fup]').forEach((inp) => inp.addEventListener('change', () => {
+    const f = inp.files[0]; if (!f) return;
+    const title = prompt('Titre du document', inp.dataset.title); if (!title) return;
+    upload(f, { title, item: inp.dataset.fup, ack: confirm('Demander à chaque salarié de confirmer « J\'ai pris connaissance » ?') ? '1' : '0' }).catch((e) => toast(e.message));
+  }));
+  v.querySelectorAll('[data-frep]').forEach((inp) => inp.addEventListener('change', () => {
+    const f = inp.files[0]; if (!f) return;
+    const title = prompt('Titre de la nouvelle version', inp.dataset.title); if (!title) return;
+    upload(f, { title, replace: inp.dataset.frep, ack: '1' }).catch((e) => toast(e.message));
+  }));
+  v.querySelectorAll('[data-farch]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Retirer ce document de l\'affichage ? Les confirmations de lecture restent conservées.')) return;
+    await api('DELETE', `/api/affichage/files/${b.dataset.farch}`); viewAffichage(v);
+  }));
+  v.querySelectorAll('[data-acks]').forEach((b) => b.addEventListener('click', async () => {
+    const list = await api('GET', `/api/affichage/files/${b.dataset.acks}/acks`);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Prises de connaissance</h2>${list.map((x) => `<div class="absent"><span>${esc(x.name)}</span>${x.at ? `<span class="pill ok">${dateTime(x.at)}</span>` : '<span class="pill bad">pas encore</span>'}</div>`).join('')}
+      <button type="button" class="ghost" id="cx">Fermer</button></div>`;
+    document.body.appendChild(box); box.querySelector('#cx').addEventListener('click', () => box.remove());
+  }));
+  $('#aff-info').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const body = {};
+    v.querySelectorAll('[data-ik]').forEach((x) => { (body[x.dataset.ik] ||= {})[x.dataset.if] = x.value; });
+    try { await api('PUT', '/api/affichage/info', body); toast('Informations enregistrées'); viewAffichage(v); } catch (e) { toast(e.message); }
+  });
+  $('#aff-up').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const f = ev.target.file.files[0];
+    upload(f, { title: ev.target.elements.title.value, ack: ev.target.elements.ack.checked ? '1' : '0' }).catch((e) => toast(e.message));
   });
 }

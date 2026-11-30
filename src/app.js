@@ -27,6 +27,7 @@ const agenda = require('./routes/agenda');
 const dsnRoutes = require('./routes/dsn');
 const chat = require('./routes/chat');
 const mutuelle = require('./routes/mutuelle');
+const affichage = require('./routes/affichage');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1387,6 +1388,7 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
+  affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });

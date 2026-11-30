@@ -283,3 +283,12 @@ td.row > * + * { margin-left: 6px; }
 .mcase small { display: block; }
 .mcase.off { opacity: .55; cursor: not-allowed; }
 .mcase:has(input:checked) { border-color: var(--accent); background: var(--high); }
+/* Communauté › Affichage */
+.tabs a.btnlike { text-decoration: none; }
+.affset { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 4px; margin: 0 0 10px; }
+.affset legend { font-weight: 600; padding: 0 4px; }
+.affinfo { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.affinfo:last-child { border-bottom: 0; }
+.affdoc { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.affdoc:last-child { border-bottom: 0; }
+.tabs a.btnlike:not(.ghost) { background: var(--accent); color: var(--accent-ink); }

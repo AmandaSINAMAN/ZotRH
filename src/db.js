@@ -372,6 +372,15 @@ CREATE TABLE IF NOT EXISTS company_files (
   archived_at TEXT
 );
 
+-- « J'ai pris connaissance » d'un document affiché (règlement intérieur, charte…)
+CREATE TABLE IF NOT EXISTS company_file_acks (
+  file_id INTEGER NOT NULL REFERENCES company_files(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at TEXT NOT NULL,
+  ip TEXT,
+  PRIMARY KEY (file_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -477,6 +486,7 @@ function migrate(db) {
   add('companies', 'dsn_reference_enc', 'TEXT');
   add('companies', 'dsn_reference_info', 'TEXT');
   add('companies', 'mutuelle_info', 'TEXT'); // fiche de la mutuelle d'entreprise (JSON)
+  add('companies', 'affichage_info', 'TEXT'); // coordonnées à afficher (inspection, médecine…), JSON
   add('employees', 'dsn_identity_enc', 'TEXT'); // identité DSN saisie dans ZotRH (NIR, naissance, adresse), chiffrée
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));

@@ -30,6 +30,20 @@ const { createApp } = require('../src/app');
   // Paramètres de paie (fictifs, proches d'un organisme de formation réunionnais)
   await call('PUT', '/api/paie/settings', { address: '1 rue de la Démo, 97438 Sainte-Marie', ape: '8559A', at_rate: 1.25, lodeom_bareme: 'compétitivité',
     mutuelle_euros: 55.54, mutuelle_employer_pct: 50, prev_employer_pct: 0.97, prev_employee_pct: 0.97 });
+  // Affichage obligatoire (coordonnées fictives) et un document interne
+  await call('PUT', '/api/affichage/info', {
+    inspection: { nom: 'Inspection fictive, section 3', adresse: '1 rue de la Démo, 97400 Saint-Denis', telephone: '0262 00 00 02' },
+    medecine: { nom: 'Service de santé au travail (démo)', adresse: '2 rue de la Démo, 97490 Sainte-Clotilde', telephone: '0262 00 00 03' },
+    horaires: { horaires: 'Du lundi au vendredi, 8 h - 12 h et 13 h - 16 h. Repos hebdomadaire : samedi et dimanche.' },
+    conges: { periode: 'Du 1er mai au 31 octobre pour le congé principal', ordre: 'Selon la situation de famille et l\'ancienneté, communiqué un mois avant les départs' },
+  });
+  {
+    const { PDFDocument, StandardFonts } = require('pdf-lib');
+    const doc = await PDFDocument.create(); const font = await doc.embedFont(StandardFonts.Helvetica);
+    doc.addPage().drawText('Charte informatique (document de démonstration)', { x: 50, y: 780, size: 14, font });
+    const r = await fetch(base + '/api/affichage/files?title=Charte%20informatique&ack=1', { method: 'POST', headers: { 'Content-Type': 'application/pdf', Cookie: cookie }, body: Buffer.from(await doc.save()) });
+    if (!r.ok) throw new Error('affichage : ' + r.status);
+  }
   await call('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Démo Océan Indien', contrat: 'CS-2026-001', contact_phone: '0262 00 00 01', contact_email: 'adherents@mutuelle-demo.re',
     transmission_email: 'entreprises@mutuelle-demo.re', garanties: 'Hospitalisation : 100 % des frais réels\nOptique : 150 € tous les 2 ans\nDentaire : 200 % de la base de remboursement\nMédecine douce : 4 séances de 40 € par an',
     formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+28 € par mois à votre charge' }] });
