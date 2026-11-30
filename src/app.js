@@ -125,6 +125,19 @@ function createApp(db) {
     });
   });
 
+  // Information sur le bulletin électronique (art. D3243-7) : le salarié est informé, la date est
+  // enregistrée, et il peut choisir le papier à tout moment.
+  app.post('/api/me/ebulletin', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    const choice = (req.body || {}).choice;
+    if (!['electronic', 'paper'].includes(choice)) throw bad('Choix inconnu');
+    const now = new Date().toISOString();
+    q.run(`UPDATE employees SET ebulletin_info_at = COALESCE(ebulletin_info_at, ?), ebulletin_optout = ?,
+      ebulletin_choice_at = ? WHERE id = ?`, now, choice === 'paper' ? 1 : 0, now, req.user.employee_id);
+    audit(req, 'ebulletin.choice', { employee_id: req.user.employee_id, choice });
+    res.json(publicEmployee(ownEmployee(req, req.user.employee_id), false));
+  });
+
   // ---------- Entreprise ----------
   function publicCompany(c, full) {
     const out = {
@@ -701,7 +714,8 @@ function createApp(db) {
       let pages;
       try { pages = await extractPages(buf); } catch { throw bad('PDF illisible'); }
       if (pages.length > 500) throw bad('500 pages maximum par dépôt');
-      const emps = q.all('SELECT id, first_name, last_name, matricule, ebulletin_optout FROM employees WHERE company_id = ? AND active = 1', req.user.company_id);
+      const emps = q.all(`SELECT id, first_name, last_name, matricule, ebulletin_optout, ebulletin_info_at, start_date
+        FROM employees WHERE company_id = ? AND active = 1`, req.user.company_id);
       const id = token();
       fs.writeFileSync(vaultPath(`imports/${id}.bin`), encryptBuffer(buf), { mode: 0o600 });
       q.run('INSERT INTO imports (id, company_id, created_by, pages) VALUES (?,?,?,?)', id, req.user.company_id, req.user.id, pages.length);
@@ -711,7 +725,8 @@ function createApp(db) {
         import_id: id,
         period: periods[0] || null,
         pages: pages.map((p) => ({ page: p.page, ...matchPage(p.text, emps), period: findPeriod(p.text) })),
-        employees: emps.map((e) => ({ id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, ebulletin_optout: e.ebulletin_optout })),
+        employees: emps.map((e) => ({ id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule,
+          ebulletin_optout: e.ebulletin_optout, ebulletin_info_at: e.ebulletin_info_at, ebulletin_ready_from: ebulletinReadyFrom(e) })),
       });
     } catch (err) { next(err); }
   });
@@ -812,6 +827,10 @@ function createApp(db) {
       if (e.mutuelle === 'a_traiter' && e.contract_type !== 'STAGE') push('medium', 'Mutuelle : adhésion ou dispense à traiter', name, e.id);
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('medium', 'Dispense de mutuelle sans justificatif', name, e.id);
       if (!e.iban_enc && e.contract_type !== 'STAGE') push('low', 'IBAN manquant (virement impossible)', name, e.id);
+      if (e.ebulletin_optout) push('info', 'Bulletin de paie à remettre en papier', `${name} a choisi le papier`, e.id);
+      else if (!e.ebulletin_info_at && q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) {
+        push('low', 'Pas encore informé(e) du bulletin électronique', `${name} — l'information s'affichera à sa prochaine connexion`, e.id);
+      }
       const recent = punchesBetween(e.id, R.addDays(today, -14), R.addDays(today, -1));
       const an = pairPunches(recent).anomalies.length;
       if (an) push('medium', `${an} anomalie(s) de badgeage sur 14 jours`, name, e.id);
@@ -839,6 +858,16 @@ function createApp(db) {
     res.status(status).json({ error: status === 500 ? 'Erreur interne' : err.message });
   });
   return app;
+}
+
+/**
+ * Date à partir de laquelle le bulletin peut être remis électroniquement : immédiatement si le salarié
+ * a été informé à son embauche (dans les 7 jours), sinon un mois après l'information (art. D3243-7).
+ */
+function ebulletinReadyFrom(e) {
+  if (!e.ebulletin_info_at) return null;
+  const info = e.ebulletin_info_at.slice(0, 10);
+  return daysBetween(e.start_date, info) <= 7 ? info : addMonths(info, 1);
 }
 
 function daysBetween(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }

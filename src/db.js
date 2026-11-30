@@ -175,6 +175,9 @@ function migrate(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(employees)').all().map((c) => c.name));
   if (!cols.has('matricule')) db.exec('ALTER TABLE employees ADD COLUMN matricule TEXT');
   if (!cols.has('ebulletin_optout')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_optout INTEGER NOT NULL DEFAULT 0');
+  // Date à laquelle le salarié a été informé du bulletin électronique (écran de première connexion)
+  if (!cols.has('ebulletin_info_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_info_at TEXT');
+  if (!cols.has('ebulletin_choice_at')) db.exec('ALTER TABLE employees ADD COLUMN ebulletin_choice_at TEXT');
 }
 
 module.exports = { openDb };

@@ -76,6 +76,21 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
   r = await boss('GET', `/api/documents/${leaDocs[0].id}/file`);
   assert.equal(r.status, 404);
 
+  // Information et choix du bulletin électronique, date enregistrée, alerte RH
+  let me = (await noe('GET', '/api/me')).data;
+  assert.equal(me.employee.ebulletin_info_at, null);
+  let alerts = (await admin('GET', '/api/alerts')).data.map((a) => a.title + ' ' + a.detail).join(' | ');
+  assert.match(alerts, /Pas encore informé\(e\) du bulletin électronique Noé Técher/);
+  r = await noe('POST', '/api/me/ebulletin', { choice: 'paper' });
+  assert.equal(r.data.ebulletin_optout, 1);
+  assert.ok(r.data.ebulletin_info_at && r.data.ebulletin_choice_at);
+  const firstInfo = r.data.ebulletin_info_at;
+  r = await noe('POST', '/api/me/ebulletin', { choice: 'electronic' });
+  assert.equal(r.data.ebulletin_optout, 0);
+  assert.equal(r.data.ebulletin_info_at, firstInfo, "la date d'information initiale est conservée");
+  r = await boss('POST', '/api/me/ebulletin', { choice: 'maybe' });
+  assert.equal(r.status, 400);
+
   const all = (await admin('GET', '/api/documents?scope=all')).data;
   assert.equal(all.find((d) => d.id === leaDocs[0].id).first_viewed_at !== null, true, 'consultation tracée');
 

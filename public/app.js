@@ -74,6 +74,7 @@ async function router() {
   $('#cyclone').textContent = { vigilance: 'Vigilance cyclonique : restez informés des consignes de la Direction.',
     orange: 'Alerte orange cyclonique : déplacements limités, suivez les consignes de la Direction.',
     rouge: 'ALERTE ROUGE CYCLONIQUE : confinement obligatoire, sites fermés, badgeage suspendu.' }[lvl] || '';
+  if (ME.employee && !ME.employee.ebulletin_info_at) return viewEbulletinInfo($('#view'));
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
@@ -264,6 +265,28 @@ function shiftForm(v, data, sites, s) {
   });
 }
 
+// ---------------- Information bulletin électronique (première connexion) ----------------
+function viewEbulletinInfo(v) {
+  $('#nav').innerHTML = '';
+  v.innerHTML = `<div class="card" style="max-width:640px;margin:24px auto">
+    <h1>Vos bulletins de paie</h1>
+    <p><strong>${esc(ME.company.name)}</strong> vous remet vos bulletins de paie <strong>sous forme électronique</strong>, dans votre coffre-fort personnel ZotRH.</p>
+    <ul class="small" style="line-height:1.7">
+      <li>Vous seul(e) y avez accès, en plus du service RH qui les dépose. Vos bulletins sont chiffrés.</li>
+      <li>Vous pouvez les télécharger à tout moment. Ils restent disponibles 50 ans, ou jusqu'à vos 75 ans.</li>
+      <li><strong>Vous pouvez refuser</strong> et recevoir vos bulletins en papier, maintenant ou à tout moment, depuis l'onglet « Coffre-fort ».</li>
+    </ul>
+    <p class="muted small">Information prévue par l'article D3243-7 du Code du travail. La date de votre choix est enregistrée.</p>
+    <div class="row"><button id="eb-ok" class="secondary">J'ai compris, je reçois mes bulletins dans ZotRH</button>
+      <button id="eb-paper" class="ghost">Je préfère le papier</button></div></div>`;
+  const choose = async (choice) => {
+    try { ME.employee = await api('POST', '/api/me/ebulletin', { choice }); toast(choice === 'paper' ? 'Noté : vos bulletins vous seront remis en papier.' : 'Merci, votre choix est enregistré.'); router(); }
+    catch (e) { toast(e.message); }
+  };
+  $('#eb-ok').addEventListener('click', () => choose('electronic'));
+  $('#eb-paper').addEventListener('click', () => choose('paper'));
+}
+
 // ---------------- Coffre-fort ----------------
 function download(url, fallbackName) {
   return fetch(url).then(async (res) => {
@@ -285,11 +308,21 @@ async function viewVault(v) {
       <div class="card"><h2>Bulletins déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
     ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
       <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
+      <div class="alert ${ME.employee.ebulletin_optout ? 'medium' : 'info'} row" style="justify-content:space-between">
+        <div>${ME.employee.ebulletin_optout ? 'Vous avez choisi de recevoir vos bulletins <strong>en papier</strong>.' : 'Vous recevez vos bulletins <strong>dans ZotRH</strong>.'}
+          <small>Choix enregistré le ${dateTime(ME.employee.ebulletin_choice_at || ME.employee.ebulletin_info_at)}</small></div>
+        <button class="ghost" id="eb-switch">${ME.employee.ebulletin_optout ? 'Revenir au bulletin électronique' : 'Je préfère le papier'}</button></div>
       ${mine.map((d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
           ${/rectificatif/.test(d.title) ? '<span class="pill warn">rectificatif</span>' : ''}${d.first_viewed_at ? '' : '<span class="pill ok">nouveau</span>'}
           <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
         <button class="ghost" data-dl="${d.id}">Télécharger</button></div>`).join('') || '<p class="muted">Aucun document pour le moment.</p>'}
       </div>` : ''}`;
+  $('#eb-switch')?.addEventListener('click', async () => {
+    const paper = !ME.employee.ebulletin_optout;
+    if (paper && !confirm('Recevoir désormais vos bulletins de paie en papier ?')) return;
+    ME.employee = await api('POST', '/api/me/ebulletin', { choice: paper ? 'paper' : 'electronic' });
+    toast('Choix enregistré'); viewVault(v);
+  });
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
   if (!admin) return;
   loadAllDocs();
@@ -313,7 +346,12 @@ async function viewVault(v) {
       <div class="table-wrap"><table><thead><tr><th>Page</th><th>Salarié</th><th>Reconnu par</th></tr></thead><tbody>
       ${data.pages.map((p) => `<tr><td>${p.page}</td><td><select name="p${p.page}">${opts(p.employee_id)}</select></td>
         <td>${p.method === 'matricule' ? '<span class="pill ok">matricule</span>' : p.method === 'nom' ? '<span class="pill ok">nom et prénom</span>'
-          : `<span class="pill warn">${p.ambiguous ? 'plusieurs homonymes' : 'non reconnu'} : à choisir</span>`}</td></tr>`).join('')}
+          : `<span class="pill warn">${p.ambiguous ? 'plusieurs homonymes' : 'non reconnu'} : à choisir</span>`}
+          ${(() => { const e = data.employees.find((x) => x.id === p.employee_id); if (!e) return '';
+            if (e.ebulletin_optout) return ' <span class="pill bad">papier</span>';
+            if (!e.ebulletin_info_at) return ' <span class="pill warn">pas encore informé(e)</span>';
+            if (e.ebulletin_ready_from > today()) return ` <span class="pill warn">électronique possible à partir du ${fr(e.ebulletin_ready_from)}</span>`;
+            return ''; })()}</td></tr>`).join('')}
       </tbody></table></div>
       <p class="notice">Les salariés qui ont refusé le bulletin électronique (« papier ») ne recevront rien dans le coffre-fort : remettez-leur un bulletin papier. Le fichier déposé est effacé du serveur après la répartition.</p>
       <button type="submit">Distribuer dans les coffres-forts</button></form>`;
@@ -422,11 +460,12 @@ async function viewEmployees(v) {
   v.innerHTML = `<h1>Salariés</h1>
     ${admin ? '<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button></div><div id="form"></div>' : ''}
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>IBAN</th><th></th></tr></thead>
+      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th><th></th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}</td>
         <td>${esc(e.job_title || '')}</td><td>${esc(e.site_name || '—')}</td><td>${CONTRACTS[e.contract_type]}</td><td>${fr(e.end_date)}</td>
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
+        <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
         <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
         <td class="row"><button class="ghost" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost" data-e="${e.id}">Modifier</button>` : ''}</td></tr>`).join('')}</tbody>
     </table></div></div>`;
