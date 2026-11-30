@@ -56,24 +56,27 @@ function onSubmit(form, fn) {
 }
 
 // ---------------- Navigation ----------------
+// Rubriques du menu : un salarié garde un menu simple ; RH et responsables ont des menus déroulants.
 const ROUTES = {
-  '#/badger': { label: 'Badger', roles: ['admin', 'manager', 'employee'], view: viewPunch },
-  '#/planning': { label: 'Planning', roles: ['admin', 'manager', 'employee'], view: viewPlanning },
-  '#/temps': { label: 'Mon temps', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
-  '#/equipe': { label: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
-  '#/coffre': { label: 'Coffre-fort', roles: ['admin', 'manager', 'employee'], view: viewVault },
-  '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
-  '#/organigramme': { label: 'Organigramme', roles: ['admin', 'manager', 'employee'], view: viewOrg },
-  '#/ecarts': { label: 'Prévu / réalisé', roles: ['admin', 'manager'], view: viewAttendance },
-  '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
-  '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
-  '#/suivi': { label: 'Suivi RH', roles: ['admin'], view: viewSuivi },
-  '#/groupe': { label: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
-  '#/variables': { label: 'Variables de paie', roles: ['admin', 'manager'], view: viewVariables },
-  '#/paie': { label: 'Paie', roles: ['admin'], view: viewPaie },
-  '#/virements': { label: 'Virements', roles: ['admin'], view: viewPayroll },
-  '#/parametres': { label: 'Paramètres', roles: ['admin'], view: viewSettings },
+  '#/badger': { label: 'Badger', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
+  '#/temps': { label: 'Mon temps', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
+  '#/conges': { label: 'Congés et absences', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/coffre': { label: 'Coffre-fort', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
+  '#/equipe': { label: 'Actualités', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
+  '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
+  '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
+  '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
+  '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/variables': { label: 'Variables de paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
+  '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
+  '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
+  '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
+  '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
+const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
+const sectionOf = (r) => (typeof r.section === 'function' ? r.section(ME.user.role) : r.section);
 
 async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
@@ -90,10 +93,11 @@ async function router() {
     cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
-  $('#nav').innerHTML = Object.entries(ROUTES).filter(([, r]) => can(r))
-    .map(([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${r.label}${h === '#/ecarts' ? '<span class="nbadge" id="nb-ecarts" hidden></span>' : ''}</a>`).join('');
+  renderNav(Object.entries(ROUTES).filter(([, r]) => can(r)), hash);
   if (ME.user.role !== 'employee') {
-    api('GET', '/api/time-requests/count').then((c) => { const b = $('#nb-ecarts'); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }).catch(() => {});
+    api('GET', '/api/time-requests/count').then((c) => {
+      for (const id of ['nb-ecarts', 'nb-sec']) { const b = $('#' + id); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }
+    }).catch(() => {});
   }
   startRestWatcher();
   const lvl = ME.company.cyclone_level;
@@ -105,6 +109,37 @@ async function router() {
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
+
+/** Menu : liste simple s'il y a peu d'entrées, sinon rubriques déroulantes (au survol, au clic ou au clavier). */
+function renderNav(entries, hash) {
+  const nav = $('#nav');
+  const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${esc(r.label)}${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
+  nav.classList.toggle('grouped', entries.length > 8);
+  document.body.classList.toggle('nav-grouped', entries.length > 8);
+  if (entries.length <= 8) { nav.innerHTML = entries.map(link).join(''); return; }
+  nav.innerHTML = SECTIONS.map((sec) => {
+    const items = entries.filter(([, r]) => sectionOf(r) === sec);
+    if (!items.length) return '';
+    const active = items.some(([h]) => h === hash);
+    if (items.length === 1) return `<div class="nav-sec single">${link(items[0]).replace('class="', `class="nav-top `)}</div>`;
+    return `<div class="nav-sec ${active ? 'active' : ''}"><button type="button" class="nav-btn" aria-expanded="false">${esc(sec)}${items.some(([, r]) => r.badge) ? '<span class="nbadge" id="nb-sec" hidden></span>' : ''}</button>
+      <div class="nav-menu">${items.map(link).join('')}</div></div>`;
+  }).join('');
+  nav.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const sec = b.parentElement, open = !sec.classList.contains('open');
+    nav.querySelectorAll('.nav-sec.open').forEach((x) => { x.classList.remove('open'); x.querySelector('.nav-btn')?.setAttribute('aria-expanded', 'false'); });
+    sec.classList.toggle('open', open); b.setAttribute('aria-expanded', String(open));
+  }));
+}
+document.addEventListener('click', () => $('#nav').querySelectorAll('.nav-sec.open').forEach((x) => x.classList.remove('open')));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#nav').querySelectorAll('.nav-sec.open').forEach((x) => x.classList.remove('open')); });
+$('#menubtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = !document.body.classList.contains('menu-open');
+  document.body.classList.toggle('menu-open', open); $('#menubtn').setAttribute('aria-expanded', String(open));
+});
+window.addEventListener('hashchange', () => { document.body.classList.remove('menu-open'); $('#menubtn').setAttribute('aria-expanded', 'false'); });
 $('#logout').addEventListener('click', async () => { await api('POST', '/api/logout'); ME = null; location.hash = '#/connexion'; router(); });
 
 // ---------------- Connexion / création d'entreprise ----------------

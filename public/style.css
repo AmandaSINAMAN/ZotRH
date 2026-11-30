@@ -205,5 +205,34 @@ textarea { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; bo
 /* Sélecteur de société */
 .cosel { width: auto; max-width: 240px; padding: 6px 10px; background: #2a2220; color: #fff; border: 1px solid #6b5a52; border-radius: 8px; }
 @media print { .topbar, .tabs, button, .recf { display: none !important; } }
-nav a { padding: 6px 8px; font-size: .93rem; }
 .cosel { max-width: 190px; }
+
+/* Menu en rubriques */
+.menubtn { display: none; }
+nav.grouped { overflow: visible; gap: 2px; }
+.nav-sec { position: relative; }
+.nav-btn { background: transparent; color: #d9cfc7; border: 0; padding: 6px 11px; border-radius: 8px; font: inherit; cursor: pointer; white-space: nowrap; margin: 0; }
+.nav-btn::after { content: " ▾"; font-size: .75em; opacity: .8; }
+.nav-btn:hover, .nav-sec.open > .nav-btn { background: #2a2220; color: #fff; }
+.nav-sec.active > .nav-btn { background: var(--bordeaux); color: #fff; }
+.nav-menu { display: none; position: absolute; top: 100%; left: 0; min-width: 230px; padding: 6px; margin-top: 2px; background: var(--noir); border: 1px solid #3a2f2c; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.35); z-index: 10; }
+.nav-sec.open .nav-menu, .nav-sec:hover .nav-menu, .nav-sec:focus-within .nav-menu { display: flex; flex-direction: column; gap: 2px; }
+.nav-menu a { display: block; }
+@media (max-width: 900px) {
+  body.nav-grouped .menubtn { display: inline-flex; }
+  body.nav-grouped nav.grouped { display: none; order: 3; flex-basis: 100%; flex-direction: column; gap: 0; padding-bottom: 6px; }
+  body.nav-grouped.menu-open nav.grouped { display: flex; }
+  nav.grouped .nav-sec { position: static; }
+  nav.grouped .nav-btn { pointer-events: none; color: #a8968b; font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; padding: 12px 8px 2px; background: none !important; }
+  nav.grouped .nav-btn::after { content: ""; }
+  nav.grouped .nav-menu { display: flex !important; flex-direction: column; position: static; border: 0; box-shadow: none; background: transparent; padding: 0; margin: 0; min-width: 0; }
+  nav.grouped .nav-menu a, nav.grouped .nav-top { padding: 9px 10px; }
+  .cosel { order: 2; max-width: 150px; }
+}
+nav.grouped { align-items: center; }
+nav.grouped .nav-sec.single { display: flex; align-items: center; }
+nav.grouped .nav-top { padding: 6px 11px; line-height: inherit; }
+@media (max-width: 900px) {
+  nav.grouped .nav-sec.single { border-top: 1px solid #3a2f2c; margin-top: 6px; }
+  nav.grouped .nav-sec.single + .nav-sec.single { margin-top: 0; border-top: 0; }
+}
