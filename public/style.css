@@ -273,3 +273,13 @@ details { margin: 4px 0; } details summary { cursor: pointer; font-size: .9rem; 
 td.row { display: table-cell; white-space: nowrap; }
 td.row > * + * { margin-left: 6px; }
 .slipbtns { display: flex; gap: 6px; margin-top: 4px; } .slipbtns button { margin: 0; padding: 2px 8px; }
+/* Mutuelle */
+.prewrap { white-space: pre-wrap; }
+.mut-kpi { margin: 8px 0 4px; }
+.mcases { border: 0; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.mcases legend { font-weight: 600; margin-bottom: 4px; }
+.mcase { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.mcase input { width: auto; margin-top: 3px; }
+.mcase small { display: block; }
+.mcase.off { opacity: .55; cursor: not-allowed; }
+.mcase:has(input:checked) { border-color: var(--accent); background: var(--high); }

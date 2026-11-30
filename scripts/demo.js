@@ -30,6 +30,9 @@ const { createApp } = require('../src/app');
   // Paramètres de paie (fictifs, proches d'un organisme de formation réunionnais)
   await call('PUT', '/api/paie/settings', { address: '1 rue de la Démo, 97438 Sainte-Marie', ape: '8559A', at_rate: 1.25, lodeom_bareme: 'compétitivité',
     mutuelle_euros: 55.54, mutuelle_employer_pct: 50, prev_employer_pct: 0.97, prev_employee_pct: 0.97 });
+  await call('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Démo Océan Indien', contrat: 'CS-2026-001', contact_phone: '0262 00 00 01', contact_email: 'adherents@mutuelle-demo.re',
+    transmission_email: 'entreprises@mutuelle-demo.re', garanties: 'Hospitalisation : 100 % des frais réels\nOptique : 150 € tous les 2 ans\nDentaire : 200 % de la base de remboursement\nMédecine douce : 4 séances de 40 € par an',
+    formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+28 € par mois à votre charge' }] });
   const ids = [];
   for (const [i, [first_name, last_name, job_title, contract_type, end_date, site_id, iban]] of people.entries()) {
     const e = await call('POST', '/api/employees', { first_name, last_name, job_title, contract_type, end_date, site_id,

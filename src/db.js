@@ -334,6 +334,44 @@ CREATE TABLE IF NOT EXISTS dsn_exports (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Complémentaire santé : demandes d'affiliation ou de dispense signées par le salarié
+CREATE TABLE IF NOT EXISTS mutuelle_requests (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('affiliation','dispense')),
+  dispense_case TEXT,
+  effective_date TEXT,
+  coverage_until TEXT,
+  formula TEXT,
+  details_enc TEXT, -- ayants droit, organisme actuel, commentaire (chiffrés)
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','submitted','transmitted','cancelled')),
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  proof_document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  proof_valid_until TEXT,
+  submitted_at TEXT,
+  transmitted_at TEXT,
+  transmitted_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mutuelle_requests_emp ON mutuelle_requests(employee_id, status);
+
+-- Documents de l'entreprise (notice de mutuelle, affichage obligatoire, chartes…), chiffrés dans le coffre
+CREATE TABLE IF NOT EXISTS company_files (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  storage_key TEXT NOT NULL UNIQUE,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  meta TEXT,
+  uploaded_by INTEGER REFERENCES users(id),
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
+  archived_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -438,6 +476,7 @@ function migrate(db) {
   // DSN : référence (partie stable de la dernière DSN déposée, chiffrée : NIR, IBAN des organismes)
   add('companies', 'dsn_reference_enc', 'TEXT');
   add('companies', 'dsn_reference_info', 'TEXT');
+  add('companies', 'mutuelle_info', 'TEXT'); // fiche de la mutuelle d'entreprise (JSON)
   add('employees', 'dsn_identity_enc', 'TEXT'); // identité DSN saisie dans ZotRH (NIR, naissance, adresse), chiffrée
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));

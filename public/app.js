@@ -62,6 +62,7 @@ const ROUTES = {
   '#/temps': { label: 'Mon temps', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Congés et absences', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
   '#/coffre': { label: 'Coffre-fort', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/mutuelle': { label: 'Ma mutuelle', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Actualités', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
@@ -69,6 +70,7 @@ const ROUTES = {
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/variables': { label: 'Variables de paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
@@ -98,9 +100,8 @@ async function router() {
   }
   renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h)), hash);
   if (ME.user.role !== 'employee') {
-    api('GET', '/api/time-requests/count').then((c) => {
-      for (const id of ['nb-ecarts', 'nb-sec']) { const b = $('#' + id); if (b && c.pending) { b.textContent = c.pending; b.hidden = false; } }
-    }).catch(() => {});
+    api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
+    if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
   }
   startRestWatcher();
   setupChat();
@@ -151,6 +152,15 @@ async function setupChat() {
   form.addEventListener('submit', (ev) => { ev.preventDefault(); const t = form.q.value.trim(); if (t) { form.q.value = ''; ask(t); } });
 }
 
+/** Pastille de compteur d'une entrée du menu, reportée sur sa rubrique. */
+function setBadge(id, n) {
+  const b = $('#' + id); if (b) { b.textContent = n || ''; b.hidden = !n; }
+  document.querySelectorAll('[data-secbadge]').forEach((x) => {
+    const tot = x.dataset.secbadge.split(',').reduce((a, i) => a + (Number($('#' + i)?.textContent) || 0), 0);
+    x.textContent = tot; x.hidden = !tot;
+  });
+}
+
 /** Menu : liste simple s'il y a peu d'entrées, sinon rubriques déroulantes (au survol, au clic ou au clavier). */
 function renderNav(entries, hash) {
   const nav = $('#nav');
@@ -164,7 +174,7 @@ function renderNav(entries, hash) {
     if (!items.length) return '';
     const active = items.some(([h]) => h === hash);
     if (items.length === 1) return `<div class="nav-sec single">${link(items[0]).replace('class="', `class="nav-top `)}</div>`;
-    return `<div class="nav-sec ${active ? 'active' : ''}"><button type="button" class="nav-btn" aria-expanded="false">${esc(sec)}${items.some(([, r]) => r.badge) ? '<span class="nbadge" id="nb-sec" hidden></span>' : ''}</button>
+    return `<div class="nav-sec ${active ? 'active' : ''}"><button type="button" class="nav-btn" aria-expanded="false">${esc(sec)}${items.some(([, r]) => r.badge) ? `<span class="nbadge" data-secbadge="${items.filter(([, r]) => r.badge).map(([, r]) => r.badge).join(',')}" hidden></span>` : ''}</button>
       <div class="nav-menu">${items.map(link).join('')}</div></div>`;
   }).join('');
   nav.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', (e) => {
@@ -1732,3 +1742,146 @@ async function viewSettings(v) {
 }
 
 router();
+
+/* ---------- Mutuelle ---------- */
+const MUT_STATUS = { adherent: '<span class="pill ok">affilié(e)</span>', dispense: '<span class="pill warn">dispensé(e)</span>', a_traiter: '<span class="pill bad">réponse attendue</span>' };
+const MUT_REQ = { draft: 'brouillon', submitted: 'signée, en cours de transmission', transmitted: 'transmise à la mutuelle' };
+
+function mutuelleInfoCard(i) {
+  return `<div class="card"><h2>La mutuelle de l'entreprise</h2>
+    ${i.organisme ? `<p><strong>${esc(i.organisme)}</strong>${i.contrat ? ` <small class="muted">contrat n° ${esc(i.contrat)}</small>` : ''}</p>` : '<p class="muted">Le service RH n\'a pas encore renseigné la fiche de la mutuelle.</p>'}
+    ${i.cotisation_cents != null ? `<div class="grid mut-kpi"><div><div class="muted small">Cotisation mensuelle</div><strong>${euros(i.cotisation_cents)}</strong></div>
+      <div><div class="muted small">Payée par l'employeur (${num(i.employer_pct)} %)</div><strong>${euros(i.employer_share_cents)}</strong></div>
+      <div><div class="muted small">Votre part, retenue sur le bulletin</div><strong>${euros(i.employee_share_cents)}</strong></div></div>` : ''}
+    ${i.garanties ? `<h3>Garanties</h3><p class="prewrap">${esc(i.garanties)}</p>` : ''}
+    ${i.formulas.length ? `<h3>Formules</h3><ul>${i.formulas.map((f) => `<li>${esc(f.label)}${f.cost ? ` <small class="muted">${esc(f.cost)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+    <div class="row">${i.notice ? `<button class="ghost" id="mnotice">Notice d'information (PDF)</button>` : ''}
+      ${i.site_url ? `<a href="${esc(i.site_url)}" target="_blank" rel="noopener">Espace adhérent</a>` : ''}
+      ${i.contact_phone ? `<span class="small">📞 ${esc(i.contact_phone)}</span>` : ''}${i.contact_email ? `<span class="small">✉ ${esc(i.contact_email)}</span>` : ''}</div></div>`;
+}
+
+async function viewMutuelle(v) {
+  const m = await api('GET', '/api/mutuelle');
+  const pending = m.requests.find((r) => r.status === 'submitted');
+  v.innerHTML = `<h1>Ma mutuelle</h1>
+    ${mutuelleInfoCard(m.info)}
+    <div class="card"><h2>Ma situation : ${MUT_STATUS[m.status]}</h2>
+      ${m.requests.filter((r) => r.status !== 'draft').map((r) => `<div class="absent"><span><strong>${r.kind === 'affiliation' ? 'Demande d\'affiliation' : 'Demande de dispense'}</strong>
+          <small class="muted">signée le ${fr(r.submitted_at)} · ${MUT_REQ[r.status]}${r.proof_valid_until ? ` · valable jusqu'au ${fr(r.proof_valid_until)}` : ''}</small></span>
+          <span class="row">${r.document_id ? `<button class="ghost small" data-mdoc="${r.document_id}">Demande</button>` : ''}${r.proof_document_id ? `<button class="ghost small" data-mdoc="${r.proof_document_id}">Justificatif</button>` : ''}</span></div>`).join('')
+        || '<p class="muted small">Aucune demande pour le moment.</p>'}
+      ${m.status === 'a_traiter' ? '<div class="alert medium">La mutuelle d\'entreprise est obligatoire, sauf cas de dispense prévus par la loi. Choisissez ci-dessous : adhérer, ou demander une dispense avec votre justificatif.</div>' : ''}</div>
+    ${pending ? '<div class="card"><p>Votre demande est signée. Le service RH la transmet à la mutuelle : vous n\'avez plus rien à faire.</p></div>' : `<div class="card"><h2>${m.status === 'adherent' ? 'Ma situation change' : m.status === 'dispense' ? 'Je change d\'avis' : 'Ma réponse'}</h2>
+      <div class="tabs">${m.status !== 'adherent' ? '<button type="button" data-mk="affiliation">J\'adhère</button>' : ''}<button type="button" class="${m.status !== 'adherent' ? 'ghost' : ''}" data-mk="dispense">Je demande une dispense</button></div>
+      <form id="mf"></form></div>`}`;
+  $('#mnotice')?.addEventListener('click', () => download('/api/mutuelle/notice', 'notice-mutuelle.pdf').catch((e) => toast(e.message)));
+  v.querySelectorAll('[data-mdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.mdoc}/file`, 'mutuelle.pdf').catch((e) => toast(e.message))));
+  if (pending) return;
+  const form = $('#mf');
+  const show = (kind) => {
+    v.querySelectorAll('[data-mk]').forEach((b) => b.classList.toggle('ghost', b.dataset.mk !== kind));
+    form.dataset.kind = kind;
+    form.innerHTML = kind === 'affiliation' ? `
+      ${m.status === 'dispense' ? '<p class="small">Vous étiez dispensé(e) : vous pouvez adhérer à tout moment. Votre dispense prendra fin.</p>' : ''}
+      <div class="grid"><label>Date d'effet<input type="date" name="effective_date" value="${m.default_effective}" required></label>
+        ${m.info.formulas.length ? `<label>Formule<select name="formula">${m.info.formulas.map((f) => `<option>${esc(f.label)}</option>`).join('')}</select></label>` : ''}</div>
+      <h3>Ayants droit à couvrir <small class="muted">(facultatif, selon la formule)</small></h3><div id="mben"></div>
+      <button type="button" class="ghost small" id="maddb">+ Ajouter un ayant droit</button>
+      <label>Commentaire<input name="comment" maxlength="500"></label>
+      <button type="submit">Continuer vers la signature</button>`
+      : `${m.status === 'adherent' ? '<p class="small">En cours de contrat, une dispense n\'est possible que si votre situation change (par exemple : complémentaire santé solidaire, couverture par la mutuelle obligatoire de votre conjoint).</p>' : ''}
+      <fieldset class="mcases"><legend>Mon cas</legend>${m.cases.map((c) => `<label class="mcase ${c.unavailable ? 'off' : ''}"><input type="radio" name="dispense_case" value="${c.key}" ${c.unavailable ? 'disabled' : ''} required>
+        <span>${esc(c.label)}<small class="muted">${esc(c.ref)}${c.proof ? ' · justificatif obligatoire' : ' · sans justificatif'}${c.annual ? ' · à renouveler chaque année' : ''}${c.unavailable ? `<br>${esc(c.unavailable)}` : ''}</small></span></label>`).join('')}</fieldset>
+      <div class="grid"><label id="muntil" hidden><span></span><input type="date" name="coverage_until"></label>
+        <label>Organisme qui vous couvre déjà (facultatif)<input name="organisme_autre" maxlength="120"></label>
+        <label id="mproof" hidden>Justificatif (PDF ou photo)<input type="file" name="proof" accept="application/pdf,image/jpeg,image/png"></label></div>
+      <label>Commentaire<input name="comment" maxlength="500"></label>
+      <p class="small muted">En demandant une dispense, vous renoncez à la participation de l'employeur. Vous pourrez adhérer à tout moment.</p>
+      <button type="submit">Continuer vers la signature</button>`;
+    if (kind === 'affiliation') {
+      $('#maddb').addEventListener('click', () => $('#mben').insertAdjacentHTML('beforeend', `<div class="grid mbrow"><label>Lien<select data-b="relation">${Object.entries(m.relations).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Prénom<input data-b="first_name" required maxlength="60"></label><label>Nom<input data-b="last_name" required maxlength="60"></label><label>Né(e) le<input type="date" data-b="birth_date"></label></div>`));
+    } else {
+      form.querySelectorAll('[name=dispense_case]').forEach((r) => r.addEventListener('change', () => {
+        const c = m.cases.find((x) => x.key === r.value);
+        $('#muntil').hidden = !c.until; $('#muntil span').textContent = c.until || ''; form.coverage_until.required = Boolean(c.until);
+        $('#mproof').hidden = !c.proof; form.proof.required = c.proof;
+      }));
+    }
+  };
+  v.querySelectorAll('[data-mk]').forEach((b) => b.addEventListener('click', () => show(b.dataset.mk)));
+  show(m.status === 'adherent' ? 'dispense' : 'affiliation');
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+    try {
+      const kind = form.dataset.kind, body = { kind };
+      for (const el of form.elements) if (el.name && el.type !== 'file' && el.value && !(el.type === 'radio' && !el.checked)) body[el.name] = el.value;
+      if (kind === 'affiliation') body.beneficiaries = [...form.querySelectorAll('.mbrow')].map((row) => Object.fromEntries([...row.querySelectorAll('[data-b]')].map((x) => [x.dataset.b, x.value])));
+      const r = await api('POST', '/api/mutuelle/requests', body);
+      const file = form.proof?.files?.[0];
+      if (r.needs_proof && file) {
+        const res = await fetch(`/api/mutuelle/requests/${r.id}/proof`, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
+        if (!res.ok) { const e = await res.json(); await api('DELETE', `/api/mutuelle/requests/${r.id}`); throw new Error(e.error); }
+      }
+      mutuelleSign(v, r.id, kind);
+    } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+  });
+}
+
+function mutuelleSign(v, id, kind) {
+  const box = document.createElement('div');
+  box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>Signer ma demande ${kind === 'affiliation' ? "d'affiliation" : 'de dispense'}</h2>
+    <form id="msg"><label class="row small" style="align-items:flex-start"><input type="checkbox" name="consent" required style="width:auto;margin-top:3px">
+      <span>Je certifie l'exactitude de ces informations et je signe électroniquement cette demande. Cette signature a la même valeur que ma signature manuscrite.</span></label>
+      <label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
+      <div class="row"><button type="submit">Signer et envoyer au service RH</button><button type="button" class="ghost" id="mcx">Annuler</button></div></form></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#mcx').addEventListener('click', async () => { box.remove(); await api('DELETE', `/api/mutuelle/requests/${id}`).catch(() => {}); });
+  onSubmit(box.querySelector('#msg'), async (d) => {
+    await api('POST', `/api/mutuelle/requests/${id}/sign`, d);
+    box.remove(); toast('Demande signée : le service RH est prévenu. Une copie est dans votre coffre-fort.'); viewMutuelle(v);
+  });
+}
+
+async function viewMutuelleRh(v) {
+  const a = await api('GET', '/api/mutuelle/admin');
+  const s = a.settings, f = s.formulas || [];
+  setBadge('nb-mut', a.to_transmit.length);
+  v.innerHTML = `<h1>Mutuelle</h1>
+    <div class="card"><h2>À transmettre à la mutuelle (${a.to_transmit.length})</h2>
+      ${a.to_transmit.map((r) => `<div class="absent"><span><strong>${esc(r.last_name)} ${esc(r.first_name)}</strong> — ${r.kind === 'affiliation' ? `affiliation au ${fr(r.effective_date)}${r.formula ? `, formule ${esc(r.formula)}` : ''}` : `dispense : ${esc(r.case_label)}`}
+          <small class="muted">signée le ${fr(r.submitted_at)}${r.beneficiaries.length ? ` · ayants droit : ${r.beneficiaries.map((b) => `${esc(b.first_name)} ${esc(b.last_name)}${b.birth_date ? ` (${fr(b.birth_date)})` : ''}`).join(', ')}` : ''}${r.organisme_autre ? ` · couvert par ${esc(r.organisme_autre)}` : ''}${r.coverage_until ? ` · jusqu'au ${fr(r.coverage_until)}` : ''}${r.comment ? ` · « ${esc(r.comment)} »` : ''}</small></span>
+        <span class="row"><button class="ghost small" data-mdoc="${r.document_id}">Demande signée</button>${r.proof_document_id ? `<button class="ghost small" data-mdoc="${r.proof_document_id}">Justificatif</button>` : ''}<button class="small" data-mtx="${r.id}">Marquer transmis</button></span></div>`).join('') || '<p class="muted">Rien à transmettre.</p>'}
+      ${a.to_transmit.length && s.transmission_email ? `<p class="small">Envoyez les documents à <a href="mailto:${esc(s.transmission_email)}">${esc(s.transmission_email)}</a> (ou déposez-les sur l'espace entreprise de la mutuelle), puis cliquez sur « Marquer transmis ».</p>` : ''}</div>
+    <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th><th>À faire</th></tr></thead><tbody>
+      ${a.rows.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
+        <td><small>${e.request ? `${e.request.kind === 'dispense' ? esc(e.request.case_label) : 'Demande d\'affiliation'} · ${MUT_REQ[e.request.status]}${e.request.valid_until ? ` · jusqu'au ${fr(e.request.valid_until)}` : ''}` : '—'}</small></td>
+        <td>${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal;min-width:180px">⚠ ${esc(x)}</small>`).join('')}</td></tr>`).join('')}</tbody></table></div>
+      <p class="notice">Une dispense n'est valable qu'avec une demande écrite du salarié et, selon le cas, un justificatif. ZotRH signale les justificatifs à renouveler chaque année et les dispenses arrivées à échéance.</p></div>
+    <div class="card"><h2>Fiche de la mutuelle</h2>
+      <form id="msf"><div class="grid"><label>Organisme<input name="organisme" value="${esc(s.organisme || '')}" maxlength="120"></label><label>N° de contrat<input name="contrat" value="${esc(s.contrat || '')}" maxlength="60"></label>
+        <label>Téléphone<input name="contact_phone" value="${esc(s.contact_phone || '')}" maxlength="40"></label><label>E-mail (salariés)<input name="contact_email" value="${esc(s.contact_email || '')}" maxlength="120"></label>
+        <label>Espace adhérent (https://…)<input name="site_url" value="${esc(s.site_url || '')}" maxlength="300"></label><label>E-mail de transmission des dossiers<input name="transmission_email" value="${esc(s.transmission_email || '')}" maxlength="120"></label></div>
+        <label>Garanties (résumé affiché aux salariés)<textarea name="garanties" rows="4" maxlength="3000">${esc(s.garanties || '')}</textarea></label>
+        <h3>Formules</h3>${[0, 1, 2].map((i) => `<div class="grid"><label>Formule ${i + 1}<input data-fl="${i}" value="${esc(f[i]?.label || '')}" maxlength="80" placeholder="${['Salarié seul', 'Duo', 'Famille'][i]}"></label><label>Coût ou précision<input data-fc="${i}" value="${esc(f[i]?.cost || '')}" maxlength="80" placeholder="ex. +25 € par mois à votre charge"></label></div>`).join('')}
+        <h3>Dispenses prévues par l'acte de mise en place <small class="muted">(décision unilatérale ou accord)</small></h3>
+        ${a.acte_cases.map((c) => `<label class="row small"><input type="checkbox" data-acte="${c.key}" ${s.dispenses_acte.includes(c.key) ? 'checked' : ''} style="width:auto"> ${esc(c.label)}</label>`).join('')}
+        <p class="small muted">Les autres cas (C2S, contrat individuel en cours, mutuelle du conjoint, plusieurs employeurs, CDD de 3 mois maximum) sont ouverts de droit.</p>
+        <button type="submit">Enregistrer la fiche</button></form>
+      <div class="absent" style="margin-top:12px"><span><strong>Notice d'information</strong> ${a.info.notice ? `: ${esc(a.info.notice.title)}, déposée le ${fr(a.info.notice.uploaded_at)}` : ': aucune'}</span>
+        <label class="ghost-file"><input type="file" id="mnf" accept="application/pdf" hidden><span class="btnlike">${a.info.notice ? 'Remplacer' : 'Déposer la notice (PDF)'}</span></label></div>
+      <p class="small muted">La cotisation et la part employeur se règlent dans Paie › Bulletins de paie › Paramètres de paie${a.info.cotisation_cents != null ? ` (actuellement ${euros(a.info.cotisation_cents)}, dont ${num(a.info.employer_pct)} % employeur)` : ''}.</p></div>`;
+  v.querySelectorAll('[data-mdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.mdoc}/file`, 'mutuelle.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-mtx]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/mutuelle/requests/${b.dataset.mtx}/transmitted`); toast('Marqué transmis'); viewMutuelleRh(v); }));
+  onSubmit($('#msf'), async (d) => {
+    d.formulas = [0, 1, 2].map((i) => ({ label: $(`[data-fl="${i}"]`).value, cost: $(`[data-fc="${i}"]`).value })).filter((x) => x.label.trim());
+    d.dispenses_acte = [...v.querySelectorAll('[data-acte]')].filter((x) => x.checked).map((x) => x.dataset.acte);
+    await api('PUT', '/api/mutuelle/settings', d); toast('Fiche enregistrée'); viewMutuelleRh(v);
+  });
+  $('#mnf').addEventListener('change', async (ev) => {
+    const file = ev.target.files[0]; if (!file) return;
+    try { const res = await fetch(`/api/mutuelle/notice?title=${encodeURIComponent(file.name.replace(/\.pdf$/i, ''))}`, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Notice déposée'); viewMutuelleRh(v); } catch (e) { toast(e.message); }
+  });
+}
