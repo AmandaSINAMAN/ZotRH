@@ -1,0 +1,44 @@
+# ZotRH
+
+Logiciel RH pour les entreprises de La Réunion : badgeage géolocalisé, temps de travail, congés,
+éléments variables de paie, virement groupé des salaires et alertes RH. Une même installation sert
+plusieurs entreprises clientes, et chacune ne voit que ses propres données.
+
+## Démarrer
+
+```bash
+npm install
+node scripts/demo.js      # entreprise de démonstration (données fictives)
+npm start                 # http://localhost:3000
+npm test
+```
+
+Démo : `admin@demo.re` / `demo-zotrh-2026` (RH) ; `kevin@demo.re` (salarié, même mot de passe).
+Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé).
+
+## Ce que fait la version 0.1
+
+| Module | Détail |
+|---|---|
+| Badgeage | Bouton Arrivée/Départ sur téléphone. La position est lue au moment du badgeage, rapprochée du site le plus proche (rayon paramétrable), puis jetée : seuls le site, la distance et la précision sont conservés. Hors zone : badgeage accepté mais signalé. Mode obligatoire / facultatif / désactivé. |
+| Corrections | Un responsable peut ajouter un badgeage oublié, avec un motif obligatoire, tracé dans le journal d'audit. |
+| Temps | Totaux par semaine civile ; heures supplémentaires à 25 % puis 50 % (seuil paramétrable) ; heures complémentaires pour le temps partiel ; détection des oublis. |
+| Congés | Demande, validation, décompte en jours ouvrables (lundi au samedi, hors fériés), contrôle du solde. |
+| Variables de paie | Période paramétrable (26 → 25 par défaut), export CSV (séparateur `;`, décimales à virgule) pour le gestionnaire de paie. |
+| Virements | Saisie des nets à payer, génération d'un fichier SEPA pain.001.001.03 (catégorie SALA) à importer en virement groupé dans la banque. IBAN contrôlés (clé 97). |
+| Alertes RH | Fin de CDD/apprentissage/stage, visite d'information et de prévention (3 mois, 2 mois pour un apprenti), CDD sans motif, mutuelle à traiter ou dispense sans justificatif, IBAN manquant, anomalies de badgeage, congés en attente, jours fériés à venir. |
+| Spécificités Réunion | Fuseau UTC+4, jours fériés dont le 20 décembre, alerte cyclonique (bandeau ; badgeage suspendu en alerte rouge). |
+
+## Sécurité
+
+- IBAN chiffrés en AES-256-GCM (`ZOTRH_DATA_KEY`, 64 caractères hexadécimaux, obligatoire en production) ; jamais renvoyés en clair par l'API.
+- Mots de passe hachés (scrypt), session en cookie `HttpOnly` / `SameSite=Strict`, blocage après 5 échecs.
+- Rôles : salarié, responsable, administrateur RH. Toutes les requêtes sont filtrées par entreprise (test d'isolation inclus).
+
+## Ce qui reste à faire avant de vendre
+
+1. **Moteur de paie** : bulletins, cotisations, exonérations LODEOM, DSN. Deux voies : partenariat avec un moteur de paie existant (API), ou développement propre avec homologation des DSN sur net-entreprises et veille réglementaire permanente.
+2. **Virement « en un clic » sans fichier** : passer par un prestataire agréé d'initiation de paiement (DSP2) ou une banque proposant une API.
+3. **Juridique et RGPD** : contrat de sous-traitance (article 28) avec chaque client, hébergement dans l'UE, registre des traitements, analyse d'impact pour la géolocalisation, CGV et limites de responsabilité, mentions d'information des salariés.
+4. **Produit** : plannings, badge QR/NFC sur borne, application installable hors connexion, import des salariés, plusieurs conventions collectives, notifications e-mail/SMS, documents (contrats, attestations).
+5. **Exploitation** : PostgreSQL, sauvegardes, supervision, HTTPS, tests de charge, audit de sécurité.

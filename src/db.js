@@ -1,0 +1,132 @@
+'use strict';
+// Base SQLite (module natif node:sqlite). Toutes les tables métier portent
+// company_id : chaque entreprise cliente ne voit que ses propres données.
+
+const { DatabaseSync } = require('node:sqlite');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const SCHEMA = `
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS companies (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  siret TEXT,
+  iban_enc TEXT,
+  bic TEXT,
+  period_end_day INTEGER NOT NULL DEFAULT 25,
+  variables_cutoff_day INTEGER NOT NULL DEFAULT 24,
+  geoloc_mode TEXT NOT NULL DEFAULT 'required' CHECK (geoloc_mode IN ('required','optional','off')),
+  cyclone_level TEXT NOT NULL DEFAULT 'none' CHECK (cyclone_level IN ('none','vigilance','orange','rouge')),
+  ot_tier1_hours REAL NOT NULL DEFAULT 8,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sites (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  address TEXT,
+  lat REAL NOT NULL,
+  lng REAL NOT NULL,
+  radius_m INTEGER NOT NULL DEFAULT 150
+);
+
+CREATE TABLE IF NOT EXISTS employees (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  job_title TEXT,
+  department TEXT,
+  site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+  contract_type TEXT NOT NULL DEFAULT 'CDI' CHECK (contract_type IN ('CDI','CDD','APPRENTISSAGE','STAGE')),
+  cdd_reason TEXT,
+  start_date TEXT NOT NULL,
+  end_date TEXT,
+  weekly_hours REAL NOT NULL DEFAULT 35,
+  iban_enc TEXT,
+  bic TEXT,
+  medical_visit_date TEXT,
+  mutuelle TEXT NOT NULL DEFAULT 'a_traiter' CHECK (mutuelle IN ('a_traiter','adherent','dispense')),
+  mutuelle_proof INTEGER NOT NULL DEFAULT 0,
+  sst_trained INTEGER NOT NULL DEFAULT 0,
+  leave_balance_days REAL NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','manager','employee'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS punches (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('in','out')),
+  ts TEXT NOT NULL,
+  site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+  distance_m INTEGER,
+  accuracy_m INTEGER,
+  in_zone INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'app' CHECK (source IN ('app','correction')),
+  note TEXT,
+  created_by INTEGER REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_punches_emp_ts ON punches(employee_id, ts);
+
+CREATE TABLE IF NOT EXISTS leave_requests (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('CP','RECUP','SANS_SOLDE','MALADIE','AUTRE')),
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  days REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','refused','cancelled')),
+  comment TEXT,
+  decided_by INTEGER REFERENCES users(id),
+  decided_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS payroll_nets (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  net_cents INTEGER NOT NULL,
+  PRIMARY KEY (employee_id, period)
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL,
+  user_id INTEGER,
+  action TEXT NOT NULL,
+  detail TEXT,
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+function openDb(file) {
+  const target = file || process.env.ZOTRH_DB || path.join(__dirname, '..', 'data', 'zotrh.sqlite');
+  if (target !== ':memory:') fs.mkdirSync(path.dirname(target), { recursive: true });
+  const db = new DatabaseSync(target);
+  db.exec(SCHEMA);
+  return db;
+}
+
+module.exports = { openDb };

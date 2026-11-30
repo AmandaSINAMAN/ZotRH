@@ -1,0 +1,81 @@
+'use strict';
+// Calcul du temps de travail à partir des badgeages (entrée/sortie),
+// heures supplémentaires par semaine civile (lundi → dimanche).
+// Règle légale par défaut (art. L3121-36) : au-delà de 35 h, 8 premières
+// heures majorées de 25 %, suivantes de 50 %. Un accord ou la convention
+// collective peuvent prévoir d'autres taux : paramétrables par entreprise.
+
+const { localDate, addDays } = require('./reunion');
+
+/**
+ * Associe les badgeages « in » / « out » en intervalles.
+ * Une entrée sans sortie est signalée comme anomalie (oubli de badgeage).
+ */
+function pairPunches(punches) {
+  const sorted = [...punches].sort((a, b) => new Date(a.ts) - new Date(b.ts));
+  const intervals = [], anomalies = [];
+  let open = null;
+  for (const p of sorted) {
+    if (p.type === 'in') {
+      if (open) anomalies.push({ ts: open.ts, issue: 'Entrée sans sortie' });
+      open = p;
+    } else if (p.type === 'out') {
+      if (!open) { anomalies.push({ ts: p.ts, issue: 'Sortie sans entrée' }); continue; }
+      const minutes = Math.round((new Date(p.ts) - new Date(open.ts)) / 60000);
+      if (localDate(open.ts) !== localDate(p.ts)) {
+        anomalies.push({ ts: open.ts, issue: 'Badgeage sur deux jours : à vérifier' });
+      }
+      intervals.push({ start: open.ts, end: p.ts, minutes, date: localDate(open.ts) });
+      open = null;
+    }
+  }
+  if (open) anomalies.push({ ts: open.ts, issue: 'Entrée sans sortie' });
+  return { intervals, anomalies };
+}
+
+/** Lundi (YYYY-MM-DD) de la semaine contenant la date. */
+function weekStart(dateStr) {
+  const dow = new Date(dateStr + 'T00:00:00Z').getUTCDay(); // 0 = dimanche
+  return addDays(dateStr, dow === 0 ? -6 : 1 - dow);
+}
+
+/**
+ * Synthèse hebdomadaire.
+ * @param {Array} punches badgeages du salarié
+ * @param {number} contractHours durée hebdomadaire du contrat
+ * @param {{legal?:number, tier1Hours?:number}} rules
+ */
+function weeklySummary(punches, contractHours = 35, rules = {}) {
+  const legal = rules.legal ?? 35, tier1Hours = rules.tier1Hours ?? 8;
+  const { intervals, anomalies } = pairPunches(punches);
+  const weeks = new Map();
+  for (const it of intervals) {
+    const w = weekStart(it.date);
+    if (!weeks.has(w)) weeks.set(w, { week: w, minutes: 0, days: {} });
+    const wk = weeks.get(w);
+    wk.minutes += it.minutes;
+    wk.days[it.date] = (wk.days[it.date] || 0) + it.minutes;
+  }
+  const out = [];
+  for (const wk of [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week))) {
+    const hours = wk.minutes / 60;
+    const overLegal = Math.max(0, hours - legal);
+    // Temps partiel : heures au-delà du contrat et jusqu'à 35 h = heures complémentaires.
+    const complementary = Math.max(0, Math.min(hours, legal) - contractHours);
+    out.push({
+      week: wk.week,
+      weekEnd: addDays(wk.week, 6),
+      hours: round2(hours),
+      days: Object.fromEntries(Object.entries(wk.days).map(([d, m]) => [d, round2(m / 60)])),
+      overtime25: round2(Math.min(overLegal, tier1Hours)),
+      overtime50: round2(Math.max(0, overLegal - tier1Hours)),
+      complementary: round2(complementary),
+      deficit: round2(Math.max(0, contractHours - hours)),
+    });
+  }
+  return { weeks: out, anomalies };
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+module.exports = { pairPunches, weeklySummary, weekStart };

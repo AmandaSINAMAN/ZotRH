@@ -1,0 +1,379 @@
+'use strict';
+/* ZotRH — interface (sans framework). Tout texte venant du serveur passe par esc(). */
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fr = (d) => (d ? d.slice(0, 10).split('-').reverse().join('/') : '');
+const time = (ts) => new Date(ts).toLocaleTimeString('fr-FR', { timeZone: 'Indian/Reunion', hour: '2-digit', minute: '2-digit' });
+const dateTime = (ts) => new Date(ts).toLocaleString('fr-FR', { timeZone: 'Indian/Reunion', dateStyle: 'short', timeStyle: 'short' });
+const today = () => new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10);
+const hm = (min) => `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`;
+const num = (x) => (x ? String(x).replace('.', ',') : '0');
+const euros = (c) => (c / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+
+let ME = null;
+
+async function api(method, url, body) {
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  if (res.status === 401 && url !== '/api/me') { ME = null; location.hash = '#/connexion'; throw new Error('Session expirée'); }
+  const type = res.headers.get('content-type') || '';
+  const data = type.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(data.error || 'Erreur');
+  return data;
+}
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 4000);
+}
+
+function formData(form) {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    if (el.type === 'checkbox') o[el.name] = el.checked;
+    else if (el.value !== '' || el.dataset.allowEmpty) o[el.name] = el.type === 'number' ? Number(el.value) : el.value;
+  }
+  return o;
+}
+
+function onSubmit(form, fn) {
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type=submit]');
+    if (btn) btn.disabled = true;
+    try { await fn(formData(form)); } catch (err) { toast(err.message); } finally { if (btn) btn.disabled = false; }
+  });
+}
+
+// ---------------- Navigation ----------------
+const ROUTES = {
+  '#/badger': { label: 'Badger', roles: ['admin', 'manager', 'employee'], view: viewPunch },
+  '#/temps': { label: 'Mon temps', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
+  '#/conges': { label: 'Congés', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/tableau': { label: 'Tableau de bord', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/salaries': { label: 'Salariés', roles: ['admin', 'manager'], view: viewEmployees },
+  '#/variables': { label: 'Variables de paie', roles: ['admin', 'manager'], view: viewVariables },
+  '#/virements': { label: 'Virements', roles: ['admin'], view: viewPayroll },
+  '#/parametres': { label: 'Paramètres', roles: ['admin'], view: viewSettings },
+};
+
+async function router() {
+  if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
+  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return viewAuth(); }
+  const def = ME.user.role === 'employee' ? '#/badger' : '#/tableau';
+  const hash = ROUTES[location.hash] && ROUTES[location.hash].roles.includes(ME.user.role) ? location.hash : def;
+  if (hash !== location.hash) { location.hash = hash; return; }
+  $('#topbar').hidden = false;
+  $('#nav').innerHTML = Object.entries(ROUTES).filter(([, r]) => r.roles.includes(ME.user.role))
+    .map(([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${r.label}</a>`).join('');
+  const lvl = ME.company.cyclone_level;
+  $('#cyclone').hidden = lvl === 'none';
+  $('#cyclone').textContent = { vigilance: 'Vigilance cyclonique : restez informés des consignes de la Direction.',
+    orange: 'Alerte orange cyclonique : déplacements limités, suivez les consignes de la Direction.',
+    rouge: 'ALERTE ROUGE CYCLONIQUE : confinement obligatoire, sites fermés, badgeage suspendu.' }[lvl] || '';
+  try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
+}
+window.addEventListener('hashchange', router);
+$('#logout').addEventListener('click', async () => { await api('POST', '/api/logout'); ME = null; location.hash = '#/connexion'; router(); });
+
+// ---------------- Connexion / création d'entreprise ----------------
+function viewAuth() {
+  const v = $('#view');
+  const signup = location.hash === '#/inscription';
+  v.innerHTML = `<div class="auth card">
+    <div class="brand" style="font-size:1.6rem">Zot<span>RH</span></div>
+    <p class="muted">Temps de travail, congés, variables de paie et virements des salaires, pensés pour La Réunion.</p>
+    ${signup ? `<form id="f">
+      <label>Nom de l'entreprise<input name="companyName" required></label>
+      <label>SIRET<input name="siret" inputmode="numeric" pattern="\\d{14}" title="14 chiffres"></label>
+      <div class="grid"><label>Prénom<input name="firstName" required></label><label>Nom<input name="lastName" required></label></div>
+      <label>E-mail professionnel<input name="email" type="email" required autocomplete="username"></label>
+      <label>Mot de passe (10 caractères min.)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+      <button type="submit">Créer mon espace entreprise</button>
+      <p class="small"><a href="#/connexion">J'ai déjà un compte</a></p></form>`
+    : `<form id="f">
+      <label>E-mail<input name="email" type="email" required autocomplete="username"></label>
+      <label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
+      <button type="submit">Se connecter</button>
+      <p class="small"><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
+  </div>`;
+  onSubmit($('#f'), async (d) => {
+    await api('POST', signup ? '/api/signup' : '/api/login', d);
+    ME = null; location.hash = signup ? '#/parametres' : ''; router();
+  });
+}
+
+// ---------------- Badgeuse ----------------
+async function viewPunch(v) {
+  const s = await api('GET', '/api/punch/status');
+  const isIn = s.next === 'in';
+  v.innerHTML = `<div class="card punch">
+    <h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
+    <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}
+      ${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p>
+    <button id="pbtn" class="punch-btn ${isIn ? '' : 'out'}" ${s.cyclone_level === 'rouge' ? 'disabled' : ''}>
+      ${isIn ? 'Arrivée' : 'Départ'}</button>
+    <p id="pmsg" class="muted">${isIn ? '' : `Présent depuis <strong>${time(s.punches_today[s.punches_today.length - 1]?.ts || Date.now())}</strong> — `}Temps badgé terminé aujourd'hui : <strong>${hm(s.worked_minutes_today)}</strong></p>
+    <div class="table-wrap"><table><tbody>${s.punches_today.map((p) => `<tr><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
+      <td>${time(p.ts)}</td><td>${p.source === 'correction' ? '<span class="pill">corrigé</span>'
+        : p.in_zone ? '<span class="pill ok">sur site</span>' : '<span class="pill warn">hors zone</span>'}</td></tr>`).join('')}</tbody></table></div>
+    <p class="notice">${s.geoloc_mode === 'off' ? 'Badgeage sans géolocalisation.'
+      : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu et seules la distance au site et la précision sont enregistrées."}</p>
+  </div>`;
+  $('#pbtn').addEventListener('click', async () => {
+    const btn = $('#pbtn'); btn.disabled = true; $('#pmsg').textContent = 'Localisation en cours…';
+    try {
+      const pos = s.geoloc_mode === 'off' ? null : await locate(s.geoloc_mode === 'required');
+      const r = await api('POST', '/api/punch', pos ? { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy } : {});
+      toast(`${r.punch.type === 'in' ? 'Arrivée enregistrée' : 'Départ enregistré'} à ${time(r.punch.ts)}${r.site_name ? ` — ${r.site_name}` : ''}${r.in_zone ? '' : ' (hors zone : votre responsable sera informé)'}`);
+      router();
+    } catch (err) { toast(err.message); btn.disabled = false; $('#pmsg').textContent = ''; }
+  });
+}
+
+function locate(required) {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return required ? reject(new Error("Ce navigateur ne permet pas la localisation")) : resolve(null);
+    navigator.geolocation.getCurrentPosition(resolve,
+      (e) => (required ? reject(new Error(e.code === 1 ? 'Localisation refusée : autorisez-la pour badger.' : 'Position indisponible, réessayez.')) : resolve(null)),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+
+// ---------------- Mon temps ----------------
+async function viewMyTime(v, employeeId) {
+  const qs = employeeId ? `?employee_id=${employeeId}` : '';
+  const [ts, punches] = await Promise.all([api('GET', '/api/timesheet' + qs), api('GET', '/api/punches' + qs)]);
+  v.innerHTML = `<h1>${employeeId ? 'Temps du salarié' : 'Mon temps de travail'}</h1>
+    <div class="card"><h2>4 dernières semaines</h2><div class="table-wrap"><table>
+      <thead><tr><th>Semaine du</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. complémentaires</th></tr></thead>
+      <tbody>${ts.weeks.map((w) => `<tr><td>${fr(w.week)}</td><td class="num">${num(w.hours)}</td><td class="num">${num(w.overtime25)}</td>
+        <td class="num">${num(w.overtime50)}</td><td class="num">${num(w.complementary)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun badgeage</td></tr>'}</tbody>
+    </table></div>
+    ${ts.anomalies.length ? `<h2>À régulariser</h2>${ts.anomalies.map((a) => `<div class="alert medium">${esc(a.issue)}<small>${dateTime(a.ts)}</small></div>`).join('')}
+      <p class="small muted">Un oubli de badgeage se régularise auprès de votre responsable ou du service RH.</p>` : ''}</div>
+    <div class="card"><h2>Badgeages (30 jours)</h2><div class="table-wrap"><table>
+      <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
+      <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
+        <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
+          : p.in_zone ? '<span class="pill ok">sur site</span>' : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
+    </table></div></div>`;
+}
+
+// ---------------- Congés ----------------
+const LEAVE_TYPES = { CP: 'Congés payés', RECUP: 'Récupération', SANS_SOLDE: 'Sans solde', MALADIE: 'Arrêt maladie', AUTRE: 'Autre absence' };
+const STATUS = { pending: '<span class="pill warn">en attente</span>', approved: '<span class="pill ok">accepté</span>',
+  refused: '<span class="pill bad">refusé</span>', cancelled: '<span class="pill">annulé</span>' };
+
+async function viewLeaves(v) {
+  const mgr = ME.user.role !== 'employee';
+  const [leaves, me] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me')]);
+  ME = me;
+  const mine = leaves.filter((l) => l.employee_id === ME.employee?.id);
+  const pending = mgr ? leaves.filter((l) => l.status === 'pending' && l.employee_id !== ME.employee?.id) : [];
+  v.innerHTML = `<h1>Congés et absences</h1>
+    ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
+      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong> — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${num(l.days)} j ouvrables)
+      ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
+      <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}</div>` : ''}
+    <div class="card"><h2>Nouvelle demande</h2>
+      <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).</p>
+      <form id="lf" class="grid">
+        <label>Type<select name="type">${Object.entries(LEAVE_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        <label>Du<input type="date" name="start_date" required min="${today()}"></label>
+        <label>Au (inclus)<input type="date" name="end_date" required min="${today()}"></label>
+        <label>Commentaire<input name="comment" maxlength="300"></label>
+        <div><button type="submit">Envoyer la demande</button></div>
+      </form></div>
+    <div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
+      <thead><tr><th>Type</th><th>Période</th><th class="num">Jours</th><th>Statut</th><th></th></tr></thead>
+      <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${num(l.days)}</td>
+        <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
+    </table></div></div>`;
+  onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${num(r.days)} j ouvrables`); router(); });
+  v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); router(); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/api/leaves/${b.dataset.c}/cancel`); router(); } catch (e) { toast(e.message); }
+  }));
+}
+
+// ---------------- Tableau de bord RH ----------------
+async function viewDashboard(v) {
+  const alerts = await api('GET', '/api/alerts');
+  const count = (l) => alerts.filter((a) => a.level === l).length;
+  v.innerHTML = `<h1>Tableau de bord — ${esc(ME.company.name)}</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">Urgent</div><div style="font-size:1.8rem;font-weight:700;color:var(--danger)">${count('high')}</div></div>
+      <div class="card"><div class="muted small">À traiter</div><div style="font-size:1.8rem;font-weight:700;color:var(--warn)">${count('medium')}</div></div>
+      <div class="card"><div class="muted small">À surveiller</div><div style="font-size:1.8rem;font-weight:700">${count('low')}</div></div>
+    </div>
+    <div class="card"><h2>Alertes RH</h2>${alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail || '')}</small></div>`).join('') || '<p class="muted">Aucune alerte. Tout est à jour.</p>'}</div>`;
+}
+
+// ---------------- Salariés ----------------
+const CONTRACTS = { CDI: 'CDI', CDD: 'CDD', APPRENTISSAGE: 'Apprentissage', STAGE: 'Stage' };
+
+async function viewEmployees(v) {
+  const admin = ME.user.role === 'admin';
+  const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
+  v.innerHTML = `<h1>Salariés</h1>
+    ${admin ? '<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button></div><div id="form"></div>' : ''}
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>IBAN</th><th></th></tr></thead>
+      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}</td>
+        <td>${esc(e.job_title || '')}</td><td>${esc(e.site_name || '—')}</td><td>${CONTRACTS[e.contract_type]}</td><td>${fr(e.end_date)}</td>
+        <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
+        <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
+        <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
+        <td class="row"><button class="ghost" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost" data-e="${e.id}">Modifier</button>` : ''}</td></tr>`).join('')}</tbody>
+    </table></div></div>`;
+  v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
+  if (!admin) return;
+  $('#add').addEventListener('click', () => employeeForm(null, sites));
+  v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites)));
+}
+
+function employeeForm(e, sites) {
+  const x = e || { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter', active: 1 };
+  const f = $('#form');
+  f.innerHTML = `<div class="card"><h2>${e ? 'Modifier' : 'Nouveau salarié'}</h2><form id="ef">
+    <div class="grid">
+      <label>Prénom<input name="first_name" required value="${esc(x.first_name)}"></label>
+      <label>Nom<input name="last_name" required value="${esc(x.last_name)}"></label>
+      <label>Intitulé de poste<input name="job_title" value="${esc(x.job_title)}"></label>
+      <label>Service<input name="department" value="${esc(x.department)}"></label>
+      <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((s) => `<option value="${s.id}" ${s.id === x.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+      <label>Contrat<select name="contract_type">${Object.entries(CONTRACTS).map(([k, l]) => `<option value="${k}" ${k === x.contract_type ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Motif du CDD<input name="cdd_reason" value="${esc(x.cdd_reason)}" placeholder="Remplacement de…, accroissement temporaire…"></label>
+      <label>Date d'entrée<input type="date" name="start_date" required value="${esc(x.start_date)}"></label>
+      <label>Date de fin (CDD, apprentissage, stage)<input type="date" name="end_date" value="${esc(x.end_date)}" data-allow-empty="1"></label>
+      <label>Heures hebdomadaires<input type="number" step="0.5" name="weekly_hours" value="${esc(x.weekly_hours)}"></label>
+      <label>Visite médicale (date)<input type="date" name="medical_visit_date" value="${esc(x.medical_visit_date)}" data-allow-empty="1"></label>
+      <label>Mutuelle<select name="mutuelle">${['a_traiter', 'adherent', 'dispense'].map((m) => `<option value="${m}" ${m === x.mutuelle ? 'selected' : ''}>${{ a_traiter: 'À traiter', adherent: 'Adhérent', dispense: 'Dispense' }[m]}</option>`).join('')}</select></label>
+      <label>Solde CP (j ouvrables)<input type="number" step="0.5" name="leave_balance_days" value="${esc(x.leave_balance_days ?? 0)}"></label>
+      <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
+      <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
+    </div>
+    <div class="row small">
+      <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
+      <label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label>
+      ${e ? `<label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label>` : ''}
+    </div>
+    <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
+  </form>
+  ${e && !e.email ? `<h2>Créer son accès</h2><form id="af" class="grid">
+    <label>E-mail<input type="email" name="email" required></label>
+    <label>Mot de passe provisoire<input name="password" minlength="10" required></label>
+    <label>Rôle<select name="role"><option value="employee">Salarié</option><option value="manager">Responsable</option><option value="admin">Administrateur RH</option></select></label>
+    <div><button type="submit">Créer l'accès</button></div></form>` : ''}</div>`;
+  f.scrollIntoView({ behavior: 'smooth' });
+  $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
+  onSubmit($('#ef'), async (d) => {
+    if (d.site_id === '') d.site_id = null; else if (d.site_id) d.site_id = Number(d.site_id);
+    await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d);
+    toast('Salarié enregistré'); router();
+  });
+  if ($('#af')) onSubmit($('#af'), async (d) => { await api('POST', `/api/employees/${e.id}/account`, d); toast('Accès créé'); router(); });
+}
+
+// ---------------- Variables de paie ----------------
+function currentPeriod() {
+  const d = today(); const endDay = ME.company.period_end_day;
+  const [y, m, day] = d.split('-').map(Number);
+  if (day <= endDay) return d.slice(0, 7);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+async function viewVariables(v, period = currentPeriod()) {
+  const data = await api('GET', `/api/variables?period=${period}`);
+  v.innerHTML = `<h1>Éléments variables de paie</h1>
+    <div class="card row"><label style="margin:0">Période<input type="month" id="per" value="${period}"></label>
+      <span class="muted small">Du ${fr(data.start)} au ${fr(data.end)} — à transmettre au gestionnaire de paie avant le ${data.cutoff_day}.</span>
+      <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. compl.</th>
+        <th class="num">CP</th><th class="num">Récup.</th><th class="num">Sans solde</th><th class="num">Maladie</th><th class="num">Anomalies</th><th class="num">Hors zone</th></tr></thead>
+      <tbody>${data.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${CONTRACTS[r.contract_type]}</td><td class="num">${num(r.hours_worked)}</td>
+        <td class="num">${num(r.overtime_25)}</td><td class="num">${num(r.overtime_50)}</td><td class="num">${num(r.complementary)}</td>
+        <td class="num">${num(r.cp_days)}</td><td class="num">${num(r.recup_days)}</td><td class="num">${num(r.sans_solde_days)}</td><td class="num">${num(r.maladie_days)}</td>
+        <td class="num">${r.anomalies ? `<span class="pill warn">${r.anomalies}</span>` : 0}</td><td class="num">${r.out_of_zone ? `<span class="pill warn">${r.out_of_zone}</span>` : 0}</td></tr>`).join('')}</tbody>
+    </table></div><p class="notice">Heures supplémentaires calculées par semaine civile, majorations légales par défaut (25 % pour les ${num(ME.company.ot_tier1_hours)} premières heures au-delà de 35 h, puis 50 %). Vérifiez les dispositions de votre convention collective.</p></div>`;
+  $('#per').addEventListener('change', (e) => viewVariables(v, e.target.value));
+}
+
+// ---------------- Virements ----------------
+async function viewPayroll(v, period = today().slice(0, 7)) {
+  const rows = await api('GET', `/api/payroll/${period}`);
+  const total = rows.reduce((s, r) => s + (r.net_cents || 0), 0);
+  v.innerHTML = `<h1>Virement des salaires</h1>
+    <div class="card"><p class="muted small">Saisissez le <strong>net à payer</strong> de chaque bulletin (fourni par votre gestionnaire de paie), puis générez l'ordre de virement groupé SEPA à importer dans votre banque. Un seul fichier, un seul dépôt, tous les salaires partent ensemble.</p>
+      <div class="row"><label style="margin:0">Mois de paie<input type="month" id="per" value="${period}"></label></div></div>
+    <div class="card"><form id="pf"><div class="table-wrap"><table>
+      <thead><tr><th>Salarié</th><th>IBAN</th><th class="num">Net à payer (€)</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td>${esc(r.last_name)} ${esc(r.first_name)}</td><td>${r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
+        <td class="num"><input name="n${r.employee_id}" inputmode="decimal" style="max-width:140px;text-align:right" value="${r.net_cents != null ? (r.net_cents / 100).toFixed(2).replace('.', ',') : ''}"></td></tr>`).join('')}</tbody>
+      <tfoot><tr><th colspan="2">Total enregistré</th><th class="num">${euros(total)}</th></tr></tfoot>
+    </table></div><button type="submit">Enregistrer les montants</button></form></div>
+    <div class="card"><h2>Générer l'ordre de virement</h2><form id="sf" class="row">
+      <label style="margin:0">Date d'exécution souhaitée<input type="date" name="executionDate" required value="${today()}"></label>
+      <button type="submit" ${total ? '' : 'disabled'}>Télécharger le fichier SEPA</button></form>
+      <p class="notice">Le fichier (format pain.001, catégorie « salaires ») s'importe dans l'espace « virements groupés » de votre banque. Vérifiez le total avant de valider dans la banque.</p></div>`;
+  $('#per').addEventListener('change', (e) => viewPayroll(v, e.target.value));
+  onSubmit($('#pf'), async (d) => {
+    const items = rows.map((r) => ({ employee_id: r.employee_id, net: d[`n${r.employee_id}`] ?? null }));
+    await api('PUT', `/api/payroll/${period}`, { items }); toast('Montants enregistrés'); viewPayroll(v, period);
+  });
+  onSubmit($('#sf'), async (d) => {
+    const res = await fetch(`/api/payroll/${period}/sepa`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
+    if (!res.ok) throw new Error((await res.json()).error);
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `virements-salaires-${period}.xml`; a.click();
+    toast(`${res.headers.get('X-Transfer-Count')} virement(s), total ${res.headers.get('X-Transfer-Total').replace('.', ',')} €`);
+  });
+}
+
+// ---------------- Paramètres ----------------
+async function viewSettings(v) {
+  const sites = await api('GET', '/api/sites');
+  const c = ME.company;
+  v.innerHTML = `<h1>Paramètres</h1>
+    <div class="card"><h2>Alerte cyclonique</h2><p class="muted small">En alerte rouge, le badgeage est suspendu et un bandeau prévient tous les salariés.</p>
+      <div class="row">${['none', 'vigilance', 'orange', 'rouge'].map((l) => `<button class="${l === c.cyclone_level ? '' : 'ghost'} ${l === 'rouge' ? 'danger' : ''}" data-cy="${l}">${{ none: 'Aucune', vigilance: 'Vigilance', orange: 'Orange', rouge: 'Rouge' }[l]}</button>`).join('')}</div></div>
+    <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
+      <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
+      <label>SIRET<input name="siret" value="${esc(c.siret)}"></label>
+      <label>IBAN du compte qui paie les salaires ${c.iban_masked ? `(actuel : ${esc(c.iban_masked)})` : ''}<input name="iban" autocomplete="off" placeholder="${c.iban_masked ? 'Laisser vide pour conserver' : 'FR76…'}"></label>
+      <label>BIC<input name="bic" value="${esc(c.bic)}"></label>
+      <label>Fin de période de paie (jour)<input type="number" min="1" max="28" name="period_end_day" value="${c.period_end_day}"></label>
+      <label>Clôture des éléments variables (jour)<input type="number" min="1" max="28" name="variables_cutoff_day" value="${c.variables_cutoff_day}"></label>
+      <label>Heures majorées à 25 % avant 50 %<input type="number" step="0.5" min="0" name="ot_tier1_hours" value="${c.ot_tier1_hours}"></label>
+      <label>Géolocalisation au badgeage<select name="geoloc_mode">${[['required', 'Obligatoire'], ['optional', 'Facultative'], ['off', 'Désactivée']].map(([k, l]) => `<option value="${k}" ${k === c.geoloc_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    </div><button type="submit">Enregistrer</button></form>
+    <p class="notice">Avant d'activer la géolocalisation : informez chaque salarié par écrit, inscrivez le traitement au registre RGPD et consultez le CSE s'il existe. La position n'est lue qu'au moment du badgeage.</p></div>
+    <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
+      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td><button class="ghost" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucun site</td></tr>'}</tbody></table></div>
+      <h2>Ajouter un site</h2><form id="sf"><div class="grid">
+        <label>Nom<input name="name" required placeholder="Site Nord"></label>
+        <label>Adresse<input name="address"></label>
+        <label>Latitude<input name="lat" required inputmode="decimal" placeholder="-20.8957"></label>
+        <label>Longitude<input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
+        <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
+      </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
+  v.querySelectorAll('[data-cy]').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.cy === 'rouge' && !confirm('Passer en alerte rouge ? Le badgeage sera suspendu pour tous.')) return;
+    await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();
+  }));
+  onSubmit($('#cf'), async (d) => { await api('PUT', '/api/company', d); toast('Paramètres enregistrés'); ME = null; router(); });
+  onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
+  $('#here').addEventListener('click', async () => {
+    try { const p = await locate(true); $('#sf').lat.value = p.coords.latitude.toFixed(6); $('#sf').lng.value = p.coords.longitude.toFixed(6); } catch (e) { toast(e.message); }
+  });
+  v.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Supprimer ce site ?')) return; await api('DELETE', `/api/sites/${b.dataset.del}`); router();
+  }));
+}
+
+router();

@@ -1,0 +1,32 @@
+'use strict';
+// Crée une entreprise de démonstration (données fictives) : node scripts/demo.js
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+(async () => {
+  const server = createApp(openDb()).listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (method, url, body) => {
+    const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: body && JSON.stringify(body) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const d = await r.json(); if (!r.ok) throw new Error(`${url} : ${d.error}`); return d;
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo Réunion SARL', siret: '00000000000000', firstName: 'Camille', lastName: 'Admin', email: 'admin@demo.re', password: 'demo-zotrh-2026' });
+  await call('PUT', '/api/company', { iban: 'FR7630006000011234567890189', bic: 'AGRIFRPP' });
+  const nord = await call('POST', '/api/sites', { name: 'Nord — Sainte-Marie', lat: -20.8957, lng: 55.5492, radius_m: 150 });
+  const ouest = await call('POST', '/api/sites', { name: 'Ouest — Saint-Paul', lat: -21.0096, lng: 55.2707, radius_m: 150 });
+  await call('POST', '/api/sites', { name: 'Sud — Saint-Pierre', lat: -21.3393, lng: 55.4781, radius_m: 150 });
+  const people = [
+    ['Léa', 'Hoarau', 'Chargée de recrutement', 'CDI', null, nord.id, 'FR7630006000011234567890189'],
+    ['Kévin', 'Payet', 'Commercial', 'APPRENTISSAGE', '2028-08-31', ouest.id, 'FR7630006000011234567890189'],
+    ['Inès', 'Grondin', 'Chargée de relation apprenants', 'CDD', '2026-12-31', ouest.id, null],
+  ];
+  for (const [first_name, last_name, job_title, contract_type, end_date, site_id, iban] of people) {
+    const e = await call('POST', '/api/employees', { first_name, last_name, job_title, contract_type, end_date, site_id,
+      start_date: '2026-10-05', weekly_hours: 35, leave_balance_days: 12, ...(iban ? { iban } : {}) });
+    await call('POST', `/api/employees/${e.id}/account`, { email: `${first_name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')}@demo.re`, password: 'demo-zotrh-2026' });
+  }
+  console.log('Démo prête. Admin : admin@demo.re / demo-zotrh-2026 — salariés : lea@demo.re, kevin@demo.re, ines@demo.re (même mot de passe)');
+  server.close();
+})().catch((e) => { console.error(e.message); process.exit(1); });

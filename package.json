@@ -1,0 +1,19 @@
+{
+  "name": "zotrh",
+  "version": "0.1.0",
+  "description": "Temps, congés, variables de paie et virements SEPA pour les entreprises de La Réunion",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^4.21.2"
+  }
+}
