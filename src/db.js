@@ -320,6 +320,20 @@ CREATE TABLE IF NOT EXISTS calendar_feeds (
   UNIQUE (user_id, company_id)
 );
 
+-- DSN produites par ZotRH (fichier chiffré : il contient les NIR)
+CREATE TABLE IF NOT EXISTS dsn_exports (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  test INTEGER NOT NULL DEFAULT 1,
+  number TEXT NOT NULL,
+  source TEXT NOT NULL, -- 'validated' (bulletins validés) ou 'draft' (paie à blanc)
+  text_enc TEXT NOT NULL,
+  report TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL,
@@ -421,6 +435,9 @@ function migrate(db) {
   // Agenda : partage du planning et créneaux privés
   add('employees', 'planning_share', "TEXT NOT NULL DEFAULT 'none'"); // 'none', 'manager', 'department', 'company'
   add('shifts', 'private', 'INTEGER NOT NULL DEFAULT 0');
+  // DSN : référence (partie stable de la dernière DSN déposée, chiffrée : NIR, IBAN des organismes)
+  add('companies', 'dsn_reference_enc', 'TEXT');
+  add('companies', 'dsn_reference_info', 'TEXT');
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));

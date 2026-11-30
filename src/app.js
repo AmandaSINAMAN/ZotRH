@@ -24,6 +24,7 @@ const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
 const agenda = require('./routes/agenda');
+const dsnRoutes = require('./routes/dsn');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1334,6 +1335,7 @@ function createApp(db, opts = {}) {
     return Number(r.lastInsertRowid);
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });

@@ -82,13 +82,21 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const holidayH = Number(vars.holiday_hours || 0);
   if (holidayH) gross.push({ label: 'Majoration jour férié travaillé (100 %)', base: holidayH, rate: r2(hourly * 10000) / 10000, amount: r2(holidayH * hourly) });
   const brutHorsHeures = r2(gross.reduce((s, g) => s + g.amount, 0));
+  // Primes et commissions : déclarées au moteur comme primes (exclues du prorata d'un mois incomplet)
+  const salaireContrat = r2(brutHorsHeures - bonus);
+  const hoursProrata = monthlyHours ? (monthlyHours - entryExit - unpaid - sick) / monthlyHours : 1;
 
+  // Présence au contrat sur le mois (entrée ou sortie en cours de mois), en jours calendaires
+  const mStart0 = `${y}-${m}-01`, mEnd0 = new Date(Date.UTC(Number(y), Number(m), 0)).toISOString().slice(0, 10);
+  const from0 = employee.start_date > mStart0 ? employee.start_date : mStart0, to0 = employee.end_date && employee.end_date < mEnd0 ? employee.end_date : mEnd0;
+  const contractRatio = Math.max(0, Math.min(1, (Math.round((Date.parse(to0) - Date.parse(from0)) / 86400000) + 1) / Number(mEnd0.slice(8))));
+  const SMIC_H = (() => { const g = new Engine(rules, { logger: quiet }); g.setSituation({ date: `01/${m}/${y}` }); return g.evaluate('SMIC . horaire').nodeValue || 0; })();
   const contract = { CDI: "'CDI'", CDD: "'CDD'", APPRENTISSAGE: "'apprentissage'", STAGE: "'stage'" }[employee.contract_type] || "'CDI'";
   const otHours = Number(vars.overtime_25 || 0) + Number(vars.overtime_50 || 0);
   const situation = {
     date: `01/${m}/${y}`,
     'salarié . contrat': contract,
-    'salarié . contrat . salaire brut': euro(brutHorsHeures),
+    'salarié . contrat . salaire brut': euro(salaireContrat),
     'salarié . contrat . statut cadre': employee.cadre ? 'oui' : 'non',
     'salarié . contrat . date d\'embauche': employee.start_date.split('-').reverse().join('/'),
     'établissement . commune . département': "'La Réunion'",
@@ -108,6 +116,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   }
   // Mois incomplet (entrée, sortie, absence) : le SMIC de référence des exonérations est proratisé
   if (entryExit || unpaid || sick) situation['salarié . mois incomplet . rémunération équivalente mois complet'] = euro(base);
+  if (bonus) situation['salarié . rémunération . primes . activité . base'] = euro(bonus);
+  // Mois incomplet : SMIC de la réduction (LODEOM / réduction générale) proratisé selon les heures rémunérées
+  if (hoursProrata < 1) situation['salarié . temps de travail . SMIC'] = euro(SMIC_H * (monthlyHours * hoursProrata + otHours));
   if (otHours) situation['salarié . temps de travail . heures supplémentaires'] = `${r2(otHours)} heure/mois`;
   if (vars.complementary) situation['salarié . temps de travail . heures complémentaires'] = `${r2(vars.complementary)} heure/mois`;
   const mutuelle = employee.mutuelle === 'adherent' ? (company.mutuelle_cents || 0) / 100 : 0;
@@ -124,10 +135,11 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   // jusqu'à 79 % du SMIC, pas de CSG/CRDS). Le moteur officiel n'applique que le nouveau régime : ZotRH corrige.
   const oldApprentice = employee.contract_type === 'APPRENTISSAGE' && employee.start_date < '2025-03-01';
   if (oldApprentice) {
-    e.setSituation({ ...situation });
-    const smicM = r2(e.evaluate('SMIC').nodeValue || 0);
-    const prorata = entryExit || unpaid || sick ? brutHorsHeures / (base || 1) : 1;
-    situation['salarié . contrat . apprentissage . assiette réduite apprentissage'] = euro(Math.max(0, brutHorsHeures - 0.79 * smicM * prorata));
+    e.setSituation({ date: situation.date });
+    // SMIC mensuel du temps de travail du salarié (le moteur le proratise déjà en cas de mois incomplet)
+    const smicM = r2((e.evaluate('SMIC . horaire').nodeValue || 0) * 151.67 * Math.min(1, weekly / 35));
+    // Seuil d'exonération sur le SMIC du mois complet, même en cas d'entrée ou d'absence (pratique constatée)
+    situation['salarié . contrat . apprentissage . assiette réduite apprentissage'] = euro(Math.max(0, brutHorsHeures - 0.79 * smicM * contractRatio));
     situation['salarié . contrat . apprentissage . assiette réduite apprentissage . CSG-CRDS'] = '0 €/mois';
   }
   e.setSituation(situation);
@@ -155,7 +167,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   // La part patronale de prévoyance entre dans l'assiette de la CSG/CRDS (9,70 %)
   // Apprentis : pas de CSG/CRDS sur la prévoyance patronale sous l'ancien régime, ni sous 50 % du SMIC
   const apprenticeCsgFree = employee.contract_type === 'APPRENTISSAGE' && (oldApprentice
-    || brutHorsHeures <= 0.5 * v('SMIC') * (entryExit || unpaid || sick ? brutHorsHeures / (base || 1) : 1));
+    || brutHorsHeures <= 0.5 * v('SMIC . horaire') * 151.67 * Math.min(1, weekly / 35) * contractRatio);
   const csgPrev = apprenticeCsgFree ? 0 : r2(prevE * 0.097);
   if (csgPrev) lines.push({ group: 'CSG / CRDS', label: 'CSG/CRDS sur prévoyance patronale', employee: csgPrev, employer: 0 });
 
@@ -184,7 +196,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   };
   const appliedRate = pasRate != null ? pasRate : neutral();
   const pas = r2(pasBase * appliedRate / 100);
-  const netPaid = r2(netBefore - pas);
+  // Frais professionnels remboursés (non soumis à cotisations ni à l'impôt) : ajoutés au net payé
+  const expenses = r2((vars.expenses_cents || 0) / 100);
+  const netPaid = r2(netBefore - pas + expenses);
   const netSocial = r2(v('salarié . rémunération . montant net social') - prevS);
 
   if (Math.abs(totalEmployee - r2(brut - netBefore)) > 0.05) warnings.push(`Contrôle : écart de ${r2(totalEmployee - (brut - netBefore))} € entre cotisations salariales et brut − net.`);
@@ -193,10 +207,40 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },
+    // Éléments nécessaires à la DSN (bases et ventilations), calculés une fois pour toutes
+    dsn: (() => {
+      const smicFull = r2(v('SMIC . horaire') * 151.67 * Math.min(1, weekly / 35));
+      const prorata = hoursProrata;
+      const smicP = r2(smicFull * prorata);
+      const apprentice = employee.contract_type === 'APPRENTISSAGE';
+      // Part exonérée de l'apprenti : sur le SMIC du mois complet (le SMIC proratisé ne sert qu'à la réduction)
+      const exempt = apprentice ? r2(Math.min(brut, (oldApprentice ? 0.79 : 0.5) * smicFull * contractRatio)) : 0;
+      // Plafond proratisé en jours calendaires (entrée, sortie, absence) et selon le temps partiel
+      const mStart = `${y}-${m}-01`, mEnd = new Date(Date.UTC(Number(y), Number(m), 0)).toISOString().slice(0, 10);
+      const dim = Number(mEnd.slice(8));
+      const from = employee.start_date > mStart ? employee.start_date : mStart, to = employee.end_date && employee.end_date < mEnd ? employee.end_date : mEnd;
+      const calDays = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1 - Math.round((unpaid + sick) / (weekly / 5)));
+      const pmssP = r2(pmss * calDays / dim * Math.min(1, weekly / 35));
+      const T = v('salarié . cotisations . exonérations . T'), Trc = v('salarié . cotisations . exonérations . T . retraite complémentaire');
+      const lod = r2(v('salarié . cotisations . exonérations . lodeom . montant') || v('salarié . cotisations . exonérations . RGDU'));
+      // Part de la réduction imputée sur la retraite complémentaire (le coefficient T_rc est exprimé en %)
+      const lodRc = T ? r2(lod * (Trc / 100) / T) : 0;
+      return {
+        smic_prorata: smicP, pmss_prorata: pmssP, days: calDays, plafonnee: r2(Math.min(brut, pmssP)), exempt, apprentice, old_apprentice: oldApprentice,
+        csg_base: r2(v('salarié . cotisations . CSG-CRDS . assiette de base') + (apprenticeCsgFree ? 0 : prevE)),
+        maladie_rate: brut ? r2(v('salarié . cotisations . maladie . employeur') / (brut - exempt * 0) * 100) : 7,
+        af_rate: brut ? r2(v('salarié . cotisations . allocations familiales') / brut * 100) : 3.45,
+        reduction: lod, reduction_rc: lodRc, reduction_urssaf: r2(lod - lodRc), reduction_is_lodeom: Boolean(v('salarié . cotisations . exonérations . lodeom . montant')),
+        prev_employer: prevE, prev_employee: prevS, mutuelle_employer: v('salarié . cotisations . prévoyances . santé . employeur'),
+        mutuelle_employee: v('salarié . cotisations . prévoyances . santé . salarié'), at_rate: company.at_rate ?? null,
+        hours: r2(monthlyHours - entryExit - unpaid - sick), absence_hours: r2(unpaid + sick), entry_exit_hours: entryExit,
+        base_salary: r2(base), base_after_absence: r2(base - (entryExit + unpaid + sick) * hourly),
+      };
+    })(),
     regime: oldApprentice ? 'apprenti, contrat antérieur au 1er mars 2025 (exonération jusqu\'à 79 % du SMIC)' : null,
     warnings,
   };

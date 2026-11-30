@@ -1352,6 +1352,7 @@ const VAR_LABELS = {
   entry_exit_hours: 'Absence entrée / sortie (h)', absence_hours_unpaid: 'Absence non rémunérée (h)', sick_hours: 'Absence maladie (h)',
   sick_maintain_pct: 'Maintien de salaire maladie (%)', ijss_cents: 'IJSS perçues (centimes)', bonus_cents: 'Prime (centimes)',
   holiday_hours: 'Heures travaillées un jour férié', pas_rate: 'Taux de prélèvement à la source (%)',
+  expenses_cents: 'Frais remboursés, non soumis (centimes)',
 };
 let PAIE_PERIOD = null;
 async function viewPaie(v) {
@@ -1381,6 +1382,7 @@ async function viewPaie(v) {
       ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th colspan="2"></th></tr></tfoot>` : ''}
     </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
     <div id="pdet"></div>
+    <div id="pdsn"></div>
     <div class="card"><h2>Veille réglementaire</h2>${veille.error ? `<p class="muted">${esc(veille.error)}</p>` : `
       <div class="grid">
         <div><div class="muted small">Moteur officiel installé</div><div class="kpi" style="font-size:1.4rem">${esc(veille.engine.installed)}</div><div class="small ${veille.engine.latest && veille.engine.latest !== veille.engine.installed ? 'warn-t' : 'muted'}">${veille.engine.latest ? (veille.engine.latest === veille.engine.installed ? 'à jour' : `version ${esc(veille.engine.latest)} disponible`) : `dernière version : ${esc(veille.engine.error || '?')}`}</div></div>
@@ -1405,6 +1407,7 @@ async function viewPaie(v) {
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Les valeurs de mutuelle et de prévoyance figurent sur vos contrats (ou sur un bulletin actuel). Le taux AT/MP est sur votre compte accidents du travail (net-entreprises).</p></div>`;
   $('#pper').addEventListener('change', (e) => { PAIE_PERIOD = e.target.value; viewPaie(v); });
+  dsnCard($('#pdsn'), period, data.payroll_live);
   $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
   $('#pval').addEventListener('click', async () => {
     if (!confirm(`Valider les bulletins de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;
@@ -1427,6 +1430,55 @@ async function viewPaie(v) {
     } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
   });
   onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
+}
+
+// ---------------- DSN ----------------
+async function dsnCard(box, period, live) {
+  const [ref, exps] = await Promise.all([api('GET', '/api/dsn/reference'), api('GET', '/api/dsn/exports')]);
+  const mine = exps.filter((x) => x.period === period);
+  box.innerHTML = `<div class="card"><h2>DSN de ${monthLabel(period)}</h2>
+    <ol class="small steps"><li><strong>DSN de référence</strong> : importez une fois votre dernière DSN déposée. ZotRH en garde, chiffrées, les informations stables (organismes, contrats prévoyance et mutuelle, identité et NIR des salariés).</li>
+      <li><strong>Générer</strong> la DSN du mois à partir des bulletins ZotRH, puis la <strong>contrôler avec DSN-VAL</strong>, l'outil gratuit de net-entreprises.</li>
+      <li><strong>Déposer</strong> sur net-entreprises (DSN → dépôt de fichier) : d'abord en <strong>test</strong>, puis en réel une fois la paie en production.</li></ol>
+    <div class="absent"><span><strong>DSN de référence</strong> ${ref.present ? `: ${monthLabel(ref.month)} (${esc(ref.from || '')}), ${ref.people} salarié(s), importée le ${fr(ref.imported_at)}` : ': aucune'}</span>
+      <label class="ghost-file"><input type="file" id="dref" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">${ref.present ? 'Remplacer' : 'Importer ma dernière DSN'}</span></label></div>
+    ${ref.present && ref.missing.length ? `<div class="alert medium">Identité DSN manquante (nouvel embauché ou nom différent) : ${ref.missing.map(esc).join(', ')}<small>Ces salariés seront signalés en erreur : importez une DSN plus récente qui les déclare, ou faites-les figurer sous le même matricule.</small></div>` : ''}
+    <div class="row" style="margin-top:10px"><button id="dtest" ${ref.present ? '' : 'disabled'}>Générer la DSN de test</button>
+      <button id="dreal" class="secondary" ${ref.present && live ? '' : 'disabled'} title="${live ? '' : 'Disponible quand la paie est en production'}">Générer la DSN réelle</button>
+      <a href="https://www.net-entreprises.fr/declaration/outils-de-controle-dsn-val/" target="_blank" rel="noopener" class="small">Télécharger DSN-VAL</a></div>
+    <div id="dres">${mine.map((x) => dsnReport(x)).join('')}</div></div>`;
+  $('#dref').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { const res = await fetch('/api/dsn/reference', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: await f.text() }); const r = await res.json(); if (!res.ok) throw new Error(r.error); toast(`DSN de référence importée : ${r.people} salarié(s)`); dsnCard(box, period, live); } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+  });
+  const build = async (test) => {
+    try { const r = await api('POST', `/api/dsn/${period}/build`, { test }); toast(r.errors.length ? `DSN générée avec ${r.errors.length} erreur(s) à corriger` : 'DSN générée'); dsnCard(box, period, live); } catch (e) { toast(e.message); }
+  };
+  $('#dtest').addEventListener('click', () => build(true));
+  $('#dreal').addEventListener('click', () => { if (confirm('Générer la DSN réelle de ce mois ? Elle devra être déposée sur net-entreprises avant l\'échéance (5 ou 15 du mois suivant).')) build(false); });
+  box.querySelectorAll('[data-dcmp]').forEach((inp) => inp.addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      const res = await fetch(`/api/dsn/exports/${inp.dataset.dcmp}/compare`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: await f.text() });
+      const r = await res.json(); if (!res.ok) throw new Error(r.error);
+      inp.closest('.dsnrep').querySelector('.dcmpres').innerHTML = `<h2>Comparaison : ${r.identical}/${r.compared} salarié(s) sans écart</h2>
+        <div class="table-wrap"><table><thead><tr><th>Total</th><th class="num">ZotRH</th><th class="num">Actuel</th><th class="num">Écart</th></tr></thead><tbody>
+        ${r.totals.map((t) => `<tr><td>${esc(t.item)}</td><td class="num">${t.zotrh ?? '—'}</td><td class="num">${t.actuel ?? '—'}</td><td class="num">${t.ecart == null ? '' : Math.abs(t.ecart) < 1 ? '<span class="pill ok">≈</span>' : `<span class="pill warn">${num(t.ecart)}</span>`}</td></tr>`).join('')}</tbody></table></div>
+        ${r.people.filter((p) => p.diffs.length).map((p) => `<details><summary>${esc(p.name || 'Salarié')} : ${p.found ? `${p.diffs.length} écart(s)` : 'absent de la DSN ZotRH'}</summary>
+          ${p.diffs.map((d) => `<div class="small">${esc(d.item)} : ZotRH ${d.zotrh ?? '—'} / actuel ${d.actuel ?? '—'}</div>`).join('')}</details>`).join('')}
+        <p class="notice">Le fichier comparé a été lu puis oublié.</p>`;
+    } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+  }));
+}
+function dsnReport(x) {
+  const r = x.report;
+  return `<div class="dsnrep"><div class="absent"><span><strong>DSN ${x.test ? 'de test' : 'réelle'}</strong> n° ${esc(x.number)} — ${dateTime(x.created_at + 'Z')} · ${r.totals.people} salarié(s) · ${r.lines} lignes${x.source === 'draft' ? ' · <span class="pill warn">paie à blanc</span>' : ''}</span>
+    <span class="row"><a href="/api/dsn/exports/${x.id}/file"><button type="button" class="ghost small">Télécharger</button></a>
+      <label class="ghost-file"><input type="file" data-dcmp="${x.id}" accept=".txt,.dsn,text/plain" hidden><span class="btnlike small">Comparer avec la DSN actuelle</span></label></span></div>
+    ${r.errors.map((e) => `<div class="alert high">${esc(e)}</div>`).join('')}${r.form.map((e) => `<div class="alert high">${esc(e)}</div>`).join('')}
+    ${r.warnings.map((w) => `<div class="alert medium">${esc(w)}</div>`).join('')}
+    <div class="small muted">URSSAF ${euros(r.totals.urssaf * 100)} · retraite complémentaire ${euros(r.totals.retraite * 100)} · mutuelle ${euros(r.totals.mutuelle * 100)} · prélèvement à la source ${euros(r.totals.pas * 100)} · réduction ${euros(r.totals.reduction * 100)}</div>
+    <div class="dcmpres"></div></div>`;
 }
 
 function paieDetail(v, period, r) {
