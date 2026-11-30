@@ -71,6 +71,7 @@ const ROUTES = {
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/variables': { label: 'Variables de paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
@@ -1971,4 +1972,111 @@ async function viewAffichage(v) {
     const f = ev.target.file.files[0];
     upload(f, { title: ev.target.elements.title.value, ack: ev.target.elements.ack.checked ? '1' : '0' }).catch((e) => toast(e.message));
   });
+}
+
+/* ---------- Contrats et avenants ---------- */
+const CT_STATUS = { draft: '<span class="pill">projet</span>', sent: '<span class="pill warn">signé par l\'employeur, en attente du salarié</span>', signed: '<span class="pill ok">signé</span>' };
+let CT_EDIT = null; // { id, kind, employee_id, data } quand un projet est en cours de modification
+
+async function viewContrats(v) {
+  const [list, opt] = await Promise.all([api('GET', '/api/contrats'), api('GET', '/api/contrats/options')]);
+  v.innerHTML = `<h1>Contrats et avenants</h1>
+    <div class="card"><h2>Contrats en cours</h2>
+      ${list.map((c) => `<div class="absent"><span><strong>${esc(c.last_name)} ${esc(c.first_name)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
+          <small class="muted" style="display:block">effet le ${fr(c.effective_date)} · créé le ${fr(c.created_at)}${c.employer_signed_at ? ` · signé employeur le ${fr(c.employer_signed_at)}` : ''}${c.status === 'sent' ? (c.first_viewed_at ? ' · ouvert par le salarié' : ' · pas encore ouvert par le salarié') : ''}${c.signed_at ? ` · signé salarié le ${fr(c.signed_at)}` : ''}</small>
+          ${c.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(a)}</small>`).join('')}</span>
+        <span class="row">${c.status === 'draft' ? `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><button class="small" data-csend="${c.id}">Signer et envoyer</button>` : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>`}
+          ${c.status !== 'signed' ? `<button class="ghost small" data-cdel="${c.id}">Annuler</button>` : ''}</span></div>`).join('') || '<p class="muted">Aucun contrat rédigé dans ZotRH pour le moment.</p>'}</div>
+    <div class="card"><h2>${CT_EDIT ? 'Modifier le projet' : 'Rédiger un contrat ou un avenant'}</h2>
+      <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option>${opt.employees.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
+        <label>Document<select id="ckind" ${CT_EDIT ? 'disabled' : ''}><option value="cdi">Contrat à durée indéterminée (CDI)</option><option value="cdd">Contrat à durée déterminée (CDD)</option><option value="avenant">Avenant</option></select></label></div>
+      <p class="small muted">Nouvel embauché : créez d'abord sa fiche (RH › Salariés), puis rédigez son contrat ici. Pensez à la déclaration préalable à l'embauche (DPAE) sur net-entreprises avant le premier jour.
+        Contrat d'apprentissage : formulaire officiel (Cerfa) transmis à l'OPCO ; convention de stage : fournie par l'établissement. Une fois signés, déposez-les dans le coffre-fort.</p>
+      <form id="cform"></form></div>`;
+  const emp = $('#cemp'), kind = $('#ckind'), form = $('#cform');
+  const draw = async () => {
+    if (!emp.value) { form.innerHTML = '<p class="muted small">Choisissez un salarié.</p>'; return; }
+    const o = await api('GET', `/api/contrats/options?employee_id=${emp.value}`);
+    const p = CT_EDIT ? { ...CT_EDIT.data, salaire: CT_EDIT.data.salaire_cents != null ? CT_EDIT.data.salaire_cents / 100 : '' } : o.prefill;
+    const k = kind.value;
+    const f = (name, label, attrs = '', val = p[name] ?? '') => `<label>${label}<input name="${name}" value="${esc(val)}" ${attrs}></label>`;
+    const sel = (name, label, opts, val = p[name]) => `<label>${label}<select name="${name}">${Object.entries(opts).map(([key, l]) => `<option value="${key}" ${String(val) === key ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+    const cb = (name, label) => `<label class="row small"><input type="checkbox" name="${name}" ${p[name] ? 'checked' : ''} style="width:auto"> ${label}</label>`;
+    const sites = Object.fromEntries([['', '— Autre lieu —'], ...o.sites.map((x) => [String(x.id), x.name])]);
+    const ident = `<h3>Le salarié</h3><div class="grid">${sel('civilite', 'Civilité', { '': '—', Mme: 'Madame', M: 'Monsieur' })}${f('naissance', 'Date de naissance', 'type="date"')}${f('lieu_naissance', 'Lieu de naissance')}${f('nationalite', 'Nationalité')}${f('adresse', 'Adresse', 'maxlength="200"')}${f('signataire', 'Signataire pour l\'employeur', 'placeholder="ex. Camille Admin, gérante"')}</div>`;
+    if (k === 'avenant') {
+      form.innerHTML = `${ident}<h3>L'avenant</h3><div class="grid">${sel('avenant_type', 'Objet', o.avenants)}${f('date_effet', 'Date d\'effet', 'type="date" required')}${f('motif_libre', 'Motif (facultatif)')}</div>
+        <div class="grid" id="cav"></div><button type="submit">${CT_EDIT ? 'Enregistrer le projet' : 'Créer le projet'}</button>`;
+      const av = () => {
+        const t = form.avenant_type.value;
+        $('#cav').innerHTML = {
+          remuneration: f('salaire', 'Nouveau salaire brut mensuel (€)', 'type="number" step="0.01" required'),
+          duree: f('heures', 'Nouvelle durée hebdomadaire (h)', 'type="number" step="0.25" required') + f('repartition', 'Répartition entre les jours (obligatoire à temps partiel)') + f('salaire', 'Nouveau salaire brut mensuel (€)', 'type="number" step="0.01"'),
+          poste: f('poste', 'Nouveau poste', 'required') + f('classification', 'Classification (grille de la convention)') + sel('categorie', 'Catégorie', { '': '—', ...o.categories }) + f('salaire', 'Nouveau salaire brut mensuel (€)', 'type="number" step="0.01"'),
+          lieu: sel('site_id', 'Site', sites) + f('lieu', 'Nouveau lieu de travail', 'required'),
+          renouvellement: f('date_fin', 'Nouvelle date de fin', `type="date" required`, '') + `<p class="small muted">Fin actuelle : ${fr(o.prefill.date_fin) || '—'} · renouvellements déjà faits dans ZotRH : ${o.prefill.renouvellements_precedents}. Le renouvellement doit être signé avant le terme.</p>`,
+        }[t];
+        form.querySelector('[name=site_id]')?.addEventListener('change', (ev) => { const s = o.sites.find((x) => String(x.id) === ev.target.value); if (s) form.lieu.value = `${s.name}${s.address ? `, ${s.address}` : ''}`; });
+      };
+      form.avenant_type.addEventListener('change', av); av();
+    } else {
+      form.innerHTML = `${ident}<h3>Le poste</h3><div class="grid">${f('date_debut', 'Date d\'embauche', 'type="date" required')}${f('poste', 'Poste', 'required')}${f('classification', 'Classification (grille de la convention)', 'placeholder="ex. Employé, palier 3"')}${sel('categorie', 'Catégorie', o.categories)}
+          ${sel('site_id', 'Site', sites, String(p.site_id ?? ''))}${f('lieu', 'Lieu de travail')}${f('mobilite', 'Clause de mobilité : zone (facultatif)', 'placeholder="ex. sites de La Réunion"')}</div>
+        <label>Principales missions (facultatif)<textarea name="missions" rows="2" maxlength="1500">${esc(p.missions || '')}</textarea></label>
+        ${k === 'cdd' ? `<h3>Le CDD</h3><div class="grid">${sel('motif', 'Motif', { '': '— Choisir —', ...o.motifs })}${f('motif_precision', 'Précision du motif', 'placeholder="ex. rentrée de janvier"')}${f('remplace_nom', 'Personne remplacée')}${f('remplace_qualification', 'Sa qualification')}
+          ${sel('terme', 'Terme', { precis: 'Date de fin précise', imprecis: 'Terme imprécis (durée minimale)' })}${f('date_fin', 'Date de fin', 'type="date"')}${f('duree_min', 'Durée minimale (terme imprécis)', 'placeholder="ex. 3 mois"')}</div>${cb('renouvelable', 'Renouvelable')}` : ''}
+        <h3>Temps de travail et rémunération</h3><div class="grid">${f('heures', 'Heures par semaine', 'type="number" step="0.25" required')}${f('repartition', 'Horaires / répartition (obligatoire à temps partiel)')}${f('salaire', 'Salaire brut mensuel (€)', 'type="number" step="0.01" required')}${f('avantages', 'Primes et avantages (facultatif)')}
+          ${f('essai', 'Période d\'essai', 'type="number" min="0"')}${sel('essai_unite', 'Unité', { jours: 'jours', semaines: 'semaines', mois: 'mois' }, p.essai_unite || (k === 'cdd' ? 'jours' : 'mois'))}</div>
+        ${k === 'cdi' ? cb('essai_renouvelable', 'Période d\'essai renouvelable (si la convention le permet)') : ''}
+        <p class="small muted" id="cessai"></p>
+        <h3>Protection sociale et clauses</h3><div class="grid">${f('retraite', 'Caisse de retraite complémentaire (nom et adresse)')}${f('prevoyance', 'Organisme de prévoyance (nom et adresse)')}</div>
+        ${cb('confidentialite', 'Clause de confidentialité')}${cb('exclusivite', 'Clause d\'exclusivité (temps plein uniquement)')}
+        <div id="cwarn"></div><button type="submit">${CT_EDIT ? 'Enregistrer le projet' : 'Créer le projet'}</button>`;
+      const hint = () => {
+        if (k === 'cdi') { $('#cessai').textContent = `Durée maximale de l'essai initial : ${o.essai_cdi[form.categorie.value]} mois pour cette catégorie (loi) ; la convention collective peut prévoir moins.`; return; }
+        const a = form.date_debut.value, b = form.date_fin.value;
+        if (!a || !b) { $('#cessai').textContent = 'CDD : 1 jour d\'essai par semaine de contrat, 2 semaines maximum jusqu\'à 6 mois, 1 mois au-delà.'; return; }
+        const days = Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1;
+        $('#cessai').textContent = `Ce CDD dure ${days} jours : période d'essai de ${days <= 183 ? Math.min(14, Math.floor(days / 7)) + ' jours' : '1 mois'} maximum.`;
+      };
+      form.addEventListener('input', hint); hint();
+      form.querySelector('[name=site_id]').addEventListener('change', (ev) => { const s = o.sites.find((x) => String(x.id) === ev.target.value); if (s) form.lieu.value = `${s.name}${s.address ? `, ${s.address}` : ''}`; });
+    }
+  };
+  if (CT_EDIT) { emp.value = CT_EDIT.employee_id; kind.value = CT_EDIT.kind; }
+  emp.addEventListener('change', draw); kind.addEventListener('change', draw); draw();
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const data = {};
+    for (const el of form.elements) if (el.name) data[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+    try {
+      const r = CT_EDIT ? await api('PUT', `/api/contrats/${CT_EDIT.id}`, { data }) : await api('POST', '/api/contrats', { employee_id: Number(emp.value), kind: kind.value, data });
+      CT_EDIT = null;
+      if (r.warnings?.length) alert(`Projet enregistré. Points à vérifier :\n\n- ${r.warnings.join('\n- ')}`);
+      else toast('Projet enregistré : vérifiez l\'aperçu puis signez');
+      viewContrats(v);
+    } catch (e) {
+      const box = form.querySelector('#cwarn') || form.insertBefore(Object.assign(document.createElement('div'), { id: 'cwarn' }), btn);
+      box.innerHTML = `<div class="alert high"><strong>À corriger avant d'enregistrer :</strong><ul>${e.message.split(' · ').map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+      box.scrollIntoView({ block: 'center' });
+    } finally { btn.disabled = false; }
+  });
+  v.querySelectorAll('[data-cprev]').forEach((b) => b.addEventListener('click', () => download(`/api/contrats/${b.dataset.cprev}/preview.pdf`, 'projet-contrat.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-cdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.cdoc}/file`, 'contrat.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-cedit]').forEach((b) => b.addEventListener('click', async () => { CT_EDIT = await api('GET', `/api/contrats/${b.dataset.cedit}`); viewContrats(v); }));
+  v.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Annuler ce contrat ? S\'il a été envoyé, il sera retiré du coffre-fort du salarié.')) return;
+    try { await api('DELETE', `/api/contrats/${b.dataset.cdel}`); viewContrats(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-csend]').forEach((b) => b.addEventListener('click', () => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Signer pour l'employeur</h2>
+      <p class="small">Le document est signé électroniquement au nom de l'employeur, puis déposé dans le coffre-fort du salarié, qui est invité à le lire et à le signer. Vérifiez l'aperçu avant de signer.</p>
+      <form id="csg"><label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
+      <div class="row"><button type="submit">Signer et envoyer</button><button type="button" class="ghost" id="cx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#cx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#csg'), async (d) => { await api('POST', `/api/contrats/${b.dataset.csend}/send`, d); box.remove(); toast('Envoyé au salarié pour signature'); viewContrats(v); });
+  }));
 }

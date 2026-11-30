@@ -372,6 +372,26 @@ CREATE TABLE IF NOT EXISTS company_files (
   archived_at TEXT
 );
 
+-- Contrats et avenants générés par ZotRH (signés par l'employeur puis par le salarié)
+CREATE TABLE IF NOT EXISTS contracts (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('cdi','cdd','avenant')),
+  avenant_type TEXT,
+  effective_date TEXT NOT NULL,
+  data_enc TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','sent','signed','cancelled')),
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  employer_signed_by INTEGER REFERENCES users(id),
+  employer_signed_at TEXT,
+  signed_at TEXT,
+  applied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contracts_emp ON contracts(employee_id, status);
+
 -- « J'ai pris connaissance » d'un document affiché (règlement intérieur, charte…)
 CREATE TABLE IF NOT EXISTS company_file_acks (
   file_id INTEGER NOT NULL REFERENCES company_files(id) ON DELETE CASCADE,

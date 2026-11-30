@@ -28,6 +28,7 @@ const dsnRoutes = require('./routes/dsn');
 const chat = require('./routes/chat');
 const mutuelle = require('./routes/mutuelle');
 const affichage = require('./routes/affichage');
+const contrats = require('./routes/contrats');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -99,8 +100,11 @@ function createApp(db, opts = {}) {
     }
     row.session_token = t;
     req.user = row;
+    for (const h of authHooks) { try { h(row); } catch { /* sans effet sur la requête */ } }
     next();
   }
+  /** Fonctions appelées à chaque requête authentifiée (ex. avenants arrivés à leur date d'effet). */
+  const authHooks = [];
   const role = (...roles) => (req, res, next) =>
     roles.includes(req.user.role) ? next() : next(new HttpError(403, 'Accès réservé'));
 
@@ -947,6 +951,8 @@ function createApp(db, opts = {}) {
   // de son entreprise (l'employeur conserve légalement un double), toujours tracé. Jamais les responsables
   // ni les autres salariés.
   const VAULT = process.env.ZOTRH_VAULT || path.join(__dirname, '..', 'data', 'vault');
+  /** Fonctions appelées après la signature d'un document par le salarié (ex. contrat : mise à jour de sa fiche). */
+  const signHooks = [];
   const vaultPath = (k) => path.join(VAULT, k);
   fs.mkdirSync(path.join(VAULT, 'imports'), { recursive: true });
 
@@ -1087,6 +1093,7 @@ function createApp(db, opts = {}) {
     };
     q.run('UPDATE documents SET action_done_at = ?, action_proof = ? WHERE id = ?', now, JSON.stringify(proof), d.id);
     audit(req, d.action === 'sign' ? 'document.sign' : 'document.ack', { id: d.id, sha256: d.sha256 });
+    for (const h of signHooks) h(d, req);
     res.json({ ok: true, proof });
   });
 
@@ -1388,6 +1395,7 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
+  contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
