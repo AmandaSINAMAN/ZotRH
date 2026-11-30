@@ -81,10 +81,22 @@ $('#logout').addEventListener('click', async () => { await api('POST', '/api/log
 function viewAuth() {
   const v = $('#view');
   const signup = location.hash === '#/inscription';
-  v.innerHTML = `<div class="auth card">
-    <div class="brand" style="font-size:1.6rem">Zot<span>RH</span></div>
-    <p class="muted">Temps de travail, congés, variables de paie et virements des salaires, pensés pour La Réunion.</p>
-    ${signup ? `<form id="f">
+  v.innerHTML = `<div class="auth-wrap">
+    <section class="auth-hero">
+      <div>
+        <div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
+        <p class="slogan">Tout centraliser pour simplifier votre vie !</p>
+        <ul>
+          <li>Badgeage sur téléphone, contrôlé sur vos sites</li>
+          <li>Congés, heures supplémentaires et alertes RH</li>
+          <li>Variables de paie prêtes pour votre gestionnaire</li>
+          <li>Tous les salaires virés en une seule fois</li>
+        </ul>
+      </div>
+      <p class="foot">Pensé pour La Réunion : heure locale, 20 décembre férié, alerte cyclonique.</p>
+    </section>
+    <section class="auth-form">
+    ${signup ? `<h1>Créer votre espace</h1><form id="f">
       <label>Nom de l'entreprise<input name="companyName" required></label>
       <label>SIRET<input name="siret" inputmode="numeric" pattern="\\d{14}" title="14 chiffres"></label>
       <div class="grid"><label>Prénom<input name="firstName" required></label><label>Nom<input name="lastName" required></label></div>
@@ -92,11 +104,12 @@ function viewAuth() {
       <label>Mot de passe (10 caractères min.)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
       <button type="submit">Créer mon espace entreprise</button>
       <p class="small"><a href="#/connexion">J'ai déjà un compte</a></p></form>`
-    : `<form id="f">
+    : `<h1>Bon retour parmi nous</h1><form id="f">
       <label>E-mail<input name="email" type="email" required autocomplete="username"></label>
       <label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
       <button type="submit">Se connecter</button>
       <p class="small"><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
+    </section>
   </div>`;
   onSubmit($('#f'), async (d) => {
     await api('POST', signup ? '/api/signup' : '/api/login', d);
@@ -206,9 +219,9 @@ async function viewDashboard(v) {
   const count = (l) => alerts.filter((a) => a.level === l).length;
   v.innerHTML = `<h1>Tableau de bord — ${esc(ME.company.name)}</h1>
     <div class="grid">
-      <div class="card"><div class="muted small">Urgent</div><div style="font-size:1.8rem;font-weight:700;color:var(--danger)">${count('high')}</div></div>
-      <div class="card"><div class="muted small">À traiter</div><div style="font-size:1.8rem;font-weight:700;color:var(--warn)">${count('medium')}</div></div>
-      <div class="card"><div class="muted small">À surveiller</div><div style="font-size:1.8rem;font-weight:700">${count('low')}</div></div>
+      <div class="card"><div class="muted small">Urgent</div><div class="kpi" style="color:var(--danger)">${count('high')}</div></div>
+      <div class="card"><div class="muted small">À traiter</div><div class="kpi" style="color:var(--warn)">${count('medium')}</div></div>
+      <div class="card"><div class="muted small">À surveiller</div><div class="kpi" style="color:var(--ok)">${count('low')}</div></div>
     </div>
     <div class="card"><h2>Alertes RH</h2>${alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail || '')}</small></div>`).join('') || '<p class="muted">Aucune alerte. Tout est à jour.</p>'}</div>`;
 }

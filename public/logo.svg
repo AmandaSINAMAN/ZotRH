@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ZotRH">
+  <rect width="64" height="64" rx="14" fill="#6e1b2c"/>
+  <path d="M8 46 L22 30 L30 38 L42 22 L56 46 Z" fill="#6b4a32"/>
+  <path d="M22 30 L26 35 L30 31 L34 33 L42 22 L48 33 L42 30 L36 37 L30 38 Z" fill="#fbf8f4" opacity=".9"/>
+  <rect x="8" y="46" width="48" height="6" rx="2" fill="#1f4d3a"/>
+  <path d="M19 15 H37 L22 29 H38" fill="none" stroke="#fbf8f4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
