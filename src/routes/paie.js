@@ -9,7 +9,7 @@ const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 
 const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
-  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents'];
+  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours'];
 const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -111,7 +111,7 @@ function register(app, ctx) {
       const p = slips.find((s) => s.employee_id === e.id);
       if (p) return rowOut(p, e);
       return { employee_id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, contract_type: e.contract_type, status: 'todo',
-        warnings: e.contract_type === 'STAGE' ? ['Gratification de stage : calcul non encore pris en charge.'] : e.base_salary_cents ? [] : ['Salaire de base à renseigner dans la fiche.'] };
+        warnings: e.base_salary_cents ? [] : [e.contract_type === 'STAGE' ? 'Montant de la gratification à renseigner dans la fiche.' : 'Salaire de base à renseigner dans la fiche.'] };
     });
     res.json({ period, payroll_live: Boolean(c.payroll_live), rows });
   });
@@ -122,7 +122,7 @@ function register(app, ctx) {
       const c = company(req.user.company_id);
       const vars = variablesFor(c.id, period);
       const { start, end } = monthBounds(period);
-      const emps = q.all("SELECT * FROM employees WHERE company_id = ? AND contract_type != 'STAGE' AND start_date <= ? AND (end_date IS NULL OR end_date >= ?)", c.id, end, start);
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND start_date <= ? AND (end_date IS NULL OR end_date >= ?)', c.id, end, start);
       let n = 0;
       for (const e of emps) {
         const existing = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);

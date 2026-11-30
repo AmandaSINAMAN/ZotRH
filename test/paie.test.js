@@ -25,6 +25,14 @@ test('moteur de paie : résultats de référence', async () => {
   assert.match(ancien.regime, /79 %/);
   const entree = await computePayslip({ period: '2026-11', company, employee: { contract_type: 'APPRENTISSAGE', weekly_hours: 35, base_salary_cents: 80283, start_date: '2026-11-04', mutuelle: 'adherent', pas_rate: 0 }, vars: { entry_exit_hours: 11.67 } });
   assert.ok(Math.abs(entree.totals.net_before_tax - 706.10) <= 0.05, `entrée en cours de mois ${entree.totals.net_before_tax}`);
+  // Stagiaires : franchise de 4,50 € par heure de présence, cotisations sur l'excédent seulement
+  const stage = await computePayslip({ period: '2026-11', company, employee: { contract_type: 'STAGE', weekly_hours: 140 * 12 / 52, base_salary_cents: 70000, start_date: '2026-09-01' }, vars: { absence_hours_unpaid: 14 } });
+  assert.equal(stage.brut, 630); assert.equal(stage.dsn.excess, 63);
+  assert.equal(stage.totals.net_before_tax, 619.39); assert.equal(stage.totals.net_taxable, 621.19);
+  const petit = await computePayslip({ period: '2026-11', company, employee: { contract_type: 'STAGE', weekly_hours: 56 * 12 / 52, base_salary_cents: 25200, start_date: '2026-09-01' } });
+  assert.equal(petit.totals.net_before_tax, 252); assert.equal(petit.lines.length, 0, 'sous la franchise : aucune cotisation');
+  const bas = await computePayslip({ period: '2026-11', company, employee: { contract_type: 'STAGE', weekly_hours: 35, base_salary_cents: 50000, start_date: '2026-09-01' } });
+  assert.ok(bas.warnings.some((w) => /minimum légal/.test(w)), 'gratification sous le minimum signalée');
   const neutre = await computePayslip({ period: '2026-11', company, employee: { contract_type: 'CDI', weekly_hours: 35, base_salary_cents: 300000, start_date: '2022-01-03', mutuelle: 'a_traiter' } });
   assert.ok(neutre.totals.pas_neutral && neutre.totals.pas > 0, 'taux neutre appliqué');
   assert.ok(neutre.warnings.some((w) => /taux neutre/.test(w)));

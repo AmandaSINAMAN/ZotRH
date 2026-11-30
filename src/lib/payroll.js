@@ -50,6 +50,7 @@ const LINES = [
  *   ijss_cents, bonus_cents, holiday_hours }
  */
 async function computePayslip({ period, company, employee, vars = {} }) {
+  if (employee.contract_type === 'STAGE') return computeStage({ period, company, employee, vars });
   const { Engine, rules, version } = await load();
   const e = new Engine(rules, { logger: quiet });
   const warnings = [];
@@ -242,6 +243,71 @@ async function computePayslip({ period, company, employee, vars = {} }) {
       };
     })(),
     regime: oldApprentice ? 'apprenti, contrat antérieur au 1er mars 2025 (exonération jusqu\'à 79 % du SMIC)' : null,
+    warnings,
+  };
+}
+
+/**
+ * Gratification de stage. Exonérée dans la limite de 15 % du plafond horaire de la Sécurité sociale par heure
+ * de présence (franchise) ; seule la part au-delà est soumise à cotisations et CSG/CRDS. Pas d'assurance chômage,
+ * de retraite complémentaire ni de mutuelle obligatoire. Le plafond horaire vient du moteur officiel.
+ */
+async function computeStage({ period, company, employee, vars }) {
+  const { Engine, rules, version } = await load();
+  const [y, m] = period.split('-');
+  const e = new Engine(rules, { logger: quiet });
+  e.setSituation({ date: `01/${m}/${y}` });
+  const v = (n) => { try { return r2(e.evaluate(n).nodeValue || 0); } catch { return 0; } };
+  const warnings = [];
+  const weekly = Number(employee.weekly_hours || 35);
+  const monthlyHours = Math.round(weekly * 52 / 12 * 100) / 100;
+  const base = (employee.base_salary_cents || 0) / 100;
+  if (!base) warnings.push('Montant mensuel de la gratification non renseigné dans la fiche du stagiaire (champ « salaire de base »).');
+  const hourly = monthlyHours ? base / monthlyHours : 0;
+  const absent = Number(vars.entry_exit_hours || 0) + Number(vars.absence_hours_unpaid || 0) + Number(vars.sick_hours || 0);
+  const presence = Number(vars.stage_hours ?? Math.max(0, monthlyHours - absent));
+  const gross = [{ label: 'Gratification de stage', base: monthlyHours, rate: r2(hourly * 10000) / 10000, amount: r2(base), unit: 'h' }];
+  if (absent) gross.push({ label: 'Absences non gratifiées', base: absent, rate: r2(hourly * 10000) / 10000, amount: -r2(absent * hourly), unit: 'h' });
+  const bonus = (vars.bonus_cents || 0) / 100;
+  if (bonus) gross.push({ label: 'Complément de gratification', amount: r2(bonus) });
+  const brut = r2(gross.reduce((t, g) => t + g.amount, 0));
+  const hourlyCap = v('plafond sécurité sociale . horaire') || 30;
+  const franchiseRate = r2(hourlyCap * 0.15 * 100) / 100; // 4,50 € pour un plafond horaire de 30 €
+  const franchise = r2(franchiseRate * presence);
+  const excess = r2(Math.max(0, brut - franchise));
+  const minimum = r2(franchiseRate * presence);
+  if (brut + 0.005 < minimum) warnings.push(`Gratification inférieure au minimum légal (${String(franchiseRate).replace('.', ',')} € par heure de présence) : ${minimum} € attendus pour ${presence} h.`);
+  const at = company.at_rate ?? 1.25;
+  const csgBase = r2(excess * 0.9825);
+  const lines = excess ? [
+    { group: 'Santé', label: 'Sécurité sociale - Maladie, maternité, invalidité, décès', employee: 0, employer: r2(excess * 0.13) },
+    { group: 'Accidents du travail - maladies professionnelles', label: 'Accidents du travail - maladies professionnelles', employee: 0, employer: r2(excess * at / 100) },
+    { group: 'Retraite', label: 'Sécurité sociale plafonnée', employee: r2(excess * 0.069), employer: r2(excess * 0.0855) },
+    { group: 'Retraite', label: 'Sécurité sociale déplafonnée', employee: r2(excess * 0.004), employer: r2(excess * 0.0211) },
+    { group: 'Famille', label: 'Famille - Sécurité sociale', employee: 0, employer: r2(excess * 0.0345) },
+    { group: "Autres contributions dues par l'employeur", label: "Autres contributions dues par l'employeur", employee: 0, employer: r2(excess * (0.003 + 0.001 + 0.00016)) },
+    { group: 'CSG / CRDS', label: "CSG déductible de l'impôt sur le revenu", employee: r2(csgBase * 0.068), employer: 0 },
+    { group: 'CSG / CRDS', label: "CSG/CRDS non déductible de l'impôt sur le revenu", employee: r2(csgBase * 0.029), employer: 0 },
+  ] : [];
+  const totalEmployee = r2(lines.reduce((t, l) => t + l.employee, 0)), totalEmployer = r2(lines.reduce((t, l) => t + l.employer, 0));
+  const netBefore = r2(brut - totalEmployee);
+  const csgNonDed = excess ? r2(csgBase * 0.029) : 0;
+  const netTaxable = r2(netBefore + csgNonDed);
+  // Gratification exonérée d'impôt sur le revenu dans la limite du SMIC annuel
+  const pasBase = Math.max(0, r2(netTaxable - v('SMIC . horaire') * 151.67));
+  const pasRate = employee.pas_rate != null && employee.pas_rate !== '' ? Number(employee.pas_rate) : 0;
+  const pas = r2(pasBase * pasRate / 100);
+  const expenses = r2((vars.expenses_cents || 0) / 100);
+  return {
+    engine: { name: 'modèle social (Urssaf / beta.gouv)', version }, period, gross, brut, lines,
+    totals: {
+      employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable, expenses,
+      pas_rate: pasRate, pas_neutral: false, pas_base: pasBase, pas, net_paid: r2(netBefore - pas + expenses), net_social: netBefore,
+      employer_cost: r2(brut + totalEmployer), exonerations: 0, lodeom: 0,
+    },
+    parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours, stage_hourly_franchise: franchiseRate },
+    dsn: { stage: true, franchise, excess, csg_base: csgBase, at_rate: at, hours: presence, days: null, base_salary: r2(base), base_after_absence: r2(base - absent * hourly), absence_hours: absent, entry_exit_hours: Number(vars.entry_exit_hours || 0) },
+    regime: `stage : gratification exonérée jusqu'à ${String(franchiseRate).replace('.', ',')} € par heure de présence (${presence} h), cotisations sur ${String(excess).replace('.', ',')} €`,
     warnings,
   };
 }

@@ -176,6 +176,29 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
     const base = (type, v, contract) => { a('S21.G00.78.001', type); a('S21.G00.78.002', D1); a('S21.G00.78.003', D2); a('S21.G00.78.004', amt(v)); if (contract) a('S21.G00.78.005', contract); a('S21.G00.78.006', '00001'); };
     const cot = (code, b, m, rate, org = URSSAF) => { a('S21.G00.81.001', code); if (org) a('S21.G00.81.002', org); if (b != null) a('S21.G00.81.003', amt(b)); if (m != null) a('S21.G00.81.004', amt(m)); if (rate != null) a('S21.G00.81.007', amt(rate)); };
     const comp = (type, v) => { a('S21.G00.79.001', type); a('S21.G00.79.004', amt(v)); };
+    if (d.stage) {
+      // Stagiaire : cotisations sur la seule part de gratification au-delà de la franchise (code 022)
+      const x = d.excess || 0;
+      base('02', x); if (x) { cot('049', x, x * 0.001, 0.10); cot('076', x, x * 0.1545, 15.45); }
+      base('03', x); cot('022', d.franchise, d.franchise, null);
+      if (x) {
+        if (d.at_rate != null) cot('045', x, x * d.at_rate / 100, d.at_rate);
+        cot('068', x, x * 0.003, 0.30); cot('074', x, x * 0.0345, 3.45); cot('075', x, x * 0.07, 7.00); cot('076', x, x * 0.0251, 2.51); cot('907', x, x * 0.06, 6.00);
+      }
+      if (d.csg_base > 0) { base('04', d.csg_base); cot('072', d.csg_base, d.csg_base * 0.092, 9.20); cot('079', d.csg_base, d.csg_base * 0.005, 0.50); }
+      if (x) base('10', x);
+      a('S21.G00.86.001', '07'); a('S21.G00.86.002', '02'); a('S21.G00.86.003', String(monthsBetween(e.start_date, end))); a('S21.G00.86.005', '00001');
+      indiv.push(L);
+      agg.people++; agg.plaf_sal += x; agg.deplaf_sal += x; agg.csg += d.csg_base || 0; agg.fnal += x; agg.stage += x; agg.complement += x; agg.pas += t.pas;
+      let codeNow = null, org = null;
+      for (const lx of L) {
+        const m = /^S21\.G00\.81\.(\d{3}),'(.*)'$/.exec(lx);
+        if (!m) continue;
+        if (m[1] === '001') { codeNow = m[2]; org = null; } else if (m[1] === '002') org = m[2];
+        else if (m[1] === '004' && org === URSSAF && !['142', '001', '022'].includes(codeNow)) agg.urssaf += Number(m[2]);
+      }
+      continue;
+    }
     const ex = d.exempt || 0, rest = r2(brut - ex), plaf = d.plafonnee ?? Math.min(brut, slip.parameters.pmss);
     const restPlaf = r2(Math.max(0, plaf - ex));
     // 02 : plafonnée
@@ -234,7 +257,7 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
       const m = /^S21\.G00\.81\.(\d{3}),'(.*)'$/.exec(lx);
       if (!m) continue;
       if (m[1] === '001') { codeNow = m[2]; org = null; } else if (m[1] === '002') org = m[2];
-      else if (m[1] === '004' && org === URSSAF && !['142', '001'].includes(codeNow)) agg.urssaf += Number(m[2]);
+      else if (m[1] === '004' && org === URSSAF && !['142', '001', '022'].includes(codeNow)) agg.urssaf += Number(m[2]);
     }
     void urssafCodes;
   }
@@ -269,7 +292,7 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
   ctp('260', '920', agg.csg, null, null); ctp('332', '921', agg.fnal, null, null); ctp('027', '920', agg.dialogue, null, null);
   if (agg.reduction) ctp('462', '921', null, null, r2(agg.reduction));
   ctp('635', '920', agg.complement, null, null); ctp('423', '920', agg.app_exempt, null, null);
-  ctp('772', '920', agg.chomage, null, null); ctp('937', '920', agg.ags, null, null); ctp('971', '920', agg.formation, null, null);
+  ctp('430', '920', agg.stage, null, null); ctp('772', '920', agg.chomage, null, null); ctp('937', '920', agg.ags, null, null); ctp('971', '920', agg.formation, null, null);
 
   for (const L of indiv) out.push(...L);
   const total = out.length + 2;

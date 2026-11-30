@@ -1060,7 +1060,7 @@ function employeeForm(e, sites, emps = []) {
       <label>Solde CP (j ouvrables)<input type="number" step="0.5" name="leave_balance_days" value="${esc(x.leave_balance_days ?? 0)}"></label>
       <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
       <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
-      <label>Salaire de base brut mensuel (€)<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
+      <label>Salaire de base brut mensuel (€) — gratification pour un stagiaire<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
       <label>Classification (convention)<input name="classification" value="${esc(x.classification)}" placeholder="ex. E1, D1…" data-allow-empty="1"></label>
       <label>Taux de prélèvement à la source (%)<input type="number" step="0.1" min="0" max="43" name="pas_rate" value="${x.pas_rate ?? ''}" data-allow-empty="1" placeholder="vide = taux neutre"></label>
       <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
@@ -1370,7 +1370,7 @@ const VAR_LABELS = {
   entry_exit_hours: 'Absence entrée / sortie (h)', absence_hours_unpaid: 'Absence non rémunérée (h)', sick_hours: 'Absence maladie (h)',
   sick_maintain_pct: 'Maintien de salaire maladie (%)', ijss_cents: 'IJSS perçues (centimes)', bonus_cents: 'Prime (centimes)',
   holiday_hours: 'Heures travaillées un jour férié', pas_rate: 'Taux de prélèvement à la source (%)',
-  expenses_cents: 'Frais remboursés, non soumis (centimes)',
+  expenses_cents: 'Frais remboursés, non soumis (centimes)', stage_hours: 'Stage : heures de présence du mois',
 };
 let PAIE_PERIOD = null;
 async function viewPaie(v) {
