@@ -1585,11 +1585,12 @@ async function viewEmployees(v) {
       try {
         const r = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
         const p = await r.json(); if (!r.ok) throw new Error(p.error);
-        $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> (voir pourquoi)` : ''}.</div>
-          <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Action</th><th>Poste</th><th>Contrat</th><th>Entrée</th><th>À corriger / à savoir</th></tr></thead><tbody>
+        $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> : la raison est indiquée sur chaque ligne` : ''}.
+            <small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}${p.ignored_columns.length ? `<br>Colonnes non utilisées : ${p.ignored_columns.map((h) => `« ${esc(h)} »`).join(', ')}` : ''}</small></div>
+          <div class="table-wrap"><table class="imp-table"><thead><tr><th>Salarié</th><th>Action</th><th>Pourquoi / à savoir</th><th>Poste</th><th>Contrat</th><th>Entrée</th></tr></thead><tbody>
           ${p.rows.map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
-            <td>${esc(x.job_title || '')}</td><td>${esc(CONTRACTS[x.contract_type] || '')}</td><td>${fr(x.start_date)}</td>
-            <td style="white-space:normal">${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('')}</td></tr>`).join('')}</tbody></table></div>
+            <td>${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('') || '<small class="muted">—</small>'}</td>
+            <td>${esc(x.job_title || '')}</td><td>${esc(CONTRACTS[x.contract_type] || '')}</td><td>${fr(x.start_date)}</td></tr>`).join('')}</tbody></table></div>
           ${p.summary.create + p.summary.update ? `<button type="button" id="impgo">Enregistrer ${p.summary.create + p.summary.update} salarié(s)</button>` : '<p class="small">Corrigez le fichier puis rechargez-le.</p>'}`;
         $('#impgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/employees/import/${p.token}/apply`); toast(`${x.created} salarié(s) créé(s), ${x.updated} mis à jour`); router(); } catch (e) { toast(e.message); } });
       } catch (e) { toast(e.message); } finally { ev.target.value = ''; }

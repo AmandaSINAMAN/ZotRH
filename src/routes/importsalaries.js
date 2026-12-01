@@ -24,8 +24,11 @@ function cellText(v) {
   if (typeof v === 'object') return cellText(v.result ?? v.text ?? (v.richText ? v.richText.map((t) => t.text).join('') : ''));
   return String(v).trim();
 }
+const MONTHS = { janvier: 1, fevrier: 2, mars: 3, avril: 4, mai: 5, juin: 6, juillet: 7, aout: 8, septembre: 9, octobre: 10, novembre: 11, decembre: 12 };
 function toDate(s) {
   s = String(s || '').trim();
+  const t = norm(s).split(' ');
+  if (t.length === 3 && MONTHS[t[1]] && /^\d{1,2}$/.test(t[0]) && /^\d{4}$/.test(t[2])) return `${t[2]}-${String(MONTHS[t[1]]).padStart(2, '0')}-${t[0].padStart(2, '0')}`;
   let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
   m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(s);
@@ -78,7 +81,14 @@ function register(app, ctx) {
       if (hi < 0) throw bad('Ligne de titres introuvable : il faut au moins une colonne « Nom » (et « Prénom »)');
       const head = rows[hi].map(norm);
       const idx = {};
-      for (const [field, names] of COLS) { const i = head.findIndex((h) => names.includes(h)); if (i >= 0) idx[field] = i; }
+      // Intitulé exact d'abord, puis intitulé qui commence par un nom connu (ex. « Date de fin de contrat »)
+      for (const pass of [(h, n) => h === n, (h, n) => n.length > 3 && h.startsWith(`${n} `)]) {
+        for (const [field, names] of COLS) {
+          if (idx[field] !== undefined) continue;
+          const i = head.findIndex((h, k) => !Object.values(idx).includes(k) && names.some((n) => pass(h, n)));
+          if (i >= 0) idx[field] = i;
+        }
+      }
       if (idx.last_name === undefined && idx.full_name === undefined) throw bad('Colonne « Nom » introuvable');
       const emps = q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id);
       const sites = q.all('SELECT id, name FROM sites WHERE company_id = ?', req.user.company_id);
@@ -93,11 +103,14 @@ function register(app, ctx) {
         if (!first) errors.push('prénom manquant');
         const start = toDate(get('start_date')); if (!start) errors.push("date d'entrée manquante ou illisible");
         const contract = toContract(get('contract_type')); if (!contract) errors.push(`contrat « ${get('contract_type')} » non reconnu (CDI, CDD, apprentissage, stage)`);
-        const end = get('end_date') ? toDate(get('end_date')) : null;
-        if (get('end_date') && !end) errors.push('date de fin illisible');
-        if (contract && contract !== 'CDI' && !end) errors.push('date de fin obligatoire pour ce contrat');
-        const hours = get('weekly_hours') ? Number(get('weekly_hours').replace(',', '.')) : 35;
-        if (!(hours > 0 && hours <= 48)) errors.push('heures par semaine invalides');
+        const rawEnd = get('end_date');
+        let end = rawEnd ? toDate(rawEnd) : null;
+        if (contract === 'CDI') end = null; // un CDI n'a pas de date de fin (« CDI », « - », « indéterminée »… sont ignorés)
+        else if (rawEnd && !end) warnings.push(`date de fin « ${rawEnd} » illisible : à compléter dans la fiche`);
+        else if (contract && !end) warnings.push('date de fin à compléter dans la fiche');
+        const hm = /(\d+(?:[.,]\d+)?)/.exec(get('weekly_hours'));
+        let hours = hm ? Number(hm[1].replace(',', '.')) : 35;
+        if (!(hours > 0 && hours <= 48)) { warnings.push(`heures « ${get('weekly_hours')} » non comprises : 35 h retenues`); hours = 35; }
         const salary = get('base_salary') ? Math.round(Number(get('base_salary').replace(/\s|€/g, '').replace(',', '.')) * 100) : null;
         if (get('base_salary') && !Number.isFinite(salary)) warnings.push('salaire illisible (ignoré)');
         let siteId = null;
@@ -113,7 +126,11 @@ function register(app, ctx) {
       const token = require('node:crypto').randomBytes(12).toString('hex');
       plans.set(token, { company_id: req.user.company_id, rows: out, at: Date.now() });
       for (const [k, p] of plans) if (Date.now() - p.at > 30 * 60000) plans.delete(k);
-      res.json({ token, columns: Object.keys(idx), rows: out.map(({ data, ...x }) => ({ ...x, job_title: data.job_title, contract_type: data.contract_type, start_date: data.start_date })),
+      const LABEL = { last_name: 'Nom', first_name: 'Prénom', full_name: 'Nom et prénom', job_title: 'Poste', department: 'Service', site: 'Site', contract_type: 'Contrat', start_date: "Date d'entrée",
+        end_date: 'Date de fin', weekly_hours: 'Heures par semaine', base_salary: 'Salaire brut', matricule: 'Matricule', phone_pro: 'Téléphone pro', email_pro: 'E-mail pro', cdd_reason: 'Motif du CDD' };
+      const used = new Set(Object.values(idx));
+      res.json({ token, columns: Object.entries(idx).map(([f, i]) => ({ field: LABEL[f], header: rows[hi][i] })),
+        ignored_columns: rows[hi].filter((h, i) => h && !used.has(i)), rows: out.map(({ data, ...x }) => ({ ...x, job_title: data.job_title, contract_type: data.contract_type, start_date: data.start_date })),
         summary: { create: out.filter((x) => x.action === 'créé').length, update: out.filter((x) => x.action === 'mis à jour').length, skipped: out.filter((x) => x.action === 'ignoré').length } });
     } catch (err) { next(err); }
   });
