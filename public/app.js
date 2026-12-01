@@ -28,7 +28,10 @@ const goLinks = (x) => (x.lat != null ? `<span class="go"><a href="${wazeUrl(x.l
 const placeOf = (p) => (p.place_label ? `<span class="pill">📍 ${esc(p.place_label)}</span>` : '') + (p.method && p.method.startsWith('qr') ? ' <span class="pill ok">QR</span>' : '');
 
 async function api(method, url, body) {
-  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const headers = { 'Content-Type': 'application/json' };
+  // En vue « Mon espace salarié », l'administrateur reçoit exactement ce que reçoit un salarié (sauf pour /api/me)
+  if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee' && url !== '/api/me') headers['X-ZotRH-View'] = 'perso';
+  const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
   if (res.status === 401 && url !== '/api/me') { ME = null; location.hash = '#/connexion'; throw new Error('Session expirée'); }
   const type = res.headers.get('content-type') || '';
   const data = type.includes('json') ? await res.json() : await res.text();
@@ -130,7 +133,7 @@ async function router() {
   }
   renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false && inView(r)), ROUTES[hash].parent || hash);
   refreshCommBadge();
-  if (ME.user.role !== 'employee') {
+  if (NAV_ROLE !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
   }
@@ -462,98 +465,112 @@ const hhmm = (min) => `${Math.floor(min / 60)} h${min % 60 ? String(min % 60).pa
 const addDaysStr = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const LEVEL = { error: 'high', warning: 'medium', info: 'info' };
 
+let PLAN_SITE = '', PLAN_Q = '';
+const SITE_COLORS = ['#1f6f8b', '#8a5a2b', '#2e7d4f', '#7a3e8a', '#b5523b', '#3f5aa8', '#6b7d1f', '#a83f6b'];
+const weekNumber = (d) => { const t = new Date(d + 'T12:00:00Z'); const day = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - day + 3); const first = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)); return 1 + Math.round(((t - first) / 86400000 - 3 + ((first.getUTCDay() + 6) % 7)) / 7); };
+const longDate = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+
 async function viewPlanning(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee'; // en vue « Mon espace salarié » : planning personnel
   const [data, sites] = await Promise.all([api('GET', `/api/shifts?week=${PLAN_WEEK || today()}`), mgr ? api('GET', '/api/sites') : []]);
   PLAN_WEEK = data.week;
   const end = addDaysStr(data.week, 6);
-  const violations = data.rows.flatMap((r) => r.violations.map((x) => ({ ...x, who: `${r.employee.first_name} ${r.employee.last_name}` })));
-  const nbErr = violations.filter((x) => x.level === 'error').length;
-  v.innerHTML = `<h1>${mgr ? 'Planning' : 'Mon planning'}</h1>
-    <div class="card row" style="justify-content:space-between">
-      <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button>
-        <strong>Semaine du ${fr(data.week)} au ${fr(end)}</strong>
-        <button class="ghost" id="next" aria-label="Semaine suivante">▶</button>
-        <button class="ghost" id="now">Aujourd'hui</button></div>
-      ${mgr ? `<div class="row"><button class="ghost" id="copy">Copier la semaine précédente</button>
-        <button id="pub" ${data.unpublished ? '' : 'disabled'}>Publier${data.unpublished ? ` (${data.unpublished} modif.)` : ''}</button></div>` : ''}
-    </div>
-    <div id="shf"></div>
-    ${mgr && violations.length ? `<div class="card"><h2>Contrôle du Code du travail : ${nbErr} blocage(s), ${violations.length - nbErr} point(s) d'attention</h2>
-      ${violations.map((x) => `<div class="alert ${LEVEL[x.level]}">${esc(x.message)}<small>${esc(x.who)}</small></div>`).join('')}</div>` : ''}
-    ${!mgr ? `<div class="card">${data.days.map((d, i) => {
-        const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {} };
-        const shifts = r.shifts.filter((s) => s.date === d.date);
+  const color = (siteId) => { const k = sites.findIndex((x) => x.id === siteId); return k < 0 ? '#6a5f58' : SITE_COLORS[k % SITE_COLORS.length]; };
+  const nav = `<div class="plan-nav"><button class="ghost" id="prev" aria-label="Semaine précédente">‹</button>
+      <div class="plan-week"><strong>Semaine ${weekNumber(data.week)}</strong><small>${longDate(data.week)} – ${longDate(end)} ${end.slice(0, 4)}</small></div>
+      <button class="ghost" id="next" aria-label="Semaine suivante">›</button>${data.week !== R_weekStart(today()) ? '<button class="ghost small" id="now">Aujourd\'hui</button>' : ''}</div>`;
+  const leaveLabel = (l) => (l.status === 'approved' ? (mgr ? ({ CP: 'Congés payés', RECUP: 'Récupération', MALADIE: 'Arrêt', SANS_SOLDE: 'Sans solde' }[l.type] || 'Absent') : 'Absent') : 'Absence demandée');
+
+  if (!mgr) {
+    const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {}, planned_minutes: 0 };
+    const badged = Object.values(r.actual_hours_by_day).reduce((a, x) => a + x, 0);
+    v.innerHTML = `<h1>Mon planning</h1>
+      <div class="card plan-bar">${nav}<div class="plan-sum"><span><small class="muted">Prévu</small><strong>${hhmm(r.planned_minutes)}</strong></span>${badged ? `<span><small class="muted">Badgé</small><strong>${num(Math.round(badged * 100) / 100)} h</strong></span>` : ''}</div></div>
+      <div class="week-cards">${data.days.map((d, k) => {
+        const shifts = r.shifts.filter((x) => x.date === d.date);
         const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
         const actual = r.actual_hours_by_day[d.date];
-        return `<div class="dayline ${d.date === today() ? 'today' : ''}"><div class="dl-date"><strong>${DAYS[i]} ${d.date.slice(8)}</strong>${d.holiday ? `<span class="pill bad">férié</span>` : ''}</div>
-          <div class="dl-body">${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absence validée' : 'Absence demandée'}</span>` : ''}
-          ${shifts.map((s) => `<div class="shift ${s.published ? '' : 'draft'}">${s.start_time}–${s.end_time}${s.break_minutes ? ` <small>pause ${s.break_minutes} min</small>` : ''}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}
-            ${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}${goLinks(s)}${s.published ? '' : `<small class="warn-t">proposé — en attente d'accord</small><button type="button" class="ghost small" data-unprop="${s.id}">Retirer</button>`}
-            <button type="button" class="linkbtn" data-priv="${s.id}" data-v="${s.private ? 0 : 1}" title="Un créneau privé apparaît « Occupé » pour les collègues avec qui vous partagez votre planning">${s.private ? '🔒 privé' : 'rendre privé'}</button></div>`).join('')
-            || (leave ? '' : '<span class="muted small">Repos</span>')}
-          ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div></div>`;
-      }).join('')}
-      <p class="notice">Total prévu : <strong>${hhmm(data.rows[0]?.planned_minutes || 0)}</strong>. Seuls les créneaux publiés par votre responsable et vos propositions apparaissent ici.</p></div>
-      <div class="card"><h2>Proposer un créneau</h2><p class="muted small">Rendez-vous client, salon, événement professionnel en soirée… Une fois accepté par votre responsable, il compte comme temps de travail et vous pourrez badger sur place.</p>
-      <form id="propf"><div class="grid">
-        <label>Objet<input name="label" required minlength="3" maxlength="80" placeholder="Soirée MEDEF, salon de l'apprentissage…"></label>
-        <label>Date<input type="date" name="date" required min="${today()}" value="${today()}"></label>
-        <label>Début<input type="time" name="start_time" required value="17:00"></label>
-        <label>Fin<input type="time" name="end_time" required value="22:00"></label>
-        <label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="0"></label>
-      </div>${placeFields({})}<button type="submit">Envoyer à mon responsable</button></form></div>` : ''}
-    <div class="card" ${mgr ? '' : 'hidden'}><div class="table-wrap"><table class="plan">
-      <thead><tr><th>Salarié</th>${data.days.map((d, i) => `<th class="${d.holiday ? 'hol' : ''}">${DAYS[i]} ${d.date.slice(8)}${d.holiday ? `<br><span class="pill bad" title="${esc(d.holiday)}">férié</span>` : ''}</th>`).join('')}</tr></thead>
-      <tbody>${data.rows.map((r) => {
-        const e = r.employee, contract = Math.round(e.weekly_hours * 60);
-        const over = r.planned_minutes > contract;
-        return `<tr><td class="who"><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}
-            <small>${esc(e.job_title || '')}</small>
-            <small class="${over ? 'warn-t' : ''}">prévu ${hhmm(r.planned_minutes)} / contrat ${hhmm(contract)}</small></td>
-          ${data.days.map((d) => {
-            const shifts = r.shifts.filter((s) => s.date === d.date);
-            const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
-            const actual = r.actual_hours_by_day[d.date];
-            return `<td class="cell">
-              ${leave ? `<span class="pill ${leave.status === 'approved' ? 'ok' : 'warn'}">${leave.status === 'approved' ? 'Absent' : 'Absence demandée'}</span>` : ''}
-              ${shifts.map((s) => `<button type="button" class="shift ${s.published ? '' : 'draft'}" ${mgr ? `data-sid="${s.id}"` : 'disabled'}>
-                ${s.start_time}–${s.end_time}${s.site_name ? `<small>${esc(s.site_name)}</small>` : ''}${s.label ? `<small>${esc(s.label)}</small>` : ''}${s.address ? `<small>📍 ${esc(s.address)}</small>` : ''}
-                ${s.published ? '' : s.proposed_by ? '<small class="warn-t">proposé par le salarié</small>' : '<small>brouillon</small>'}</button>`).join('')}
-              ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}
-              ${mgr ? `<button type="button" class="add" data-emp="${e.id}" data-date="${d.date}" aria-label="Ajouter un créneau">+</button>` : ''}
-            </td>`;
-          }).join('')}</tr>`;
-      }).join('') || '<tr><td colspan="8" class="muted">Aucun salarié</td></tr>'}</tbody>
-    </table></div>
-    <p class="notice">${mgr ? 'Les créneaux en brouillon (bordure marron) ne sont visibles par les salariés qu\'après publication. Toute modification d\'un créneau publié le repasse en brouillon.'
-      : 'Seuls les créneaux publiés par votre responsable apparaissent ici.'} « Badgé » indique les heures réellement pointées.</p></div>
-    ${mgr ? '<div id="ptypes"></div>' : ''}
-    ${ME.employee ? '<div id="shared"></div><div id="agenda"></div>' : ''}`;
-  if (ME.employee) { agendaCard($('#agenda')); sharedPlannings($('#shared'), data.week); }
-  if (mgr && $('#ptypes')) planningTypes($('#ptypes'), v);
-  const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
-  $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
-  $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
-  $('#now').addEventListener('click', () => go(today()));
-  if (!mgr) {
+        return `<div class="day-card ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''}"><div class="dc-head"><span>${DAYS[k]}</span><strong>${Number(d.date.slice(8))}</strong></div>
+          ${d.holiday ? `<div class="dc-tag">Férié · ${esc(d.holiday)}</div>` : ''}${leave ? `<div class="dc-leave ${leave.status === 'approved' ? '' : 'pending'}">${leaveLabel(leave)}</div>` : ''}
+          ${shifts.map((x) => `<div class="pshift ${x.published ? '' : 'draft'}"><strong>${x.start_time} – ${x.end_time}</strong>${x.break_minutes ? `<small>pause ${x.break_minutes} min</small>` : ''}${x.label ? `<small>${esc(x.label)}</small>` : ''}${x.site_name ? `<small>${esc(x.site_name)}</small>` : ''}
+            ${x.address ? `<small>📍 ${esc(x.address)}</small>${goLinks(x)}` : ''}${x.published ? '' : `<small class="warn-t">proposé, en attente</small><button type="button" class="linkbtn" data-unprop="${x.id}">Retirer</button>`}
+            <button type="button" class="linkbtn" data-priv="${x.id}" data-v="${x.private ? 0 : 1}" title="Un créneau privé apparaît « Occupé » pour vos collègues">${x.private ? '🔒 privé' : 'rendre privé'}</button></div>`).join('')
+            || (leave || d.holiday ? '' : '<div class="dc-rest">Repos</div>')}
+          ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div>`;
+      }).join('')}</div>
+      <div class="card"><details><summary><strong>Proposer un créneau</strong> <small class="muted">rendez-vous, salon, événement en soirée…</small></summary>
+        <p class="muted small">Une fois accepté par votre responsable, il compte comme temps de travail et vous pourrez badger sur place.</p>
+        <form id="propf"><div class="grid"><label>Objet<input name="label" required minlength="3" maxlength="80" placeholder="Soirée MEDEF, salon de l'apprentissage…"></label>
+          <label>Date<input type="date" name="date" required min="${today()}" value="${today()}"></label><label>Début<input type="time" name="start_time" required value="17:00"></label>
+          <label>Fin<input type="time" name="end_time" required value="22:00"></label><label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="0"></label></div>
+          ${placeFields({})}<button type="submit">Envoyer à mon responsable</button></form></details></div>
+      <div class="card plan-share"><details><summary><strong>Partage de mon planning</strong> <small class="muted">qui peut voir mes créneaux</small></summary><div id="shared"></div></details></div>
+      <div class="card"><details><summary><strong>Mon planning dans mon agenda</strong> <small class="muted">Google, Outlook, iPhone</small></summary><div id="agenda"></div></details></div>`;
+    sharedPlannings($('#shared'), data.week);
+    agendaCard($('#agenda'));
+    const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
+    $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
+    $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
+    $('#now')?.addEventListener('click', () => go(today()));
     bindPlace($('#propf'));
     onSubmit($('#propf'), async (d) => { await api('POST', '/api/shifts/propose', placeData(d)); toast('Proposition envoyée à votre responsable'); viewPlanning(v); });
     v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
     v.querySelectorAll('[data-priv]').forEach((b) => b.addEventListener('click', async () => { try { await api('PUT', `/api/shifts/${b.dataset.priv}/private`, { private: b.dataset.v === '1' }); viewPlanning(v); } catch (e) { toast(e.message); } }));
     return;
   }
-  $('#pub').addEventListener('click', async () => { const r = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r.published} créneau(x) publié(s)`); viewPlanning(v); });
+
+  const violations = data.rows.flatMap((r) => r.violations.map((x) => ({ ...x, who: `${r.employee.first_name} ${r.employee.last_name}` })));
+  const nbErr = violations.filter((x) => x.level === 'error').length;
+  const rows = data.rows.filter((r) => (!PLAN_SITE || String(r.employee.site_id) === PLAN_SITE) && (!PLAN_Q || `${r.employee.first_name} ${r.employee.last_name} ${r.employee.job_title || ''}`.toLowerCase().includes(PLAN_Q)));
+  v.innerHTML = `<h1>Planning d'équipe</h1>
+    <div class="card plan-bar">${nav}
+      <div class="plan-tools">${sites.length ? `<select id="psite" aria-label="Site"><option value="">Tous les sites</option>${sites.map((x) => `<option value="${x.id}" ${String(x.id) === PLAN_SITE ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+        <input id="pq" placeholder="Rechercher" value="${esc(PLAN_Q)}" aria-label="Rechercher un salarié">
+        <button class="ghost small" id="copy" title="Copier les créneaux de la semaine précédente">Copier sem. préc.</button>
+        <button class="ghost small" id="ptypebtn">Types de planning</button>
+        <button id="pub" class="small" ${data.unpublished ? '' : 'disabled'}>${data.unpublished ? `Publier (${data.unpublished})` : 'Tout est publié'}</button></div></div>
+    ${violations.length ? `<details class="card plan-check ${nbErr ? 'err' : ''}"><summary>Code du travail : <strong>${nbErr} blocage(s)</strong>, ${violations.length - nbErr} point(s) d'attention <small class="muted">(détails)</small></summary>
+      ${violations.map((x) => `<div class="alert ${LEVEL[x.level]}">${esc(x.message)}<small>${esc(x.who)}</small></div>`).join('')}</details>` : ''}
+    <div id="shf"></div><div id="ptypes" hidden></div>
+    <div class="card plan-card"><div class="plan-grid" style="--cols:7">
+      <div class="pg-h pg-who">Salarié <small class="muted">prévu / contrat</small></div>
+      ${data.days.map((d, k) => `<div class="pg-h ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''} ${k > 4 ? 'we' : ''}" title="${esc(d.holiday || '')}"><span>${DAYS[k]}</span><strong>${Number(d.date.slice(8))}</strong>${d.holiday ? '<small>férié</small>' : ''}</div>`).join('')}
+      ${rows.map((r) => {
+        const e = r.employee, contract = Math.round(e.weekly_hours * 60), pct = contract ? Math.min(130, Math.round(r.planned_minutes / contract * 100)) : 0;
+        return `<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
+            <div class="hours ${r.planned_minutes > contract ? 'over' : r.planned_minutes < contract ? 'under' : ''}"><span style="width:${Math.min(100, pct)}%"></span></div><small class="${r.planned_minutes > contract ? 'warn-t' : 'muted'}">${hhmm(r.planned_minutes)} / ${hhmm(contract)}</small></div>
+          ${data.days.map((d, k) => {
+            const shifts = r.shifts.filter((x) => x.date === d.date);
+            const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
+            const actual = r.actual_hours_by_day[d.date];
+            return `<div class="pg-c ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''} ${k > 4 ? 'we' : ''}" data-emp="${e.id}" data-date="${d.date}">
+              ${leave ? `<div class="pg-leave ${leave.status === 'approved' ? '' : 'pending'}">${leaveLabel(leave)}</div>` : ''}
+              ${shifts.map((x) => `<button type="button" class="pg-shift ${x.published ? '' : 'draft'}" style="--sc:${color(x.site_id || e.site_id)}" data-sid="${x.id}" title="${esc([x.site_name, x.label, x.address].filter(Boolean).join(' · '))}">
+                <strong>${x.start_time}–${x.end_time}</strong>${x.label ? `<small>${esc(x.label)}</small>` : x.site_name && sites.length > 1 ? `<small>${esc(x.site_name)}</small>` : ''}${x.address ? '<small>📍 hors site</small>' : ''}${x.published ? '' : `<small class="warn-t">${x.proposed_by ? 'proposé' : 'brouillon'}</small>`}</button>`).join('')}
+              ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}<span class="pg-add" aria-hidden="true">+</span></div>`;
+          }).join('')}`;
+      }).join('') || '<div class="pg-empty muted">Aucun salarié pour ce filtre.</div>'}
+    </div>
+    <div class="plan-legend">${sites.map((x) => `<span><i style="background:${color(x.id)}"></i>${esc(x.name)}</span>`).join('')}<span><i class="lg-draft"></i>Brouillon (pas encore visible des salariés)</span><span><i class="lg-leave"></i>Absence</span><span><span class="tag-fixe">fixe</span> semaine type reportée</span></div>
+    <p class="notice">Cliquez sur une case vide pour ajouter un créneau, sur un créneau pour le modifier. Toute modification d'un créneau publié le repasse en brouillon : pensez à publier.</p></div>`;
+  const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
+  $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
+  $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
+  $('#now')?.addEventListener('click', () => go(today()));
+  $('#psite')?.addEventListener('change', (ev) => { PLAN_SITE = ev.target.value; viewPlanning(v); });
+  let t; $('#pq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { PLAN_Q = ev.target.value.trim().toLowerCase(); viewPlanning(v).then(() => { const q2 = $('#pq'); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); }); }, 300); });
+  $('#ptypebtn').addEventListener('click', () => { const b = $('#ptypes'); b.hidden = !b.hidden; if (!b.hidden) { planningTypes(b, v); b.scrollIntoView({ behavior: 'smooth' }); } });
+  $('#pub').addEventListener('click', async () => { const r2 = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r2.published} créneau(x) publié(s) : les salariés les voient maintenant`); viewPlanning(v); });
   $('#copy').addEventListener('click', async () => {
-    if (!confirm('Copier tous les créneaux de la semaine précédente sur cette semaine ?')) return;
-    const r = await api('POST', '/api/shifts/copy-week', { from: addDaysStr(data.week, -7), to: data.week });
-    toast(`${r.copied} créneau(x) copié(s), en brouillon`); viewPlanning(v);
+    if (!confirm('Copier tous les créneaux de la semaine précédente sur cette semaine ? (ils seront en brouillon)')) return;
+    const r2 = await api('POST', '/api/shifts/copy-week', { from: addDaysStr(data.week, -7), to: data.week });
+    toast(`${r2.copied} créneau(x) copié(s), en brouillon`); viewPlanning(v);
   });
   const all = data.rows.flatMap((r) => r.shifts);
-  v.querySelectorAll('[data-sid]').forEach((b) => b.addEventListener('click', () => shiftForm(v, data, sites, all.find((s) => s.id === Number(b.dataset.sid)))));
-  v.querySelectorAll('.add').forEach((b) => b.addEventListener('click', () => {
-    const emp = data.rows.find((r) => r.employee.id === Number(b.dataset.emp)).employee;
-    shiftForm(v, data, sites, { employee_id: emp.id, date: b.dataset.date, start_time: '08:00', end_time: '16:00', break_minutes: 60, site_id: emp.site_id });
+  v.querySelectorAll('[data-sid]').forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); shiftForm(v, data, sites, all.find((x) => x.id === Number(b.dataset.sid))); }));
+  v.querySelectorAll('.pg-c').forEach((c) => c.addEventListener('click', () => {
+    const emp = data.rows.find((r) => r.employee.id === Number(c.dataset.emp)).employee;
+    shiftForm(v, data, sites, { employee_id: emp.id, date: c.dataset.date, start_time: '08:00', end_time: '16:00', break_minutes: 60, site_id: emp.site_id });
   }));
 }
 
@@ -934,7 +951,7 @@ async function loadComments(v, card, id) {
   const list = await api('GET', `/api/posts/${id}/comments`);
   const box = card.querySelector('.comments');
   box.innerHTML = `${list.map((c) => `<div class="comment"><strong>${esc(c.first_name || '')} ${esc(c.last_name || '')}</strong>
-      <small class="muted">${dateTime(c.created_at + 'Z')}</small>${c.user_id === ME.user.id || ME.user.role === 'admin' ? ` <button class="ghost tiny" data-cdel="${c.id}">supprimer</button>` : ''}
+      <small class="muted">${dateTime(c.created_at + 'Z')}</small>${c.user_id === ME.user.id || (NAV_ROLE || ME.user.role) === 'admin' ? ` <button class="ghost tiny" data-cdel="${c.id}">supprimer</button>` : ''}
       <div>${nl2br(c.body)}</div></div>`).join('')}
     <form class="row cform"><input name="body" maxlength="1000" placeholder="Écrire un commentaire…" required style="flex:1"><button type="submit">Envoyer</button></form>`;
   onSubmit(box.querySelector('.cform'), async (d) => { await api('POST', `/api/posts/${id}/comments`, d); loadComments(v, card, id); });
@@ -1920,7 +1937,7 @@ const costs = (l) => l.map((f) => `<li>${esc(f.label)}${f.cost ? ` <small class=
 
 function mutuelleInfoCard(i) {
   return `<div class="card"><h2>La mutuelle de l'entreprise</h2>
-    ${i.organisme ? `<p><strong>${esc(i.organisme)}</strong>${i.contrat ? ` <small class="muted">contrat n° ${esc(i.contrat)}</small>` : ''}</p>` : `<p class="muted">Le service RH n'a pas encore renseigné la fiche de la mutuelle.${ME.user.role === 'admin' ? ' <a href="#/mutuelle-rh">La renseigner (RH › Mutuelle)</a>' : ''}</p>`}
+    ${i.organisme ? `<p><strong>${esc(i.organisme)}</strong>${i.contrat ? ` <small class="muted">contrat n° ${esc(i.contrat)}</small>` : ''}</p>` : `<p class="muted">Le service RH n'a pas encore renseigné la fiche de la mutuelle.${(NAV_ROLE || ME.user.role) === 'admin' ? ' <a href="#/mutuelle-rh">La renseigner (RH › Mutuelle)</a>' : ''}</p>`}
     ${i.cotisation_cents != null ? `<div class="grid mut-kpi"><div><div class="muted small">Cotisation mensuelle</div><strong>${euros(i.cotisation_cents)}</strong></div>
       <div><div class="muted small">Payée par l'employeur (${num(i.employer_pct)} %)</div><strong>${euros(i.employer_share_cents)}</strong></div>
       <div><div class="muted small">Votre part, retenue sur le bulletin</div><strong>${euros(i.employee_share_cents)}</strong></div></div>` : ''}
@@ -2305,7 +2322,7 @@ async function viewAnnuaire(v) {
 
 async function viewAffichage(v) {
   const a = await api('GET', '/api/affichage');
-  const admin = ME.user.role === 'admin';
+  const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const docRow = (d) => `<div class="absent"><span><strong>${esc(d.title)}</strong> <small class="muted">mis en ligne le ${fr(d.uploaded_at)}</small>
       ${d.ack_required ? (d.acked_at ? `<span class="pill ok">lu le ${fr(d.acked_at)}</span>` : '<span class="pill bad">à lire</span>') : ''}
       ${admin && d.ack_required ? `<button type="button" class="linkbtn" data-acks="${d.id}">${d.ack_count}/${d.ack_total} prise(s) de connaissance</button>` : ''}</span>

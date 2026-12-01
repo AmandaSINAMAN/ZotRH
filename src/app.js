@@ -109,6 +109,8 @@ function createApp(db, opts = {}) {
       if (m) { row.home_company_id = row.company_id; row.company_id = m.company_id; row.role = m.role; row.employee_id = m.employee_id; }
     }
     row.session_token = t;
+    // Vue « Mon espace salarié » d'un administrateur ou responsable : le serveur répond exactement comme à un salarié
+    if (req.get('x-zotrh-view') === 'perso' && row.employee_id && ['admin', 'manager'].includes(row.role)) { row.real_role = row.role; row.role = 'employee'; }
     req.user = row;
     for (const h of authHooks) { try { h(row); } catch { /* sans effet sur la requête */ } }
     next();
@@ -267,7 +269,8 @@ function createApp(db, opts = {}) {
 
   // ---------- Sites ----------
   app.get('/api/sites', auth, (req, res) => {
-    res.json(q.all('SELECT * FROM sites WHERE company_id = ? ORDER BY name', req.user.company_id));
+    // La clé de signature des QR codes ne quitte jamais le serveur (sinon on pourrait fabriquer un faux QR de pointeuse)
+    res.json(q.all('SELECT * FROM sites WHERE company_id = ? ORDER BY name', req.user.company_id).map(({ qr_secret, ...x }) => ({ ...x, qr_enabled: Boolean(qr_secret) })));
   });
 
   function validateSite(b) {
@@ -939,7 +942,7 @@ function createApp(db, opts = {}) {
     // Planning fixe : semaine consultée au-delà de l'horizon déjà généré
     if (weekStart >= R.localDate(clock())) fixe.ensureFixed(c.id, weekStart, weekEnd);
     const emps = mgr
-      ? q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.weekly_hours, e.site_id, s.name AS site_name
+      ? q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.weekly_hours, e.site_id, e.planning_type, s.name AS site_name
                FROM employees e LEFT JOIN sites s ON s.id = e.site_id
                WHERE e.company_id = ? AND e.active = 1 ORDER BY s.name, e.last_name`, c.id)
       : q.all('SELECT id, first_name, last_name, job_title, weekly_hours, site_id FROM employees WHERE id = ?', req.user.employee_id);
