@@ -231,7 +231,7 @@ function createApp(db, opts = {}) {
     if (b.bic && !isValidBic(b.bic)) throw bad('BIC invalide');
     if (b.geoloc_mode && !['required', 'optional', 'off'].includes(b.geoloc_mode)) throw bad('Mode de géolocalisation inconnu');
     const endDay = b.period_end_day ?? c.period_end_day;
-    if (!(endDay >= 1 && endDay <= 28)) throw bad('Fin de période : jour entre 1 et 28');
+    if (!((endDay >= 1 && endDay <= 28) || endDay === 31)) throw bad('Fin de période : jour entre 1 et 28, ou mois civil');
     if (b.region !== undefined) q.run('UPDATE companies SET region = ? WHERE id = ?', b.region ? String(b.region).slice(0, 60) : null, c.id);
     q.run(`UPDATE companies SET name=?, siret=?, iban_enc=?, bic=?, period_end_day=?, variables_cutoff_day=?,
            geoloc_mode=?, ot_tier1_hours=? WHERE id=?`,

@@ -75,6 +75,7 @@ const ROUTES = {
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: (v) => viewDiscussions(v), badge: 'nb-comm' },
   '#/annuaire': { label: 'Annuaire', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAnnuaire, nav: false, parent: '#/equipe' },
+  '#/aides': { label: 'Aides et droits', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAides, nav: false, parent: '#/equipe' },
   '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
@@ -104,7 +105,7 @@ async function router() {
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/affichage', '#/organigramme'];
+  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/affichage', '#/organigramme'];
   const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
@@ -2580,7 +2581,8 @@ async function viewSettings(v) {
       <label>Secteur de gestion (groupe)<input name="region" value="${esc(c.region || '')}" placeholder="Réunion, France…" data-allow-empty="1"></label>
       <label>IBAN du compte qui paie les salaires ${c.iban_masked ? `(actuel : ${esc(c.iban_masked)})` : ''}<input name="iban" autocomplete="off" placeholder="${c.iban_masked ? 'Laisser vide pour conserver' : 'FR76…'}"></label>
       <label>BIC<input name="bic" value="${esc(c.bic)}"></label>
-      <label>Fin de période de paie (jour)<input type="number" min="1" max="28" name="period_end_day" value="${c.period_end_day}"></label>
+      <label>Période de paie<select name="period_mode" id="pmode"><option value="civil" ${c.period_end_day >= 31 ? 'selected' : ''}>Mois civil (du 1er au dernier jour du mois)</option><option value="decale" ${c.period_end_day < 31 ? 'selected' : ''}>Décalée (ex. du 26 au 25)</option></select></label>
+      <label id="pendl" ${c.period_end_day >= 31 ? 'hidden' : ''}>La période se termine le (jour du mois)<input type="number" min="1" max="28" name="period_end_day" value="${c.period_end_day >= 31 ? 25 : c.period_end_day}"></label>
       <label>Clôture des éléments variables (jour)<input type="number" min="1" max="28" name="variables_cutoff_day" value="${c.variables_cutoff_day}"></label>
       <label>Heures majorées à 25 % avant 50 %<input type="number" step="0.5" min="0" name="ot_tier1_hours" value="${c.ot_tier1_hours}"></label>
       <label>Géolocalisation au badgeage<select name="geoloc_mode">${[['required', 'Obligatoire'], ['optional', 'Facultative'], ['off', 'Désactivée']].map(([k, l]) => `<option value="${k}" ${k === c.geoloc_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -2616,7 +2618,12 @@ async function viewSettings(v) {
     if (b.dataset.cy === 'rouge' && !confirm('Passer en alerte rouge ? Le badgeage sera suspendu pour tous.')) return;
     await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();
   }));
-  onSubmit($('#cf'), async (d) => { await api('PUT', '/api/company', d); toast('Paramètres enregistrés'); ME = null; router(); });
+  $('#pmode').addEventListener('change', (ev) => { $('#pendl').hidden = ev.target.value === 'civil'; });
+  onSubmit($('#cf'), async (d) => {
+    if (d.period_mode === 'civil') d.period_end_day = 31;
+    delete d.period_mode;
+    await api('PUT', '/api/company', d); toast('Paramètres enregistrés'); ME = null; router();
+  });
   onSubmit($('#ccf'), async (d) => {
     d.rcc_max_hours_year = d.rcc_max_hours_year === '' || d.rcc_max_hours_year == null ? '' : Number(d.rcc_max_hours_year);
     await api('PUT', '/api/company', d); toast('Règles de la convention enregistrées'); ME = null; router();
@@ -2971,10 +2978,43 @@ async function viewMutuelleRh(v) {
 }
 
 /* ---------- Communauté : fil d'actualité et affichage ---------- */
+/** Aides et droits des salariés : informations générales et liens officiels, complétés par l'entreprise. */
+async function viewAides(v) {
+  const admin = (NAV_ROLE || ME.user.role) === 'admin';
+  const d = await api('GET', '/api/aides');
+  const visible = d.aides.filter((a) => !a.hidden);
+  v.innerHTML = `${commTabs('aides')}
+    <div class="card aide-sim"><div><h2 style="margin:0 0 4px">À quelles aides avez-vous droit ?</h2>
+      <p class="small" style="margin:0">Le simulateur officiel de l'État estime en quelques minutes vos droits (prime d'activité, aides au logement, santé…), de façon anonyme.</p></div>
+      <a class="btnlike" href="${esc(d.simulateur)}" target="_blank" rel="noopener">Faire la simulation</a></div>
+    ${Object.entries(d.themes).map(([k, l]) => { const list = visible.filter((a) => a.theme === k); return list.length ? `<h2>${esc(l)}</h2><div class="aides">${list.map((a) => `<div class="card aide">
+      <strong>${esc(a.title)}</strong>${a.custom ? ' <span class="pill">entreprise</span>' : ''}
+      ${a.who ? `<small class="muted">Pour qui : ${esc(a.who)}</small>` : ''}<p class="small">${esc(a.text)}</p>
+      ${a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener" class="small">En savoir plus sur ${esc(a.source || a.link)} ›</a>` : ''}</div>`).join('')}</div>` : ''; }).join('')}
+    <p class="notice">Informations générales : les montants et les conditions évoluent régulièrement. Vérifiez toujours sur le site officiel avant de faire une demande. Le service RH peut vous orienter.</p>
+    ${admin ? `<div class="card"><details><summary><strong>Gérer les aides affichées</strong> <small class="muted">masquer une fiche, ajouter les avantages de l'entreprise (CSE, mutuelle, Action Logement…)</small></summary>
+      <h3>Fiches proposées par ZotRH</h3>${d.aides.filter((a) => !a.custom).map((a) => `<label class="row small"><input type="checkbox" data-show="${esc(a.id)}" ${a.hidden ? '' : 'checked'} style="width:auto"> ${esc(a.title)}</label>`).join('')}
+      <h3>Fiches de l'entreprise</h3><div id="aidecust">${d.aides.filter((a) => a.custom).map((a) => `<div class="absent" data-cid="${esc(a.id)}"><span><strong>${esc(a.title)}</strong> <small class="muted">${esc(a.text || '')}</small></span><button type="button" class="ghost small" data-cdel="${esc(a.id)}">Retirer</button></div>`).join('') || '<p class="muted small">Aucune fiche ajoutée.</p>'}</div>
+      <form id="aidef" class="grid"><label>Titre<input name="title" required maxlength="100" placeholder="ex. Chèques-vacances du CSE"></label>
+        <label>Thème<select name="theme"><option value="entreprise">Dans l'entreprise</option>${Object.entries(d.themes).filter(([k]) => k !== 'entreprise').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Pour qui<input name="who" maxlength="200" data-allow-empty="1"></label><label>Lien (facultatif)<input name="link" placeholder="https://…" data-allow-empty="1"></label>
+        <label style="grid-column:1/-1">Explication<textarea name="text" rows="2" maxlength="800"></textarea></label><div><button type="submit" class="ghost">Ajouter la fiche</button></div></form>
+      <button type="button" id="aidesave">Enregistrer</button></details></div>` : ''}`;
+  if (!admin) return;
+  let custom = d.aides.filter((a) => a.custom).map(({ id, theme, title, who, text, link }) => ({ id, theme, title, who, text, link }));
+  const save = async () => {
+    const hidden = [...v.querySelectorAll('[data-show]')].filter((c) => !c.checked).map((c) => c.dataset.show);
+    await api('PUT', '/api/aides', { hidden, custom }); toast('Aides enregistrées'); viewAides(v);
+  };
+  $('#aidesave').addEventListener('click', () => save().catch((e) => toast(e.message)));
+  onSubmit($('#aidef'), async (x) => { custom = [...custom, x]; await save(); });
+  v.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', () => { custom = custom.filter((a) => a.id !== b.dataset.cdel); save().catch((e) => toast(e.message)); }));
+}
+
 function commTabs(active) {
   const t = (h, k, l, extra = '') => `<a href="${h}" class="btnlike ${active === k ? '' : 'ghost'}">${l}${extra}</a>`;
   return `<h1>Communauté</h1><div class="tabs">${t('#/equipe', 'discussions', 'Discussions', '<span class="nbadge" id="nb-disc" hidden></span>')}${t('#/annuaire', 'annuaire', 'Annuaire')}
-    ${t('#/annonces', 'fil', 'Annonces')}${t('#/affichage', 'affichage', 'Affichage et documents internes', '<span class="nbadge" id="nb-aff" hidden></span>')}</div>`;
+    ${t('#/annonces', 'fil', 'Annonces')}${t('#/aides', 'aides', 'Aides et droits')}${t('#/affichage', 'affichage', 'Affichage et documents internes', '<span class="nbadge" id="nb-aff" hidden></span>')}</div>`;
 }
 
 /** Pastille Communauté : messages non lus + documents à lire. */

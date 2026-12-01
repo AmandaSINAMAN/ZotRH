@@ -677,3 +677,8 @@ th.conf-start, td.conf-start { border-left: 2px solid color-mix(in srgb, var(--b
 .pi-row input[type=checkbox] { width: auto; margin: 0; }
 .pi-main { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; } .pi-main small { font-size: .74rem; }
 .pi-param { font-size: .75rem; color: var(--muted); white-space: nowrap; } .pi-param input { width: 70px; display: inline-block; margin: 0 3px; padding: 4px 6px; }
+.aide-sim { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: linear-gradient(135deg, var(--foret-soft), var(--bleu-soft)); border: 0; }
+.aide-sim .btnlike { margin: 0; }
+.aides { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-bottom: 8px; }
+.aide { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.aide p { margin: 4px 0; flex: 1; }

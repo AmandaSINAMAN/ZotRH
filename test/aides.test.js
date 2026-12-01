@@ -1,0 +1,31 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = '8'.repeat(64);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+const R = require('../src/lib/reunion');
+
+test('aides et droits : fiches officielles, masquées ou ajoutées par l\'entreprise ; période de paie au choix', async (t) => {
+  assert.deepEqual(R.payPeriodBounds('2026-02', 31), { start: '2026-02-01', end: '2026-02-28' });
+  assert.deepEqual(R.payPeriodBounds('2026-02', 25), { start: '2026-01-26', end: '2026-02-25' });
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
+  const admin = client(), lea = client();
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  assert.equal((await admin('PUT', '/api/company', { period_end_day: 31 })).status, 200, 'mois civil accepté');
+  assert.equal((await admin('PUT', '/api/company', { period_end_day: 30 })).status, 400);
+  const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'l@d.re', password: 'motdepasse-l1', role: 'employee' });
+  await lea('POST', '/api/login', { email: 'l@d.re', password: 'motdepasse-l1' });
+  let d = (await lea('GET', '/api/aides')).data;
+  assert.ok(d.aides.some((a) => a.id === 'prime_activite') && d.simulateur.startsWith('https://'));
+  assert.equal((await lea('PUT', '/api/aides', { hidden: [] })).status, 403);
+  assert.equal((await admin('PUT', '/api/aides', { custom: [{ title: 'x', link: 'javascript:alert(1)' }] })).status, 400);
+  await admin('PUT', '/api/aides', { hidden: ['carburant'], custom: [{ title: 'Chèques-vacances du CSE', text: 'Demandez au CSE', link: 'https://exemple.fr' }] });
+  d = (await lea('GET', '/api/aides')).data;
+  assert.ok(!d.aides.some((a) => a.id === 'carburant'));
+  assert.equal(d.aides.find((a) => a.custom).title, 'Chèques-vacances du CSE');
+});

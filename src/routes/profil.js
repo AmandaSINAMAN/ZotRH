@@ -6,6 +6,7 @@ const path = require('node:path');
 const express = require('express');
 const ExcelJS = require('exceljs');
 const { encryptBuffer, decryptBuffer, token } = require('../lib/secret');
+const AIDES = require('../lib/aides');
 
 const IMG = { 'image/jpeg': [0xff, 0xd8], 'image/png': [0x89, 0x50], 'image/webp': [0x52, 0x49] };
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
@@ -82,6 +83,32 @@ function register(app, ctx) {
     if (p) q.run('INSERT OR IGNORE INTO vault_folders (company_id, path) VALUES (?,?)', req.user.company_id, p);
     q.run('UPDATE documents SET folder = ? WHERE id = ?', p, d.id);
     res.json({ ok: true, folder: p });
+  });
+
+  // ---------- Aides et droits des salariés (Communauté) ----------
+  const aidesCfg = (companyId) => { try { return JSON.parse(q.get('SELECT aides_info FROM companies WHERE id = ?', companyId).aides_info || '{}'); } catch { return {}; } };
+  app.get('/api/aides', auth, (req, res) => {
+    const cfg = aidesCfg(req.user.company_id), hidden = new Set(cfg.hidden || []);
+    const admin = req.user.role === 'admin';
+    const list = [...AIDES.AIDES.map((a) => ({ ...a, hidden: hidden.has(a.id) })), ...(cfg.custom || []).map((a) => ({ ...a, custom: true, theme: a.theme || 'entreprise' }))]
+      .filter((a) => admin || !a.hidden);
+    res.json({ themes: { entreprise: "Dans l'entreprise", ...AIDES.THEMES }, simulateur: AIDES.SIMULATEUR, aides: list });
+  });
+  app.put('/api/aides', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const known = new Set(AIDES.AIDES.map((a) => a.id));
+    const hidden = (Array.isArray(b.hidden) ? b.hidden : []).filter((x) => known.has(x));
+    const custom = (Array.isArray(b.custom) ? b.custom : []).slice(0, 30).map((a, i) => {
+      const title = String(a.title || '').trim().slice(0, 100);
+      if (!title) throw bad("Titre de l'aide manquant");
+      const link = String(a.link || '').trim();
+      if (link && !/^https:\/\/[^\s]+$/.test(link)) throw bad('Lien : adresse commençant par https://');
+      return { id: /^perso_\w{3,20}$/.test(a.id || '') ? a.id : `perso_${Date.now().toString(36)}${i}`, theme: AIDES.THEMES[a.theme] ? a.theme : 'entreprise', title,
+        who: String(a.who || '').slice(0, 200), text: String(a.text || '').slice(0, 800), link: link || null, source: link ? new URL(link).hostname : null };
+    });
+    q.run('UPDATE companies SET aides_info = ? WHERE id = ?', JSON.stringify({ hidden, custom }), req.user.company_id);
+    audit(req, 'aides.update', { hidden: hidden.length, custom: custom.length });
+    res.json({ ok: true });
   });
 
   // ---------- Organigramme ----------

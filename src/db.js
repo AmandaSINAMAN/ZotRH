@@ -678,6 +678,7 @@ function migrate(db) {
   add('employees', 'punch_anysite', 'INTEGER NOT NULL DEFAULT 0'); // exception : badge librement sur tous les sites (ex. commercial)
   add('employees', 'org_level', 'TEXT'); // organigramme : 'direction', 'responsable', 'referent', 'salarie'
   add('companies', 'org_structures', 'TEXT');
+  add('companies', 'aides_info', 'TEXT'); // aides et droits : fiches masquées et fiches ajoutées par l'entreprise (JSON)
   add('companies', 'pay_items', 'TEXT'); // éléments de paie activés, réglages et éléments créés par l'entreprise (JSON)
   add('companies', 'tr_value_cents', 'INTEGER'); // valeur d'un titre-restaurant
   add('companies', 'tr_employer_pct', 'REAL'); // part patronale des titres-restaurant (50 à 60 %)

@@ -72,6 +72,8 @@ function workingDaysOuvrables(start, end) {
  */
 function payPeriodBounds(period, endDay = 25) {
   const [y, m] = period.split('-').map(Number);
+  // Mois civil (fin de période « 31 ») : du 1er au dernier jour du mois
+  if (endDay >= 31) return { start: `${period}-01`, end: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) };
   const end = new Date(Date.UTC(y, m - 1, endDay));
   const start = new Date(Date.UTC(y, m - 2, endDay + 1));
   return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };

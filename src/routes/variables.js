@@ -275,8 +275,11 @@ function register(app, ctx) {
 
   /** Alerte quelques jours avant la date limite d'envoi au gestionnaire. */
   function cutoffAlert(c) {
-    const t = today(), day = Number(t.slice(8)), period = t.slice(0, 7);
+    const t = today(), day = Number(t.slice(8));
     if (!c.variables_cutoff_day || day > c.variables_cutoff_day || c.variables_cutoff_day - day > 3) return null;
+    // Mois civil : la date limite tombe au début du mois suivant, pour le mois qui vient de se terminer
+    const prev = new Date(Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
+    const period = c.period_end_day >= 31 && c.variables_cutoff_day <= 15 ? prev : t.slice(0, 7);
     const pr = periodRow(c.id, period);
     if (pr.status === 'sent' || pr.status === 'received') return null;
     return `Variables de paie de ${period} à transmettre avant le ${c.variables_cutoff_day} (statut : ${STATUS[pr.status].toLowerCase()})`;
