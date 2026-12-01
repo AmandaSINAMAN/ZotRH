@@ -118,6 +118,13 @@ async function router() {
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
+// Fond blanc par défaut ; « automatique » suit le réglage clair/sombre de l'appareil
+$('#themebtn')?.addEventListener('click', () => {
+  const auto = document.documentElement.hasAttribute('data-theme');
+  if (auto) document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', 'light');
+  try { localStorage.setItem('zotrh-theme', auto ? 'auto' : 'light'); } catch { /* stockage indisponible */ }
+  toast(auto ? 'Fond automatique (suit le réglage clair/sombre de votre appareil)' : 'Fond blanc');
+});
 
 /* Assistant RH : bulle flottante. La conversation reste dans le navigateur (onglet), jamais stockée par ZotRH. */
 let CHAT = null;
@@ -1692,6 +1699,7 @@ async function viewSettings(v) {
     <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
+    <div class="card" id="exc"></div>
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
       <label>SIRET du siège<input name="siret" value="${esc(c.siret)}"></label>
@@ -1708,9 +1716,10 @@ async function viewSettings(v) {
       <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.siret || '—')}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun site</td></tr>'}</tbody></table></div>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
-        <label>Adresse<input name="address"></label>
-        <label>Latitude<input name="lat" required inputmode="decimal" placeholder="-20.8957"></label>
-        <label>Longitude<input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
+        <label style="grid-column:1/-1">Adresse<span class="row" style="flex-wrap:nowrap"><input name="address" id="saddr" placeholder="ex. 12 rue Juliette Dodu, Saint-Denis" style="flex:1"><button type="button" class="ghost" id="sfind">Trouver</button></span></label>
+        <div id="ssugg" style="grid-column:1/-1"></div>
+        <label>Latitude <small class="muted">(remplie automatiquement)</small><input name="lat" required inputmode="decimal" placeholder="-20.8957"></label>
+        <label>Longitude <small class="muted">(remplie automatiquement)</small><input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
         <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
         <label>SIRET de l'établissement<input name="siret" inputmode="numeric" pattern="\d{14}" title="14 chiffres" data-allow-empty="1"></label>
       </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
@@ -1736,7 +1745,23 @@ async function viewSettings(v) {
     try { await api('PUT', '/api/company', { apply_ccn: '1516' }); toast('Convention 1516 appliquée'); ME = null; router(); } catch (e) { toast(e.message); }
   });
   onSubmit($('#tf'), async (d) => { await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router(); });
+  timeExceptions($('#exc'));
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
+  const findAddr = async () => {
+    const text = $('#saddr').value.trim();
+    if (text.length < 3) { toast('Saisissez l\'adresse du site'); return; }
+    try {
+      const list = await api('GET', `/api/geocode?q=${encodeURIComponent(text)}`);
+      $('#ssugg').innerHTML = list.length ? `<p class="small muted">Choisissez l'adresse exacte :</p>${list.map((x, i) => `<button type="button" class="ghost small sugg" data-i="${i}">${esc(x.label)}</button>`).join(' ')}` : '<p class="small">Adresse introuvable : vérifiez-la, ou utilisez « Ma position actuelle » depuis le site.</p>';
+      $('#ssugg').querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
+        const x = list[Number(b.dataset.i)], f = $('#sf');
+        f.address.value = x.label; f.lat.value = x.lat.toFixed(6); f.lng.value = x.lng.toFixed(6);
+        $('#ssugg').innerHTML = `<p class="small ok-t">✓ Position trouvée : ${esc(x.label)}</p>`;
+      }));
+    } catch (e) { toast(e.message); }
+  };
+  $('#sfind').addEventListener('click', findAddr);
+  $('#saddr').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); findAddr(); } });
   $('#here').addEventListener('click', async () => {
     try { const p = await locate(true); $('#sf').lat.value = p.coords.latitude.toFixed(6); $('#sf').lng.value = p.coords.longitude.toFixed(6); } catch (e) { toast(e.message); }
   });
@@ -2128,4 +2153,23 @@ async function viewRegistre(v) {
     box.querySelector('#cx').addEventListener('click', () => box.remove());
     onSubmit(f, async (data) => { await api('PUT', `/api/employees/${b.dataset.reg}/registre`, data); box.remove(); toast('Registre mis à jour'); viewRegistre(v); });
   }));
+}
+
+/** Exceptions individuelles aux règles de temps de travail (cases à cocher par salarié). */
+async function timeExceptions(box) {
+  const x = await api('GET', '/api/time-rules/exceptions');
+  const OT = { pay: 'heures sup payées', rcc: 'heures sup en repos compensateur' }, PM = { free: 'planning libre', validation: 'validation de chaque écart' };
+  const otOther = x.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = x.punch_mode === 'free' ? 'validation' : 'free';
+  const list = (key, other) => x.employees.map((e) => `<label class="exc-item"><input type="checkbox" data-exc="${key}" value="${e.id}" ${e[key === 'overtime' ? 'overtime_mode_override' : 'punch_mode_override'] === other ? 'checked' : ''}>
+      <span>${esc(e.last_name)} ${esc(e.first_name)}${e.job_title ? `<small class="muted"> · ${esc(e.job_title)}</small>` : ''}</span></label>`).join('') || '<p class="muted small">Aucun salarié.</p>';
+  box.innerHTML = `<h2>Exceptions par salarié</h2>
+    <p class="small">Les règles ci-dessus s'appliquent à tous. Cochez les salariés qui suivent l'autre règle.</p>
+    <div class="exc-cols"><fieldset class="exc"><legend>En <strong>${OT[otOther]}</strong> <small class="muted">(règle générale : ${OT[x.overtime_mode]})</small></legend>${list('overtime', otOther)}</fieldset>
+      <fieldset class="exc"><legend>En <strong>${PM[pmOther]}</strong> <small class="muted">(règle générale : ${PM[x.punch_mode]})</small></legend>${list('punch', pmOther)}</fieldset></div>
+    <button type="button" id="excsave">Enregistrer les exceptions</button>
+    <p class="notice">Le compteur de repos d'un salarié passé en repos compensateur démarre le jour de l'exception. Les heures déjà payées ne sont pas reprises.</p>`;
+  box.querySelector('#excsave').addEventListener('click', async () => {
+    const pick = (k) => [...box.querySelectorAll(`[data-exc="${k}"]`)].filter((c) => c.checked).map((c) => Number(c.value));
+    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch') }); toast('Exceptions enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
+  });
 }

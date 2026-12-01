@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const QRCode = require('qrcode');
 const R = require('../lib/reunion');
 
-const GEOCODER_URL = process.env.GEOCODER_URL || 'https://api-adresse.data.gouv.fr/search/';
+// Base Adresse Nationale (couvre La Réunion) : service de l'IGN (Géoplateforme), puis ancienne adresse en secours.
+const GEOCODERS = process.env.GEOCODER_URL ? [process.env.GEOCODER_URL] : ['https://data.geopf.fr/geocodage/search', 'https://api-adresse.data.gouv.fr/search/'];
 const FIELD_RADIUS_M = 200;
 
 function register(app, ctx) {
@@ -109,11 +110,14 @@ function register(app, ctx) {
       const text = String(req.query.q || '').trim();
       if (text.length < 3) throw bad('Saisissez au moins 3 caractères');
       // Priorité aux résultats proches du centre de l'île
-      const url = `${GEOCODER_URL}?q=${encodeURIComponent(text)}&limit=5&lat=-21.13&lon=55.53`;
-      let r;
-      try { r = await fetchImpl(url, { headers: { Accept: 'application/json' } }); } catch { throw new HttpError(502, "Recherche d'adresse indisponible : utilisez « Ma position » ou collez les coordonnées."); }
-      if (!r.ok) throw new HttpError(502, "Recherche d'adresse indisponible : utilisez « Ma position » ou collez les coordonnées.");
-      const data = await r.json();
+      let data = null;
+      for (const base of GEOCODERS) {
+        try {
+          const r = await fetchImpl(`${base}?q=${encodeURIComponent(text)}&limit=5&lat=-21.13&lon=55.53`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
+          if (r.ok) { data = await r.json(); break; }
+        } catch { /* service suivant */ }
+      }
+      if (!data) throw new HttpError(502, "Recherche d'adresse indisponible : utilisez « Ma position » ou collez les coordonnées.");
       res.json((data.features || []).map((f) => ({ label: f.properties.label, context: f.properties.context, lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] })));
     } catch (err) { next(err); }
   });

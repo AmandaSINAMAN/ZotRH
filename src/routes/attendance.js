@@ -28,6 +28,7 @@ function register(app, ctx) {
 
   // ---------- Contrôles appelés par la badgeuse ----------
   function beforePunch(emp, c, type, now) {
+    c = T.forEmployee(c, emp);
     const date = R.localDate(now), nowMin = T.localMinutes(now), policy = policyOf(c);
     const shifts = publishedShifts(emp.id, date);
     if (type === 'in') {
@@ -43,6 +44,7 @@ function register(app, ctx) {
   }
 
   function afterPunch(emp, c, punch, info) {
+    c = T.forEmployee(c, emp);
     const date = R.localDate(punch.ts), out = {};
     if (info.late) {
       const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
@@ -65,6 +67,7 @@ function register(app, ctx) {
 
   // Informations pour la badgeuse et le rappel « allez vous reposer »
   function statusInfo(emp, c, now) {
+    c = T.forEmployee(c, emp);
     const date = R.localDate(now), ws = weekStart(date);
     const shifts = publishedShifts(emp.id, date);
     const ext = extensionUntil(emp.id, date);
@@ -122,7 +125,7 @@ function register(app, ctx) {
     if (r.status !== 'to_justify') throw bad('Déjà justifié');
     const reason = String((req.body || {}).reason || '').trim();
     if (reason.length < 3) throw bad('La justification est obligatoire');
-    const c = company(req.user.company_id);
+    const c = T.forEmployee(company(req.user.company_id), q.get('SELECT * FROM employees WHERE id = ?', r.employee_id));
     // Planning libre : la justification suffit (le mois sera validé en bloc). Validation : le responsable décide.
     const status = c.punch_mode === 'free' ? 'approved' : 'pending';
     q.run('UPDATE time_requests SET reason = ?, status = ? WHERE id = ?', reason.slice(0, 300), status, r.id);
@@ -147,6 +150,7 @@ function register(app, ctx) {
 
   // ---------- Prévu / réalisé ----------
   function attendanceRow(emp, c, from, to) {
+    c = T.forEmployee(c, emp);
     const tol = c.punch_tolerance_min;
     const shifts = q.all('SELECT * FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ? ORDER BY date, start_time', emp.id, from, to);
     const paired = pairPunches(punchesBetween(emp.id, from, to));
@@ -207,7 +211,8 @@ function register(app, ctx) {
       week: ws, punch_mode: c.punch_mode, overtime_mode: c.overtime_mode, tolerance: c.punch_tolerance_min,
       rows: emps.map((e) => ({
         ...attendanceRow(e, c, ws, we),
-        rcc_balance_minutes: c.overtime_mode === 'rcc' ? rccBalance(e, c).balance_minutes : null,
+        rcc_balance_minutes: T.forEmployee(c, e).overtime_mode === 'rcc' ? rccBalance(e, c).balance_minutes : null,
+        overtime_mode: T.forEmployee(c, e).overtime_mode, punch_mode: T.forEmployee(c, e).punch_mode,
         month, month_validated: Boolean(q.get("SELECT 1 FROM time_validations WHERE employee_id = ? AND scope = 'month' AND ref = ?", e.id, month)),
       })),
     });
@@ -248,6 +253,7 @@ function register(app, ctx) {
   }
 
   function rccBalance(emp, c, now = clock()) {
+    c = T.forEmployee(c, emp);
     const today = R.localDate(now);
     const since = [c.rcc_since || emp.start_date, emp.start_date].sort().pop();
     const fromWeek = weekStart(since);
@@ -269,9 +275,36 @@ function register(app, ctx) {
       cap_hours: c.rcc_max_hours_year, converted_year_hours: Math.round(convertedYear * 100) / 100 };
   }
 
+  // ---------- Exceptions individuelles aux règles de temps ----------
+  // Ex. : heures sup en repos compensateur pour tous, sauf certains salariés payés ; planning libre pour quelques-uns.
+  app.get('/api/time-rules/exceptions', auth, role('admin'), (req, res) => {
+    const c = company(req.user.company_id);
+    // Une exception identique à la règle générale n'en est plus une
+    q.run('UPDATE employees SET overtime_mode_override = NULL WHERE company_id = ? AND overtime_mode_override = ?', c.id, c.overtime_mode);
+    q.run('UPDATE employees SET punch_mode_override = NULL WHERE company_id = ? AND punch_mode_override = ?', c.id, c.punch_mode);
+    res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode,
+      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override FROM employees
+        WHERE company_id = ? AND active = 1 ORDER BY last_name, first_name`, c.id) });
+  });
+
+  app.put('/api/time-rules/exceptions', auth, role('admin'), (req, res) => {
+    const c = company(req.user.company_id), b = req.body || {};
+    const ids = (x) => new Set((Array.isArray(x) ? x : []).map(Number));
+    const ot = ids(b.overtime), pm = ids(b.punch);
+    const otOther = c.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = c.punch_mode === 'free' ? 'validation' : 'free';
+    const today = R.localDate(clock());
+    for (const e of q.all('SELECT id, overtime_mode_override, rcc_since FROM employees WHERE company_id = ? AND active = 1', c.id)) {
+      const newOt = ot.has(e.id) ? otOther : null;
+      const since = newOt === 'rcc' ? (e.overtime_mode_override === 'rcc' && e.rcc_since ? e.rcc_since : today) : null;
+      q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ? WHERE id = ?', newOt, pm.has(e.id) ? pmOther : null, since, e.id);
+    }
+    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm] });
+    res.json({ ok: true });
+  });
+
   app.get('/api/rcc', auth, (req, res) => {
     const emp = canSeeEmployee(req, req.query.employee_id || req.user.employee_id);
-    const c = company(req.user.company_id);
+    const c = T.forEmployee(company(req.user.company_id), emp);
     res.json({ overtime_mode: c.overtime_mode, ...rccBalance(emp, c) });
   });
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,6 +8,7 @@
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <title>ZotRH</title>
   <link rel="stylesheet" href="/style.css">
+  <script>try { if (localStorage.getItem('zotrh-theme') === 'auto') document.documentElement.removeAttribute('data-theme'); } catch (e) { /* stockage indisponible */ }</script>
 </head>
 <body>
   <header class="topbar" id="topbar" hidden>
@@ -15,6 +16,7 @@
     <button class="ghost menubtn" id="menubtn" aria-expanded="false" aria-controls="nav">Menu</button>
     <nav id="nav"></nav>
     <select id="cosel" class="cosel" hidden aria-label="Société"></select>
+    <button class="ghost themebtn" id="themebtn" type="button" title="Fond clair ou sombre" aria-label="Changer le fond (clair ou sombre)">◐</button>
     <button class="ghost" id="logout">Déconnexion</button>
   </header>
   <div id="cyclone" class="cyclone" hidden></div>

@@ -45,7 +45,7 @@ function register(app, ctx) {
     const today = R.localDate(clock());
     const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', empId, companyId);
     if (!e) return { erreur: 'Aucun dossier salarié associé à ce compte' };
-    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    const c = require('../lib/timepolicy').forEmployee(q.get('SELECT * FROM companies WHERE id = ?', companyId), e);
     switch (name) {
       case 'mes_conges': {
         const pending = q.all("SELECT type, start_date, end_date, days, hours FROM leave_requests WHERE employee_id = ? AND status = 'pending'", e.id);

@@ -126,4 +126,15 @@ function sickFullPayDays(seniorityYears) {
 
 const round2 = (x) => Math.round(x * 100) / 100;
 
-module.exports = { splitRcc, sickFullPayDays, toMin, toHHMM, localMinutes, localIso, checkIn, checkOut, mustLeaveMin, rccCreditMinutes, cpAccrual, isBlocking };
+/**
+ * Règles de temps applicables à un salarié : celles de l'entreprise, sauf exception individuelle
+ * (heures sup payées ou en repos, planning libre ou validation). Sans effet si appelée deux fois.
+ */
+function forEmployee(c, e) {
+  if (!e || (!e.punch_mode_override && !e.overtime_mode_override)) return c;
+  const ot = e.overtime_mode_override || c.overtime_mode;
+  return { ...c, punch_mode: e.punch_mode_override || c.punch_mode, overtime_mode: ot,
+    rcc_since: e.overtime_mode_override === 'rcc' && c.overtime_mode !== 'rcc' ? e.rcc_since || c.rcc_since : c.rcc_since };
+}
+
+module.exports = { forEmployee, splitRcc, sickFullPayDays, toMin, toHHMM, localMinutes, localIso, checkIn, checkOut, mustLeaveMin, rccCreditMinutes, cpAccrual, isBlocking };

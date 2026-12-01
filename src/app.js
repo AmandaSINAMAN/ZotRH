@@ -8,7 +8,7 @@ const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
 const { matchSite } = require('./lib/geo');
 const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
-const { splitRcc } = require('./lib/timepolicy');
+const { splitRcc, forEmployee } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
 const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
@@ -573,7 +573,7 @@ function createApp(db, opts = {}) {
         FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ?`, emp.id, b.start_date, b.end_date).m;
       hours = b.hours != null && b.hours !== '' ? Number(b.hours) : planned ? Math.round(planned / 60 * 100) / 100 : att.recupHours(emp, { start_date: b.start_date, end_date: b.end_date });
       if (!(hours > 0 && hours <= 200)) throw bad('Nombre d\'heures de récupération invalide');
-      const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+      const c = forEmployee(q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id), emp);
       if (c.overtime_mode === 'rcc') {
         const bal = att.rccBalance(emp, c);
         const avail = bal.balance_minutes - bal.pending_minutes;
@@ -621,6 +621,7 @@ function createApp(db, opts = {}) {
     return {
       period, start, end, cutoff_day: c.variables_cutoff_day,
       rows: emps.map((e) => {
+        const ce = forEmployee(c, e); // exception individuelle (heures sup payées ou en repos)
         // Semaines rattachées à la période selon leur dimanche.
         const ts = weeklySummary(punchesBetween(e.id, R.addDays(start, -6), end), e.weekly_hours,
           { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, R.addDays(start, -6), end) });
@@ -634,9 +635,9 @@ function createApp(db, opts = {}) {
           abs[l.type] = (abs[l.type] || 0) + d;
         }
         const punches = punchesBetween(e.id, start, end);
-        const rcc = c.overtime_mode === 'rcc';
+        const rcc = ce.overtime_mode === 'rcc';
         // Repos acquis : seulement les semaines depuis l'activation du repos compensateur (comme le compteur)
-        const rccFrom = weekStartOf([c.rcc_since || e.start_date, e.start_date].sort().pop());
+        const rccFrom = weekStartOf([ce.rcc_since || e.start_date, e.start_date].sort().pop());
         // Plafond annuel de conversion : on rejoue l'année civile depuis le 1er janvier (ou l'activation du repos)
         let rccCredit = 0, paid25 = 0, paid50 = 0;
         if (rcc) {
@@ -659,7 +660,7 @@ function createApp(db, opts = {}) {
         const acc = att.accrualFor(e, c, period);
         const rec = q.get('SELECT days FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, period);
         return {
-          overtime_mode: c.overtime_mode, rcc_credit_hours: rccCredit, recup_hours: Math.round(recupHours * 100) / 100,
+          overtime_mode: ce.overtime_mode, rcc_credit_hours: rccCredit, recup_hours: Math.round(recupHours * 100) / 100,
           cp_acquired: rec ? rec.days : (acc ? acc.days : 0), cp_acquired_recorded: Boolean(rec),
           employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract_type: e.contract_type,
           // En repos compensateur, les heures sup ne sont pas payées : elles alimentent le compteur
@@ -1462,7 +1463,7 @@ function createApp(db, opts = {}) {
         if (ot > c.overtime_quota_hours) push('high', `Contingent d'heures sup dépassé : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, `${name} — au-delà : accord écrit du salarié et contrepartie obligatoire en repos`, e.id);
         else if (ot >= c.overtime_quota_hours * 0.85) push('medium', `Contingent d'heures sup bientôt atteint : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, name, e.id);
       }
-      if (c.overtime_mode === 'rcc' && c.rcc_max_hours_year) {
+      if (forEmployee(c, e).overtime_mode === 'rcc' && c.rcc_max_hours_year) {
         const b = att.rccBalance(e, c);
         if (b.converted_year_hours >= c.rcc_max_hours_year) push('medium', `Plafond de ${c.rcc_max_hours_year} h converties en repos atteint`, `${name} — les heures sup suivantes de l'année seront payées`, e.id);
       }
