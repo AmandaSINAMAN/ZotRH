@@ -205,9 +205,35 @@ function setBadge(id, n) {
 }
 
 /** Menu : liste simple s'il y a peu d'entrées, sinon rubriques déroulantes (au survol, au clic ou au clavier). */
+// Icônes du menu (traits simples, 24 × 24)
+const ICON_PATHS = {
+  '#/badger': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  '#/temps': '<path d="M4 20V11M10 20V5M16 20v-6M2 20h20"/>',
+  '#/conges': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M9 15l2 2 4-4"/>',
+  '#/coffre': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  '#/mutuelle': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  '#/mutuelle-rh': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  '#/planning': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M7 14h3M14 14h3M7 17h3"/>',
+  '#/equipe': '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.4A8 8 0 1 1 21 12z"/>',
+  '#/organigramme': '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
+  '#/ecarts': '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
+  '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
+  '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/materiel': '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  '#/contrats': '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  '#/registre': '<path d="M5 19V5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12"/><path d="M9 7h6"/>',
+  '#/variables': '<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>',
+  '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
+  '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  '#/groupe': '<rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6M7 7h4M7 11h4M7 15h4"/>',
+  '#/parametres': '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+};
+const navIcon = (h) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[h] || '<circle cx="12" cy="12" r="8"/>'}</svg>`;
+
 function renderNav(entries, hash) {
   const nav = $('#nav');
-  const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${esc(r.label)}${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
+  const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${navIcon(h)}<span class="lbl">${esc(r.label)}</span>${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
   nav.classList.toggle('grouped', entries.length > 8);
   document.body.classList.toggle('nav-grouped', entries.length > 8);
   document.body.classList.toggle('nav-flat', entries.length > 3 && entries.length <= 8);
@@ -273,6 +299,11 @@ function viewAuth() {
           <li>Variables de paie prêtes pour votre gestionnaire</li>
           <li>Tous les salaires virés en une seule fois</li>
         </ul>
+        <div class="hero-cards" aria-hidden="true">
+          <div class="hc hc1"><span class="hc-dot ok"></span><div><strong>Arrivée enregistrée</strong><small>08:02 · Site Nord</small></div></div>
+          <div class="hc hc2"><span class="hc-dot blue"></span><div><strong>Congés acceptés</strong><small>du 21 au 31 décembre</small></div></div>
+          <div class="hc hc3"><span class="hc-dot bdx"></span><div><strong>Bulletins déposés</strong><small>12 coffres-forts mis à jour</small></div></div>
+        </div>
       </div>
       <p class="foot">Pensé pour La Réunion : heure locale, 20 décembre férié, alerte cyclonique.</p>
     </section>

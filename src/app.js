@@ -1808,6 +1808,8 @@ function createApp(db, opts = {}) {
   app.get('/api/holidays/:year', (req, res) => res.json(R.holidays(Number(req.params.year))));
 
   // ---------- Fichiers statiques et erreurs ----------
+  // Police de l'interface, servie par ZotRH lui-même (aucun appel à un service tiers)
+  app.use('/fonts', express.static(path.join(__dirname, '..', 'node_modules', '@fontsource-variable', 'plus-jakarta-sans', 'files'), { maxAge: '30d', immutable: true }));
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Ressource inconnue' }));
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

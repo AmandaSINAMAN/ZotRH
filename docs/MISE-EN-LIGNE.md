@@ -109,3 +109,15 @@ Le script fait une sauvegarde, installe la nouvelle version, vérifie que ZotRH 
 - Inscrire ZotRH dans votre **registre des traitements** (gestion du personnel, paie, badgeage).
 - **Informer les salariés** du badgeage géolocalisé (la position n'est lue qu'au moment du badgeage) et, s'il y a un CSE, le consulter avant la mise en place.
 - Assistant RH (facultatif) : ajoutez `ANTHROPIC_API_KEY=…` dans `/etc/zotrh/zotrh.env`, puis `systemctl restart zotrh`.
+
+## Repartir de zéro (nouvelle inscription)
+
+Pour tester à nouveau l'inscription depuis le début, sur le serveur, en root :
+
+```bash
+bash /opt/zotrh/deploy/reset.sh
+```
+
+Le script demande de taper `RECOMMENCER`, fait d'abord une sauvegarde chiffrée, puis met la base et le coffre-fort
+de côté dans `/var/lib/zotrh/avant-reset-<date>` (rien n'est effacé). ZotRH redémarre vide : la page d'accueil
+propose de créer l'espace.
