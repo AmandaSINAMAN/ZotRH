@@ -70,6 +70,13 @@ test('créateur et administrateurs, compte détaché, rattachement aux sites et 
   // Retrait du site principal : le site supplémentaire devient principal
   await owner('PUT', `/api/sites/${nord.id}/employees`, { employee_ids: [] });
   assert.equal(db.prepare('SELECT site_id FROM employees WHERE id = ?').get(C.id).site_id, sud.id);
+  // Exception : la personne badge librement partout, même si la règle est « bloqué »
+  await owner('PUT', `/api/sites/${sud.id}/employees`, { employee_ids: [] });
+  await owner('PUT', `/api/sites/${nord.id}/employees`, { employee_ids: [C.id] });
+  assert.equal((await chloe('POST', '/api/punch', { lat: -21.3393, lng: 55.4781, accuracy: 10 })).status, 400);
+  await owner('PUT', '/api/time-rules/exceptions', { overtime: [], punch: [], proposal: [], anysite: [C.id] });
+  r = await chloe('POST', '/api/punch', { lat: -21.3393, lng: 55.4781, accuracy: 10 });
+  assert.equal(r.status, 201); assert.equal(r.data.other_site, false);
 });
 
 test("inscription d'un administrateur externe : pas de fiche salarié", async (t) => {

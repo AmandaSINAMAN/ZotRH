@@ -2381,8 +2381,9 @@ async function viewSettings(v) {
       <div id="sempbox"></div>
       <div class="row" style="margin:10px 0"><button type="button" class="secondary" id="sdisc">Retrouver les établissements de l'entreprise</button><span class="small muted">À partir du SIREN (début du SIRET du siège), dans l'annuaire officiel des entreprises : vous choisissez ceux à ajouter.</span></div>
       <div id="sdiscbox"></div>
-      <fieldset class="rccq" id="posite"><legend>Badgeage sur un site auquel le salarié n'est pas rattaché</legend>
-        ${[['own', 'Chacun badge uniquement sur son ou ses sites'], ['validate', 'Signalé au responsable pour vérification'], ['all', 'Libre sur tous les sites']].map(([k, l]) => `<label class="mcase"><input type="radio" name="posite" value="${k}" ${(c.punch_other_site || 'own') === k ? 'checked' : ''}><span><strong>${l}</strong></span></label>`).join('')}</fieldset>
+      <fieldset class="rccq" id="posite"><legend>Badgeage sur un autre site que celui du salarié</legend>
+        <p class="small muted" style="margin:0 0 8px">Exemple : Léa travaille au site Nord. Un jour, elle badge au site Sud (réunion, remplacement…). Que fait ZotRH ? Ce réglage vaut pour tous ; pour quelques personnes qui se déplacent (commerciaux…), cochez-les dans « Règles par salarié » : elles badgeront librement partout.</p>
+        ${[['own', 'Le badgeage est bloqué : chacun badge uniquement sur son ou ses sites'], ['validate', 'Le badgeage passe, et le responsable est prévenu pour vérifier'], ['all', 'Le badgeage passe librement, quel que soit le site']].map(([k, l]) => `<label class="mcase"><input type="radio" name="posite" value="${k}" ${(c.punch_other_site || 'own') === k ? 'checked' : ''}><span><strong>${l}</strong></span></label>`).join('')}</fieldset>
       <p class="small muted">Un salarié peut être rattaché à plusieurs sites (bouton « Salariés rattachés »). Sans aucun rattachement, il peut badger sur tous les sites. Un rendez-vous planifié hors site reste toujours accepté.</p>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
@@ -2454,24 +2455,28 @@ async function viewSettings(v) {
     }));
   }).catch(() => { $('#admins').remove(); });
   $('#posite').addEventListener('change', async (ev) => { try { await api('PUT', '/api/company', { punch_other_site: ev.target.value }); ME.company.punch_other_site = ev.target.value; toast('Réglage enregistré'); } catch (e) { toast(e.message); } });
-  $('#sdisc').addEventListener('click', async () => {
+  const discover = async (sirets = '') => {
     const box = $('#sdiscbox'); box.innerHTML = '<p class="muted small">Recherche dans l\'annuaire des entreprises…</p>';
     try {
-      const d = await api('GET', '/api/sites/discover');
+      const d = await api('GET', `/api/sites/discover${sirets ? `?sirets=${encodeURIComponent(sirets)}` : ''}`);
       const fresh = d.establishments.filter((e) => !e.already);
       box.innerHTML = `<div class="card inset"><h3>${esc(d.name)} — SIREN ${esc(d.siren.replace(/(\d{3})(?=\d)/g, '$1 '))}</h3>
         <p class="small muted">${d.establishments.length} établissement(s) ouvert(s) trouvé(s) dans l'annuaire officiel des entreprises (données INSEE). Cochez ceux à ajouter comme sites de badgeage ; vous pourrez ensuite ajuster le nom et le rayon.</p>
         ${d.establishments.map((e) => `<label class="pick"><input type="checkbox" value="${esc(e.siret)}" ${e.already ? 'disabled checked' : 'checked'}><span><strong>${esc(e.name)}</strong>${e.siege ? ' <span class="pill">siège</span>' : ''}${e.already ? ' <span class="pill ok">déjà ajouté</span>' : ''}
           <small class="muted" style="display:block">SIRET ${esc(e.siret)} · ${esc(e.address)}${e.lat == null ? ' · position à retrouver depuis l\'adresse' : ''}</small></span></label>`).join('')}
-        ${d.open_count > d.establishments.length ? `<p class="small warn-t">L'annuaire indique ${d.open_count} établissements ouverts : ajoutez les autres à la main ci-dessous.</p>` : ''}
+        ${d.not_found?.length ? `<div class="alert medium">Introuvable(s) dans l'annuaire ou fermé(s) : ${d.not_found.map(esc).join(', ')}</div>` : ''}
+        ${d.open_count > d.establishments.length ? `<p class="small warn-t">L'annuaire indique ${d.open_count} établissements ouverts, ${d.establishments.length} retrouvé(s). Collez les SIRET manquants (sur l'avis de situation INSEE ou annuaire-entreprises.data.gouv.fr) :</p>
+          <div class="row"><input id="sdiscsir" placeholder="ex. 97828986600052, 97828986600060" style="flex:1;min-width:240px"><button type="button" class="ghost" id="sdiscgo">Rechercher ces SIRET</button></div>` : ''}
         <div class="row">${fresh.length ? '<button type="button" id="sdiscadd">Ajouter les établissements cochés</button>' : '<span class="small muted">Tous les établissements sont déjà ajoutés.</span>'}<button type="button" class="ghost" id="sdiscx">Fermer</button></div></div>`;
       $('#sdiscx').addEventListener('click', () => { box.innerHTML = ''; });
+      $('#sdiscgo')?.addEventListener('click', () => discover($('#sdiscsir').value));
       $('#sdiscadd')?.addEventListener('click', async () => {
         const sirets = [...box.querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map((x) => x.value);
         try { const r = await api('POST', '/api/sites/import', { sirets }); toast(`${r.created} site(s) ajouté(s)${r.skipped.length ? `, ${r.skipped.length} à ajouter à la main (adresse introuvable)` : ''}`); router(); } catch (e) { toast(e.message); }
       });
     } catch (e) { box.innerHTML = `<div class="alert medium">${esc(e.message)}</div>`; }
-  });
+  };
+  $('#sdisc').addEventListener('click', () => discover());
   v.querySelectorAll('[data-semp]').forEach((b) => b.addEventListener('click', async () => {
     const list = await api('GET', `/api/sites/${b.dataset.semp}/employees`);
     const box = $('#sempbox');
@@ -3222,19 +3227,20 @@ async function timeExceptions(box) {
   const OT = { pay: 'heures sup payées', rcc: 'heures sup en repos compensateur' }, PM = { free: 'planning libre', validation: 'validation de chaque écart' };
   const otOther = x.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = x.punch_mode === 'free' ? 'validation' : 'free';
   const PR = { approval: 'demande d\'accord', inform: 'simple information' }, prOther = x.proposal_mode === 'inform' ? 'approval' : 'inform';
-  const KEYS = { overtime: 'overtime_mode_override', punch: 'punch_mode_override', proposal: 'proposal_mode_override' };
+  const KEYS = { overtime: 'overtime_mode_override', punch: 'punch_mode_override', proposal: 'proposal_mode_override', anysite: 'punch_anysite' };
   const list = (key, other) => x.employees.map((e) => `<label class="exc-item"><input type="checkbox" data-exc="${key}" value="${e.id}" ${e[KEYS[key]] === other ? 'checked' : ''}>
       <span>${esc(e.last_name)} ${esc(e.first_name)}${e.job_title ? `<small class="muted"> · ${esc(e.job_title)}</small>` : ''}</span></label>`).join('') || '<p class="muted small">Aucun salarié.</p>';
   box.innerHTML = `<h2>Règles par salarié</h2>
     <p class="small">Les règles ci-dessus s'appliquent à tous. Cochez les salariés qui suivent l'autre règle (un commercial n'a pas forcément les mêmes règles qu'un salarié de bureau).</p>
     <div class="exc-cols"><fieldset class="exc"><legend>En <strong>${OT[otOther]}</strong> <small class="muted">(règle générale : ${OT[x.overtime_mode]})</small></legend>${list('overtime', otOther)}</fieldset>
       ${x.punch_both ? `<fieldset class="exc"><legend>En <strong>${PM[pmOther]}</strong> <small class="muted">(les autres : ${PM[x.punch_mode]})</small></legend>${list('punch', pmOther)}</fieldset>` : ''}
-      <fieldset class="exc"><legend>Créneaux ajoutés en <strong>${PR[prOther]}</strong> <small class="muted">(règle générale : ${PR[x.proposal_mode]})</small></legend>${list('proposal', prOther)}</fieldset></div>
+      <fieldset class="exc"><legend>Créneaux ajoutés en <strong>${PR[prOther]}</strong> <small class="muted">(règle générale : ${PR[x.proposal_mode]})</small></legend>${list('proposal', prOther)}</fieldset>
+      <fieldset class="exc"><legend>Badgent <strong>librement sur tous les sites</strong> <small class="muted">(personnes qui se déplacent)</small></legend>${list('anysite', 1)}</fieldset></div>
     <button type="button" id="excsave">Enregistrer les règles par salarié</button>
     <p class="notice">Le compteur de repos d'un salarié passé en repos compensateur démarre le jour de l'exception. Les heures déjà payées ne sont pas reprises.</p>`;
   box.querySelector('#excsave').addEventListener('click', async () => {
     const pick = (k) => [...box.querySelectorAll(`[data-exc="${k}"]`)].filter((c) => c.checked).map((c) => Number(c.value));
-    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch'), proposal: pick('proposal') }); toast('Règles par salarié enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
+    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch'), proposal: pick('proposal'), anysite: pick('anysite') }); toast('Règles par salarié enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
   });
 }
 

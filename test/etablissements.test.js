@@ -19,10 +19,21 @@ const FAKE = {
     ],
   }],
 };
+// Comme l'annuaire réel : avec le SIREN, seul le siège « correspond » ; avec le nom, tous les établissements
+// dont le nom correspond ; avec un SIRET, cet établissement seulement.
+const ALL = FAKE.results[0].matching_etablissements;
 const fetchImpl = async (url) => {
-  const u = String(url);
-  if (u.includes('recherche-entreprises')) { assert.ok(u.includes('q=123456789')); return { ok: true, json: async () => FAKE }; }
-  if (u.includes('geocodage') || u.includes('api-adresse')) return { ok: true, json: async () => ({ features: [{ geometry: { coordinates: [55.54, -21.27] } }] }) };
+  const u = new URL(String(url));
+  if (u.hostname.includes('recherche-entreprises')) {
+    const text = u.searchParams.get('q');
+    const r = { ...FAKE.results[0] };
+    if (text === '123456789') r.matching_etablissements = [ALL[0]];
+    else if (text === 'DEMO FORMATION') r.matching_etablissements = ALL.filter((e) => e.siret !== '12345678900045');
+    else if (/^\d{14}$/.test(text)) r.matching_etablissements = ALL.filter((e) => e.siret === text);
+    else return { ok: true, json: async () => ({ results: [] }) };
+    return { ok: true, json: async () => ({ results: [r] }) };
+  }
+  if (u.hostname.includes('geopf') || u.hostname.includes('api-adresse')) return { ok: true, json: async () => ({ features: [{ geometry: { coordinates: [55.54, -21.27] } }] }) };
   throw new Error('réseau interdit en test');
 };
 
@@ -36,7 +47,10 @@ test('établissements retrouvés par le SIREN : même SIREN, ouverts, choix de l
   await call('POST', '/api/sites', { name: 'Siège', lat: -20.88, lng: 55.45, siret: '12345678900011' });
   const d = (await call('GET', '/api/sites/discover')).data;
   assert.equal(d.name, 'DEMO FORMATION');
-  assert.deepEqual(d.establishments.map((e) => e.siret), ['12345678900011', '12345678900029', '12345678900045'], 'fermés et autres SIREN exclus');
+  assert.deepEqual(d.establishments.map((e) => e.siret), ['12345678900011', '12345678900029'], 'recherche par le nom ; fermés et autres SIREN exclus');
+  const d2 = (await call('GET', '/api/sites/discover?sirets=12345678900045,12345678900099')).data;
+  assert.ok(d2.establishments.some((e) => e.siret === '12345678900045'), 'SIRET collé retrouvé');
+  assert.deepEqual(d2.not_found, ['12345678900099']);
   assert.equal(d.establishments[0].already, true);
   assert.equal(d.establishments[1].name, 'ANTENNE OUEST — SAINT-PAUL');
   const r = (await call('POST', '/api/sites/import', { sirets: ['12345678900029', '12345678900045', '99999999900011'] })).data;

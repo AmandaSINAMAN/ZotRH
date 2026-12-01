@@ -694,7 +694,7 @@ function createApp(db, opts = {}) {
     // Badgeage sur un site auquel le salarié n'est pas rattaché : selon le réglage de l'administrateur
     let otherSite = 0;
     const mine = siteIdsOf(emp);
-    if (m.site && !m.site.shift_id && m.inZone && mine.length && !mine.includes(m.site.id) && c.punch_other_site !== 'all') {
+    if (m.site && !m.site.shift_id && m.inZone && mine.length && !mine.includes(m.site.id) && c.punch_other_site !== 'all' && !emp.punch_anysite) {
       if (c.punch_other_site !== 'validate') {
         throw bad(`Vous n'êtes pas rattaché(e) au site « ${m.site.name} » : badgeage refusé. Demandez à votre responsable de vous y rattacher, ou une correction de badgeage.`);
       }

@@ -284,7 +284,7 @@ function register(app, ctx) {
     q.run('UPDATE employees SET punch_mode_override = NULL WHERE company_id = ? AND punch_mode_override = ?', c.id, c.punch_mode);
     q.run('UPDATE employees SET proposal_mode_override = NULL WHERE company_id = ? AND proposal_mode_override = ?', c.id, c.proposal_mode);
     res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode,
-      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override, proposal_mode_override FROM employees
+      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override, proposal_mode_override, punch_anysite FROM employees
         WHERE company_id = ? AND active = 1 ORDER BY last_name, first_name`, c.id) });
   });
 
@@ -293,15 +293,16 @@ function register(app, ctx) {
     const ids = (x) => new Set((Array.isArray(x) ? x : []).map(Number));
     const ot = ids(b.overtime), pm = c.punch_both ? ids(b.punch) : new Set(), pr = ids(b.proposal);
     const prOther = c.proposal_mode === 'inform' ? 'approval' : 'inform';
+    const any = ids(b.anysite);
     const otOther = c.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = c.punch_mode === 'free' ? 'validation' : 'free';
     const today = R.localDate(clock());
     for (const e of q.all('SELECT id, overtime_mode_override, rcc_since FROM employees WHERE company_id = ? AND active = 1', c.id)) {
       const newOt = ot.has(e.id) ? otOther : null;
       const since = newOt === 'rcc' ? (e.overtime_mode_override === 'rcc' && e.rcc_since ? e.rcc_since : today) : null;
-      q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ?, proposal_mode_override = ? WHERE id = ?',
-        newOt, pm.has(e.id) ? pmOther : null, since, pr.has(e.id) ? prOther : null, e.id);
+      q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ?, proposal_mode_override = ?, punch_anysite = ? WHERE id = ?',
+        newOt, pm.has(e.id) ? pmOther : null, since, pr.has(e.id) ? prOther : null, any.has(e.id) ? 1 : 0, e.id);
     }
-    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm], proposal: [...pr] });
+    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm], proposal: [...pr], anysite: [...any] });
     res.json({ ok: true });
   });
 

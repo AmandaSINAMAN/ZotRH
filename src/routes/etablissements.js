@@ -16,19 +16,31 @@ function register(app, ctx) {
     return s;
   };
 
-  async function lookup(siren) {
+  const search = async (text, perPage = 1) => {
+    const r = await fetchImpl(`${API}?q=${encodeURIComponent(text)}&page=1&per_page=${perPage}&limite_matching_etablissements=100`,
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(String(r.status));
+    return r.json();
+  };
+
+  // L'annuaire ne renvoie que les établissements qui « correspondent » au texte cherché : avec le SIREN, seul le
+  // siège ressort. On cherche donc aussi par le nom de l'entreprise, et par chaque SIRET connu de l'administrateur.
+  async function lookup(siren, extraSirets = []) {
     let data;
-    try {
-      const r = await fetchImpl(`${API}?q=${siren}&page=1&per_page=1&limite_matching_etablissements=100`,
-        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
-      if (!r.ok) throw new Error(String(r.status));
-      data = await r.json();
-    } catch {
+    try { data = await search(siren); } catch {
       throw new HttpError(502, "L'annuaire des entreprises ne répond pas pour le moment : réessayez plus tard, ou ajoutez le site à la main.");
     }
     const ent = (data.results || []).find((x) => x.siren === siren);
     if (!ent) throw new HttpError(404, 'Aucune entreprise trouvée pour ce SIREN');
-    const all = [...(ent.siege ? [{ ...ent.siege, est_siege: true }] : []), ...(ent.matching_etablissements || [])];
+    const extra = [];
+    const queries = [ent.nom_complet, ent.nom_raison_sociale, ...extraSirets].filter(Boolean);
+    for (const text of [...new Set(queries)]) {
+      try {
+        const d2 = await search(text, 25);
+        for (const x of (d2.results || []).filter((y) => y.siren === siren)) extra.push(...(x.matching_etablissements || []));
+      } catch { /* recherche complémentaire facultative */ }
+    }
+    const all = [...(ent.siege ? [{ ...ent.siege, est_siege: true }] : []), ...(ent.matching_etablissements || []), ...extra];
     const seen = new Set(), list = [];
     for (const e of all) {
       if (!e.siret || seen.has(e.siret) || !e.siret.startsWith(siren)) continue; // même SIREN uniquement
@@ -44,9 +56,13 @@ function register(app, ctx) {
 
   app.get('/api/sites/discover', auth, role('admin'), async (req, res, next) => {
     try {
-      const out = await lookup(sirenOf(req.user.company_id, req.query.siren));
-      const known = new Set(q.all('SELECT siret FROM sites WHERE company_id = ? AND siret IS NOT NULL', req.user.company_id).map((s) => s.siret));
-      out.establishments = out.establishments.map((e) => ({ ...e, already: known.has(e.siret) }));
+      const siren = sirenOf(req.user.company_id, req.query.siren);
+      const known = q.all('SELECT siret FROM sites WHERE company_id = ? AND siret LIKE ?', req.user.company_id, `${siren}%`).map((s) => s.siret);
+      const typed = String(req.query.sirets || '').split(/[\s,;]+/).map((s) => s.replace(/\D/g, '')).filter((s) => /^\d{14}$/.test(s) && s.startsWith(siren));
+      const out = await lookup(siren, [...new Set([...known, ...typed])]);
+      const have = new Set(q.all('SELECT siret FROM sites WHERE company_id = ? AND siret IS NOT NULL', req.user.company_id).map((s) => s.siret));
+      out.establishments = out.establishments.map((e) => ({ ...e, already: have.has(e.siret) }));
+      out.not_found = typed.filter((s) => !out.establishments.some((e) => e.siret === s));
       res.json(out);
     } catch (err) { next(err); }
   });
@@ -68,7 +84,7 @@ function register(app, ctx) {
     try {
       const wanted = new Set((Array.isArray((req.body || {}).sirets) ? req.body.sirets : []).map(String));
       if (!wanted.size) throw bad('Choisissez au moins un établissement');
-      const found = await lookup(sirenOf(req.user.company_id, (req.body || {}).siren));
+      const found = await lookup(sirenOf(req.user.company_id, (req.body || {}).siren), [...wanted]);
       const created = [], skipped = [];
       for (const e of found.establishments.filter((x) => wanted.has(x.siret))) {
         if (q.get('SELECT 1 FROM sites WHERE company_id = ? AND siret = ?', req.user.company_id, e.siret)) { skipped.push(e.siret); continue; }
