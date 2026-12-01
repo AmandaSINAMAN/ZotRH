@@ -31,6 +31,7 @@ const affichage = require('./routes/affichage');
 const contrats = require('./routes/contrats');
 const registre = require('./routes/registre');
 const discussions = require('./routes/discussions');
+const planningFixe = require('./routes/planningfixe');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -929,11 +930,14 @@ function createApp(db, opts = {}) {
     return s;
   }
 
+  const fixe = planningFixe.register(app, { q, db, auth, role, audit, bad, clock, authHooks, ownEmployee });
   app.get('/api/shifts', auth, (req, res) => {
     const weekStart = mondayOf(isDate(req.query.week) ? req.query.week : R.localDate(new Date()));
     const weekEnd = R.addDays(weekStart, 6);
     const mgr = req.user.role !== 'employee';
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    // Planning fixe : semaine consultée au-delà de l'horizon déjà généré
+    if (weekStart >= R.localDate(clock())) fixe.ensureFixed(c.id, weekStart, weekEnd);
     const emps = mgr
       ? q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.weekly_hours, e.site_id, s.name AS site_name
                FROM employees e LEFT JOIN sites s ON s.id = e.site_id
@@ -1000,10 +1004,12 @@ function createApp(db, opts = {}) {
   }
 
   app.put('/api/shifts/:id', auth, role('admin', 'manager'), (req, res) => {
-    const s = validateShift(req, req.body || {}, ownShift(req, req.params.id));
+    const before = ownShift(req, req.params.id);
+    const s = validateShift(req, req.body || {}, before);
+    fixe.markException(before); // jour de planning fixe modifié : exception conservée
     // Toute modification repasse le créneau en brouillon : il faudra republier.
     q.run(`UPDATE shifts SET employee_id=?, site_id=?, date=?, start_time=?, end_time=?, break_minutes=?, label=?,
-      address=?, lat=?, lng=?, radius_m=?, published=0, updated_at=datetime('now') WHERE id=?`, s.employee_id, s.site_id || null, s.date, s.start_time,
+      address=?, lat=?, lng=?, radius_m=?, published=0, source=NULL, updated_at=datetime('now') WHERE id=?`, s.employee_id, s.site_id || null, s.date, s.start_time,
     s.end_time, s.break_minutes, s.label || null, s.address || null, s.lat ?? null, s.lng ?? null, s.radius_m ?? null, s.id);
     res.json(q.get('SELECT * FROM shifts WHERE id = ?', s.id));
   });
@@ -1012,6 +1018,7 @@ function createApp(db, opts = {}) {
     const s = ownShift(req, req.params.id);
     // Un salarié peut retirer sa propre proposition tant qu'elle n'est pas acceptée
     if (req.user.role === 'employee' && !(s.proposed_by === req.user.id && !s.published)) throw new HttpError(403, 'Accès réservé');
+    fixe.markException(s);
     q.run('DELETE FROM shifts WHERE id = ?', s.id);
     if (s.published) audit(req, 'shift.delete_published', { id: s.id, employee_id: s.employee_id, date: s.date });
     res.json({ ok: true });

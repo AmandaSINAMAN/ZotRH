@@ -366,3 +366,9 @@ td.row > * + * { margin-left: 6px; }
 .ct-actions .btnlike, .ct-actions button { margin: 0; white-space: nowrap; }
 .pres { font-weight: 600; }
 .pres.ok { color: #2e8b57; } .pres.busy { color: #c0392b; } .pres.away { color: #b07a10; } .pres.off { color: var(--muted); } .pres.abs { color: #7a5ea8; }
+/* Semaine type */
+.tplhead, .tplrow { display: grid; grid-template-columns: 110px 1fr 1fr 110px 1fr; gap: 6px; align-items: center; }
+.tplrow { margin-bottom: 4px; }
+.tplrow input, .tplrow select { margin: 0; }
+.exc-item button { margin-left: auto; }
+@media (max-width: 700px) { .tplhead { display: none; } .tplrow { grid-template-columns: 1fr 1fr; } .tplrow span { grid-column: 1 / -1; } }

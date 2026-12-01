@@ -528,8 +528,10 @@ async function viewPlanning(v) {
     </table></div>
     <p class="notice">${mgr ? 'Les créneaux en brouillon (bordure marron) ne sont visibles par les salariés qu\'après publication. Toute modification d\'un créneau publié le repasse en brouillon.'
       : 'Seuls les créneaux publiés par votre responsable apparaissent ici.'} « Badgé » indique les heures réellement pointées.</p></div>
+    ${mgr ? '<div id="ptypes"></div>' : ''}
     ${ME.employee ? '<div id="shared"></div><div id="agenda"></div>' : ''}`;
   if (ME.employee) { agendaCard($('#agenda')); sharedPlannings($('#shared'), data.week); }
+  if (mgr && $('#ptypes')) planningTypes($('#ptypes'), v);
   const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
   $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
   $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
@@ -2581,4 +2583,42 @@ async function timeExceptions(box) {
     const pick = (k) => [...box.querySelectorAll(`[data-exc="${k}"]`)].filter((c) => c.checked).map((c) => Number(c.value));
     try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch') }); toast('Exceptions enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
   });
+}
+
+/* ---------- Planning fixe ou modulable ---------- */
+const WEEKDAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+async function planningTypes(box, v) {
+  const [list, sites] = await Promise.all([api('GET', '/api/planning/types'), api('GET', '/api/sites').catch(() => [])]);
+  box.innerHTML = `<div class="card"><h2>Type de planning par salarié</h2>
+    <p class="small">Cochez les salariés en <strong>planning fixe</strong> : leur semaine type se reporte automatiquement chaque semaine (8 semaines à l'avance, jours fériés exclus). Une modification ou une suppression ponctuelle reste une exception. Les autres sont en <strong>planning modulable</strong>, construit semaine par semaine.</p>
+    <div class="exc-cols"><fieldset class="exc"><legend>Planning fixe</legend>${list.map((e) => `<label class="exc-item"><input type="checkbox" data-fixe="${e.id}" ${e.planning_type === 'fixe' ? 'checked' : ''}>
+      <span>${esc(e.last_name)} ${esc(e.first_name)}${e.planning_type === 'fixe' ? ` <small class="${e.template_slots ? 'muted' : 'warn-t'}">${e.template_slots ? `${e.template_slots} créneau(x) par semaine` : 'semaine type à saisir'}</small>` : ''}</span>
+      ${e.planning_type === 'fixe' ? `<button type="button" class="ghost small" data-tpl="${e.id}" data-name="${esc(e.first_name)} ${esc(e.last_name)}">Semaine type</button>` : ''}</label>`).join('')}</fieldset></div>
+    <button type="button" id="ptsave">Enregistrer les types de planning</button><div id="tplbox"></div></div>`;
+  box.querySelector('#ptsave').addEventListener('click', async () => {
+    const fixe = [...box.querySelectorAll('[data-fixe]')].filter((c) => c.checked).map((c) => Number(c.dataset.fixe));
+    if (list.some((e) => e.planning_type === 'fixe' && !fixe.includes(e.id)) && !confirm('Les salariés décochés repassent en planning modulable : leurs créneaux à venir générés depuis la semaine type seront retirés. Continuer ?')) return;
+    try { await api('PUT', '/api/planning/types', { fixe }); toast('Types de planning enregistrés'); viewPlanning(v); } catch (e) { toast(e.message); }
+  });
+  box.querySelectorAll('[data-tpl]').forEach((b) => b.addEventListener('click', async () => {
+    const t = await api('GET', `/api/planning/template/${b.dataset.tpl}`);
+    const at = (wd, k, d = '') => t.slots.filter((x) => x.weekday === wd)[k] || d;
+    const row = (wd, k) => { const x = at(wd, k, null) || {}; return `<div class="tplrow"><span>${k ? '<small class="muted">2e créneau</small>' : `<strong>${WEEKDAYS[wd - 1]}</strong>`}</span>
+      <input type="time" data-wd="${wd}" data-k="${k}" data-f="start_time" value="${esc(x.start_time || '')}"><input type="time" data-wd="${wd}" data-k="${k}" data-f="end_time" value="${esc(x.end_time || '')}">
+      <input type="number" min="0" max="240" placeholder="pause (min)" data-wd="${wd}" data-k="${k}" data-f="break_minutes" value="${x.break_minutes ?? ''}">
+      <select data-wd="${wd}" data-k="${k}" data-f="site_id"><option value="">—</option>${sites.map((s2) => `<option value="${s2.id}" ${x.site_id === s2.id ? 'selected' : ''}>${esc(s2.name)}</option>`).join('')}</select></div>`; };
+    $('#tplbox').innerHTML = `<h3>Semaine type de ${esc(b.dataset.name)}</h3><p class="small muted">Laissez vide un jour non travaillé. Le 2e créneau sert aux journées en deux temps (ex. 8 h-12 h puis 13 h-16 h). Les heures se reportent sur les 8 prochaines semaines ; les jours déjà modifiés à la main restent inchangés.</p>
+      <div class="tplhead"><span></span><small>Début</small><small>Fin</small><small>Pause</small><small>Site</small></div>
+      ${[1, 2, 3, 4, 5, 6, 7].map((wd) => row(wd, 0) + row(wd, 1)).join('')}
+      <div class="row"><label style="margin:0">Applicable à partir du<input type="date" id="tplfrom" value="${today()}"></label><button type="button" id="tplsave">Enregistrer la semaine type</button></div>`;
+    $('#tplbox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#tplsave').addEventListener('click', async () => {
+      const slots = [];
+      for (let wd = 1; wd <= 7; wd++) for (let k = 0; k < 2; k++) {
+        const get = (f) => $(`#tplbox [data-wd="${wd}"][data-k="${k}"][data-f="${f}"]`).value;
+        if (get('start_time') && get('end_time')) slots.push({ weekday: wd, start_time: get('start_time'), end_time: get('end_time'), break_minutes: get('break_minutes') || 0, site_id: get('site_id') || null });
+      }
+      try { const r = await api('PUT', `/api/planning/template/${b.dataset.tpl}`, { slots, from: $('#tplfrom').value }); toast(`Semaine type enregistrée : ${r.generated} créneau(x) planifié(s)`); viewPlanning(v); } catch (e) { toast(e.message); }
+    });
+  }));
 }

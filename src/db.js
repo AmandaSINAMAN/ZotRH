@@ -372,6 +372,24 @@ CREATE TABLE IF NOT EXISTS company_files (
   archived_at TEXT
 );
 
+-- Planning fixe : semaine type d'un salarié, reportée automatiquement chaque semaine (sauf exceptions)
+CREATE TABLE IF NOT EXISTS planning_templates (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  break_minutes INTEGER NOT NULL DEFAULT 0,
+  site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+  label TEXT
+);
+CREATE TABLE IF NOT EXISTS shift_exceptions (
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  PRIMARY KEY (employee_id, date)
+);
+
 -- Messagerie de la communauté (façon WhatsApp) : fils d'équipe et de site, groupes, messages privés
 CREATE TABLE IF NOT EXISTS conversations (
   id INTEGER PRIMARY KEY,
@@ -542,6 +560,8 @@ function migrate(db) {
   // Agenda : partage du planning et créneaux privés
   add('employees', 'planning_share', "TEXT NOT NULL DEFAULT 'none'"); // 'none', 'manager', 'department', 'company'
   add('employees', 'planning_share_with', 'TEXT');
+  add('employees', 'planning_type', "TEXT NOT NULL DEFAULT 'modulable'"); // 'fixe' (semaine type reportée) ou 'modulable'
+  add('shifts', 'source', 'TEXT'); // 'modele' : créneau généré depuis la semaine type
   add('employees', 'presence_status', 'TEXT'); // disponibilité choisie : disponible, occupé, en réunion, ne pas déranger (valable le jour même)
   add('employees', 'presence_note', 'TEXT');
   add('employees', 'presence_date', 'TEXT');
