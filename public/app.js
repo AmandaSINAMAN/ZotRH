@@ -1620,9 +1620,11 @@ async function viewEmployees(v) {
       <div class="row"><button type="button" class="ghost" id="imptpl">Télécharger le modèle à remplir</button>
         <label class="ghost-file"><input type="file" id="impfile" accept=".xlsx,.csv,text/csv" hidden><span class="btnlike">Choisir mon fichier (.xlsx ou .csv)</span></label>
         <button type="button" class="ghost" id="impx">Fermer</button></div>
-      <p class="small muted">Vous voyez un aperçu avant tout enregistrement. Un salarié déjà présent (même nom et prénom) est mis à jour au lieu d'être créé en double.</p><div id="impres"></div></div>`;
+      <p class="small muted">Vous voyez un aperçu avant tout enregistrement. Un salarié déjà présent (même nom et prénom) est mis à jour au lieu d'être créé en double. Les colonnes que ZotRH ne connaît pas sont gardées dans une note du dossier de chaque salarié.</p>
+      <p class="small"><strong>Ensuite, les documents</strong> (contrats, visites médicales, mutuelle, droit à l'image…) : <a href="#/suivi" id="todocs">importez tous les PDF d'un coup</a>. Chacun est rangé chez le bon salarié d'après le nom du fichier, et la fiche se complète (date de visite, mutuelle, droit à l'image).</p><div id="impres"></div></div>`;
     box.scrollIntoView({ behavior: 'smooth' });
     $('#impx').addEventListener('click', () => { box.innerHTML = ''; });
+    $('#todocs').addEventListener('click', () => { SUIVI_TAB = 'import'; });
     $('#imptpl').addEventListener('click', () => download('/api/employees/import/template.csv', 'modele-import-salaries.csv').catch((e) => toast(e.message)));
     $('#impfile').addEventListener('change', async (ev) => {
       const f = ev.target.files[0]; if (!f) return;
@@ -1630,7 +1632,7 @@ async function viewEmployees(v) {
         const r = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
         const p = await r.json(); if (!r.ok) throw new Error(p.error);
         $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> : la raison est indiquée sur chaque ligne` : ''}.
-            <small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}${p.ignored_columns.length ? `<br>Colonnes non utilisées : ${p.ignored_columns.map((h) => `« ${esc(h)} »`).join(', ')}` : ''}</small></div>
+            <small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}${p.ignored_columns.length ? `<br>Autres colonnes (${p.ignored_columns.map((h) => `« ${esc(h)} »`).join(', ')}) : rien n'est perdu, elles sont conservées dans une note du dossier de chaque salarié (Suivi RH).` : ''}</small></div>
           <div class="table-wrap"><table class="imp-table"><thead><tr><th>Salarié</th><th>Action</th><th>Pourquoi / à savoir</th><th>Poste</th><th>Contrat</th><th>Entrée</th></tr></thead><tbody>
           ${p.rows.map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
             <td>${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('') || '<small class="muted">—</small>'}</td>
@@ -2059,7 +2061,7 @@ async function viewSuivi(v, openId) {
         try {
           const res = await fetch(`/api/import/document?filename=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: f });
           const r = await res.json(); if (!res.ok) throw new Error(r.error);
-          out.insertAdjacentHTML('beforeend', `<div class="alert ${r.stored ? 'info' : 'medium'}">${esc(f.name)}<small>${r.stored ? `→ ${esc(r.employee)} · ${esc(r.kind)} (reconnu par ${esc(r.method)})` : esc(r.reason)}</small></div>`);
+          out.insertAdjacentHTML('beforeend', `<div class="alert ${r.stored ? 'info' : 'medium'}">${esc(f.name)}<small>${r.stored ? `→ ${esc(r.employee)} · ${esc(r.kind)} (reconnu par ${esc(r.method)})${(r.filled || []).length ? `<br>Fiche complétée : ${r.filled.map(esc).join(' · ')}` : ''}` : esc(r.reason)}</small></div>`);
         } catch (e) { out.insertAdjacentHTML('beforeend', `<div class="alert high">${esc(f.name)}<small>${esc(e.message)}</small></div>`); }
       }
       ev.target.value = '';

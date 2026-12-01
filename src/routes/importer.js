@@ -6,7 +6,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
-const { norm } = require('../lib/payslips');
+const { norm, extractPages } = require('../lib/payslips');
 
 const PLAN_TTL_MS = 30 * 60 * 1000;
 
@@ -271,7 +271,36 @@ function register(app, ctx) {
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
     ['fin_contrat', /certificat de travail|solde|france travail|pole emploi|attestation employeur/], ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
   ];
-  app.post('/api/import/document', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '15mb' }), (req, res) => {
+  /** Dates « jj/mm/aaaa » trouvées dans un texte, de la plus récente à la plus ancienne (sans date future). */
+  const datesIn = (text, todayStr) => [...String(text).matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)]
+    .map((m) => `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`).filter((d) => d <= todayStr && !Number.isNaN(Date.parse(d))).sort().reverse();
+
+  /** Complète la fiche à partir d'un document importé, seulement pour les éléments encore vides. */
+  async function fillFromDocument(emp, kind, buf, low) {
+    const filled = [];
+    let text = '';
+    if (['medecine', 'mutuelle', 'droit_image'].includes(kind)) { try { text = (await extractPages(buf)).map((p) => p.text).join(' '); } catch { /* PDF scanné : pas de texte */ } }
+    const t = `${low} ${key(text)}`;
+    const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+    if (kind === 'medecine' && !emp.medical_visit_date) {
+      const minDate = `${Number(emp.start_date.slice(0, 4)) - 1}${emp.start_date.slice(4)}`; // pas avant l'année qui précède l'embauche
+      const d = datesIn(`${low.replace(/\s/g, '/')} ${text}`, today).find((x) => x >= minDate);
+      if (d) { q.run('UPDATE employees SET medical_visit_date = ? WHERE id = ?', d, emp.id); filled.push(`visite médicale du ${d.split('-').reverse().join('/')} (lue dans le document, à vérifier)`); }
+      else filled.push('visite médicale faite (document) : date à compléter dans la fiche');
+    }
+    if (kind === 'mutuelle' && emp.mutuelle === 'a_traiter') {
+      if (/dispens|refus/.test(t)) { q.run("UPDATE employees SET mutuelle = 'dispense', mutuelle_proof = 1 WHERE id = ?", emp.id); filled.push('mutuelle : dispense, justificatif reçu'); }
+      else if (/adhesion|affiliation|bulletin/.test(t)) { q.run("UPDATE employees SET mutuelle = 'adherent' WHERE id = ?", emp.id); filled.push('mutuelle : adhérent(e)'); }
+    }
+    if (kind === 'droit_image' && !emp.image_rights) {
+      const v = /refus|n autorise pas|naccepte pas/.test(t) ? 'refus' : 'ok';
+      q.run('UPDATE employees SET image_rights = ? WHERE id = ?', v, emp.id); filled.push(`droit à l'image : ${v === 'ok' ? 'accord' : 'refus'} (à vérifier)`);
+    }
+    return filled;
+  }
+
+  app.post('/api/import/document', auth, role('admin'), express.raw({ type: 'application/pdf', limit: '15mb' }), async (req, res, next) => {
+   try {
     const buf = req.body;
     if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
     const filename = String(req.query.filename || '').slice(0, 200);
@@ -293,8 +322,10 @@ function register(app, ctx) {
     const period = pm ? `${pm[1]}-${pm[2]}` : null;
     const title = filename.replace(/\.pdf$/i, '').slice(0, 120) || 'Document importé';
     const id = storeDocument(req, emp.id, kind, period, title, buf);
-    audit(req, 'import.document', { employee_id: emp.id, kind, method });
-    res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method });
+    const filled = await fillFromDocument(emp, kind, buf, low);
+    audit(req, 'import.document', { employee_id: emp.id, kind, method, filled: filled.length });
+    res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method, filled });
+   } catch (err) { next(err); }
   });
 }
 

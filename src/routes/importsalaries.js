@@ -15,6 +15,16 @@ const COLS = [
   ['base_salary', ['salaire brut', 'salaire de base', 'brut mensuel', 'salaire']], ['matricule', ['matricule', 'matricule de paie']],
   ['phone_pro', ['telephone pro', 'telephone professionnel', 'telephone', 'tel']], ['email_pro', ['e mail pro', 'email pro', 'mail pro', 'e mail professionnel', 'email', 'e mail']],
   ['cdd_reason', ['motif du cdd', 'motif cdd', 'motif']],
+  // Informations personnelles et suivi (réservées au service RH)
+  ['personal_phone', ['telephone personnel', 'telephone perso', 'tel perso', 'portable personnel', 'portable perso']],
+  ['personal_email', ['e mail personnel', 'email personnel', 'mail personnel', 'mail perso', 'e mail perso']],
+  ['address', ['adresse', 'adresse postale', 'adresse personnelle', 'domicile']],
+  ['birth_date', ['date de naissance', 'naissance', 'ne le', 'nee le']],
+  ['medical_visit_date', ['visite medicale', 'date visite medicale', 'medecine du travail', 'date de visite medicale', 'vip']],
+  ['mutuelle', ['mutuelle', 'mutuelle entreprise']], ['classification', ['classification', 'coefficient', 'niveau conventionnel']],
+  ['cadre', ['cadre', 'statut cadre']], ['pole', ['pole pedagogique', 'pedagogie hors pedagogie']],
+  ['benefits', ['avantages', 'avantages en nature', 'bon essence', 'frais kilometriques']], ['image_rights', ['droit a l image', 'droit image']],
+  ['nir', ['numero de securite sociale', 'n de securite sociale', 'securite sociale', 'nir', 'n ss', 'numero ss']],
 ];
 const TEMPLATE = ['Nom', 'Prénom', 'Poste', 'Service', 'Site', 'Contrat', "Date d'entrée", 'Date de fin', 'Heures par semaine', 'Salaire brut', 'Matricule', 'Téléphone pro', 'E-mail pro', 'Motif du CDD'];
 
@@ -116,20 +126,39 @@ function register(app, ctx) {
         let siteId = null;
         if (get('site')) { const s = sites.find((x) => norm(x.name).includes(norm(get('site')))); if (s) siteId = s.id; else warnings.push(`site « ${get('site')} » inconnu (à rattacher ensuite)`); }
         const email = get('email_pro'); if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) warnings.push('e-mail pro invalide (ignoré)');
+        // Informations complémentaires (dossier RH) et colonnes non reconnues : rien n'est perdu
+        const personal = [get('personal_phone') && `Téléphone personnel : ${get('personal_phone')}`, get('personal_email') && `E-mail personnel : ${get('personal_email')}`,
+          get('address') && `Adresse : ${get('address')}`].filter(Boolean).join('\n') || null;
+        const med = get('medical_visit_date') ? toDate(get('medical_visit_date')) : null;
+        if (get('medical_visit_date') && !med && !/^(oui|ok|fait|faite|x)$/i.test(get('medical_visit_date'))) warnings.push(`visite médicale « ${get('medical_visit_date')} » : date non comprise`);
+        const mutTxt = norm(get('mutuelle'));
+        const mutuelle = !mutTxt ? null : mutTxt.includes('dispens') ? 'dispense' : /adher|oui|affili|ok/.test(mutTxt) ? 'adherent' : null;
+        const imgTxt = norm(get('image_rights'));
+        const image = !imgTxt ? null : /refus|non/.test(imgTxt) ? 'refus' : /oui|ok|accord|signe/.test(imgTxt) ? 'ok' : 'a_discuter';
+        const cadreTxt = norm(get('cadre'));
+        const cadre = cadreTxt ? (/^(oui|cadre|x|1)/.test(cadreTxt) ? 1 : /non|etam|employe|agent/.test(cadreTxt) ? 0 : null) : null;
+        if (get('nir')) warnings.push('n° de sécurité sociale non importé : à saisir dans « Identité pour la DSN » (enregistré chiffré)');
+        const used = new Set(Object.values(idx));
+        const extra = rows[hi].map((h, i) => (!used.has(i) && h && String(r[i] ?? '').trim() ? `${h} : ${String(r[i]).trim()}` : null)).filter(Boolean);
         const existing = find(first, last);
-        out.push({ first_name: first, last_name: last, existing_id: existing?.id || null, action: errors.length ? 'ignoré' : existing ? 'mis à jour' : 'créé', errors, warnings,
+        out.push({ extra, personal, first_name: first, last_name: last, existing_id: existing?.id || null, action: errors.length ? 'ignoré' : existing ? 'mis à jour' : 'créé', errors, warnings,
           data: { job_title: get('job_title') || null, department: get('department') || null, site_id: siteId, contract_type: contract, start_date: start, end_date: end,
             weekly_hours: hours, base_salary_cents: Number.isFinite(salary) ? salary : null, matricule: get('matricule') || null, phone_pro: get('phone_pro') || null,
-            email_pro: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cdd_reason: get('cdd_reason') || null } });
+            email_pro: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cdd_reason: get('cdd_reason') || null,
+            birth_date: get('birth_date') ? toDate(get('birth_date')) : null, medical_visit_date: med, mutuelle, classification: get('classification') || null, cadre,
+            pole: get('pole') || null, benefits: get('benefits') || null, image_rights: image } });
       }
       if (!out.length) throw bad('Aucune ligne de salarié trouvée sous les titres');
       const token = require('node:crypto').randomBytes(12).toString('hex');
       plans.set(token, { company_id: req.user.company_id, rows: out, at: Date.now() });
       for (const [k, p] of plans) if (Date.now() - p.at > 30 * 60000) plans.delete(k);
-      const LABEL = { last_name: 'Nom', first_name: 'Prénom', full_name: 'Nom et prénom', job_title: 'Poste', department: 'Service', site: 'Site', contract_type: 'Contrat', start_date: "Date d'entrée",
+      const LABEL = { personal_phone: 'Téléphone personnel', personal_email: 'E-mail personnel', address: 'Adresse', birth_date: 'Date de naissance', medical_visit_date: 'Visite médicale',
+        mutuelle: 'Mutuelle', classification: 'Classification', cadre: 'Statut cadre', pole: 'Pôle', benefits: 'Avantages', image_rights: "Droit à l'image", nir: 'N° de sécurité sociale (non importé)',
+        last_name: 'Nom', first_name: 'Prénom', full_name: 'Nom et prénom', job_title: 'Poste', department: 'Service', site: 'Site', contract_type: 'Contrat', start_date: "Date d'entrée",
         end_date: 'Date de fin', weekly_hours: 'Heures par semaine', base_salary: 'Salaire brut', matricule: 'Matricule', phone_pro: 'Téléphone pro', email_pro: 'E-mail pro', cdd_reason: 'Motif du CDD' };
       const used = new Set(Object.values(idx));
-      res.json({ token, columns: Object.entries(idx).map(([f, i]) => ({ field: LABEL[f], header: rows[hi][i] })),
+      const kept = out.reduce((a, x) => a + x.extra.length, 0);
+      res.json({ token, kept_in_notes: kept, columns: Object.entries(idx).map(([f, i]) => ({ field: LABEL[f], header: rows[hi][i] })),
         ignored_columns: rows[hi].filter((h, i) => h && !used.has(i)), rows: out.map(({ data, ...x }) => ({ ...x, job_title: data.job_title, contract_type: data.contract_type, start_date: data.start_date })),
         summary: { create: out.filter((x) => x.action === 'créé').length, update: out.filter((x) => x.action === 'mis à jour').length, skipped: out.filter((x) => x.action === 'ignoré').length } });
     } catch (err) { next(err); }
@@ -142,21 +171,35 @@ function register(app, ctx) {
     db.exec('BEGIN');
     try {
       for (const r of p.rows.filter((x) => x.action !== 'ignoré')) {
-        const d = r.data;
+        const d = { ...r.data };
+        if (r.personal) d.personal_contact = r.personal;
+        let id = r.existing_id;
         if (r.existing_id) {
           const keys = Object.keys(d).filter((k) => d[k] !== null && d[k] !== undefined);
           q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND company_id = ?`, ...keys.map((k) => d[k]), r.existing_id, req.user.company_id);
           updated++;
         } else {
-          q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id, contract_type, cdd_reason, start_date, end_date, weekly_hours,
+          const x = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id, contract_type, cdd_reason, start_date, end_date, weekly_hours,
             base_salary_cents, matricule, phone_pro, email_pro, mutuelle, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'a_traiter', 1)`,
           req.user.company_id, r.first_name, r.last_name, d.job_title, d.department, d.site_id, d.contract_type, d.cdd_reason, d.start_date, d.end_date, d.weekly_hours,
           d.base_salary_cents, d.matricule, d.phone_pro, d.email_pro);
+          id = Number(x.lastInsertRowid);
+          const more = ['birth_date', 'medical_visit_date', 'mutuelle', 'classification', 'cadre', 'pole', 'benefits', 'image_rights', 'personal_contact'].filter((k) => d[k] !== null && d[k] !== undefined);
+          if (more.length) q.run(`UPDATE employees SET ${more.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...more.map((k) => d[k]), id);
           created++;
         }
       }
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
+    // Colonnes non reconnues : conservées dans une note du dossier de suivi (Suivi RH), sans doublon
+    for (const r of p.rows.filter((x) => x.action !== 'ignoré' && x.extra.length)) {
+      const e = q.get('SELECT id FROM employees WHERE company_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?)', req.user.company_id, r.first_name, r.last_name);
+      const details = r.extra.join('\n').slice(0, 4000);
+      if (e && !q.get("SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = 'note' AND details = ?", e.id, details)) {
+        q.run("INSERT INTO employee_records (company_id, employee_id, kind, title, category, details, created_by) VALUES (?,?, 'note', 'Reprise de l''import Excel', 'import', ?, ?)",
+          req.user.company_id, e.id, details, req.user.id);
+      }
+    }
     plans.delete(req.params.token);
     audit(req, 'employees.import', { created, updated });
     res.json({ created, updated });

@@ -1778,7 +1778,9 @@ function createApp(db, opts = {}) {
         if (left >= 0 && left <= 45) push(left <= 15 ? 'high' : 'medium', `Fin de contrat (${e.contract_type}) dans ${left} j`, `${name} — le ${fr(e.end_date)}`, e.id);
       }
       if (e.contract_type === 'CDD' && !e.cdd_reason) push('medium', 'CDD sans motif renseigné', name, e.id);
-      if (!e.medical_visit_date && e.contract_type !== 'STAGE') {
+      const medDoc = !e.medical_visit_date && q.get("SELECT 1 FROM documents WHERE employee_id = ? AND kind = 'medecine'", e.id);
+      if (medDoc) push('low', 'Date de visite médicale à compléter', `${name} — l'attestation est dans le coffre-fort`, e.id);
+      else if (!e.medical_visit_date && e.contract_type !== 'STAGE') {
         const months = e.contract_type === 'APPRENTISSAGE' ? 2 : 3;
         const deadline = addMonths(e.start_date, months);
         const left = daysBetween(today, deadline);
