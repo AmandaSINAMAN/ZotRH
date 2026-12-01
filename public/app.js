@@ -1866,7 +1866,7 @@ async function viewEmployees(v) {
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
-          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}` : ''}</span></td>
+          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
@@ -1939,6 +1939,7 @@ async function viewEmployees(v) {
   }
   v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites, emps)));
   v.querySelectorAll('[data-out]').forEach((b) => b.addEventListener('click', () => sortieDialog(emps.find((e) => e.id === Number(b.dataset.out)))));
+  v.querySelectorAll('[data-fctu]').forEach((b) => b.addEventListener('click', () => fctuDialog(Number(b.dataset.fctu))));
 }
 
 /** Fin de contrat : motif et date, solde de tout compte calculé (modifiable), puis documents et démarches. */
@@ -1974,11 +1975,48 @@ async function sortieDialog(e) {
         const r = await api('POST', `/api/sortie/${e.id}/apply`, { ...d, lines });
         out.innerHTML = `<div class="alert info">Fin de contrat enregistrée.</div><h3>Démarches</h3>
           ${r.checklist.map((c) => `<div class="small" style="margin:4px 0">${c.done ? '<span class="pill ok">fait</span>' : '<span class="pill warn">à faire</span>'} ${esc(c.text)}</div>`).join('')}
-          <div class="row" style="margin-top:10px"><a class="btnlike ghost" href="#/variables">Préparation de la paie ›</a><a class="btnlike ghost" href="#/coffre">Coffre-fort ›</a><a class="btnlike ghost" href="#/materiel">Matériel ›</a></div>`;
+          <div class="row" style="margin-top:10px"><button type="button" id="sofctu">Préparer le signalement DSN de fin de contrat</button><a class="btnlike ghost" href="#/variables">Préparation de la paie ›</a><a class="btnlike ghost" href="#/coffre">Coffre-fort ›</a><a class="btnlike ghost" href="#/materiel">Matériel ›</a></div>`;
         box.querySelector('#sof').remove();
         out.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => box.remove()));
+        out.querySelector('#sofctu').addEventListener('click', () => { box.remove(); fctuDialog(e.id); });
       } catch (err) { toast(err.message); }
     });
+  });
+}
+
+/** Signalement de fin de contrat (FCTU) : vérification des données, puis fichier DSN à contrôler et déposer. */
+async function fctuDialog(employeeId) {
+  let d;
+  try { d = await api('GET', `/api/dsn/fctu/${employeeId}`); } catch (err) { toast(err.message); return; }
+  const box = document.createElement('div'); box.className = 'overlay';
+  const total = d.months.reduce((a, m) => a + m.brut, 0);
+  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>Signalement de fin de contrat — ${esc(d.employee)}</h2><button type="button" class="ghost small" id="fcx">Fermer</button></div>
+    <p class="small">Ce signalement en DSN produit l'<strong>attestation employeur</strong> pour France Travail. À déposer sur net-entreprises dès la fin du contrat.</p>
+    ${!d.has_reference ? '<div class="alert medium">Importez d\'abord votre dernière DSN (DSN de référence) dans Paie › DSN : elle fournit l\'établissement, les organismes et l\'identité du salarié.</div>' : ''}
+    ${!d.has_identity ? '<div class="alert low">Si le salarié n\'est pas dans la DSN de référence, complétez son « Identité pour la DSN » dans sa fiche.</div>' : ''}
+    <form id="fcf"><div class="grid">
+      <label>Fin du contrat<input value="${fr(d.exit_date)}" disabled></label>
+      <label>Code du motif de rupture<input name="motif_code" value="${esc(d.motif_code)}" pattern="[0-9]{3}" maxlength="3" required><small class="muted">proposé d'après le motif enregistré, à vérifier dans le cahier technique DSN</small></label>
+      <label>Date de notification (lettre, convention…)<input type="date" name="notification_date" data-allow-empty="1"></label>
+      <label>Dernier jour travaillé et payé<input type="date" name="last_worked" value="${d.exit_date}"></label>
+      <label>Préavis<select name="notice_type">${Object.entries(d.notice_types).map(([k, l]) => `<option value="${k}" ${k === '90' ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label>Début du préavis<input type="date" name="notice_start" data-allow-empty="1"></label>
+      <label>Fin du préavis<input type="date" name="notice_end" data-allow-empty="1"></label>
+    </div>
+    <h3>Salaires repris (12 derniers mois)</h3>
+    <div class="table-wrap"><table><thead><tr><th>Mois</th><th class="num">Brut</th><th class="num">Heures</th></tr></thead><tbody>
+      ${d.months.map((m) => `<tr><td>${monthLabel(m.period)}</td><td class="num">${euros(Math.round(m.brut * 100))}</td><td class="num">${m.hours != null ? num(m.hours) : '—'}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun bulletin dans ZotRH</td></tr>'}</tbody>
+      <tfoot><tr><th>Total</th><th class="num">${euros(Math.round(total * 100))}</th><th></th></tr></tfoot></table></div>
+    ${d.months.length < 12 ? `<p class="small warn-t">${d.months.length} mois dans ZotRH : les salaires des mois précédents (ancien logiciel ou cabinet) sont à compléter lors du dépôt.</p>` : ''}
+    <div class="row"><button type="submit">Créer le fichier de test</button></div></form>
+    <div id="fcres"></div>
+    <p class="notice">Avant tout dépôt réel : contrôlez le fichier avec DSN-VAL (gratuit, net-entreprises), puis déposez-le en mode test. Si vous passez encore par un cabinet, transmettez-lui plutôt ces informations.</p></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#fcx').addEventListener('click', () => box.remove());
+  onSubmit(box.querySelector('#fcf'), async (x) => {
+    const r = await api('POST', `/api/dsn/fctu/${employeeId}`, { ...x, test: true });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.text], { type: 'text/plain' })); a.download = r.filename; a.click();
+    box.querySelector('#fcres').innerHTML = `<div class="alert info">Fichier « ${esc(r.filename)} » téléchargé.</div>${[...r.form, ...r.warnings].map((w) => `<div class="small warn-t">⚠ ${esc(w)}</div>`).join('')}`;
   });
 }
 

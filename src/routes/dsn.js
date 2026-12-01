@@ -1,6 +1,7 @@
 'use strict';
 const { employeeChains } = require('./arrets');
 const { KINDS } = require('../lib/arrets');
+const FCTU = require('../lib/fctu');
 // DSN mensuelle produite par ZotRH : référence, génération, contrôles, historique, comparaison.
 
 const express = require('express');
@@ -67,6 +68,45 @@ function register(app, ctx) {
     q.run('UPDATE employees SET dsn_identity_enc = ?, birth_date = COALESCE(birth_date, ?) WHERE id = ?', encrypt(JSON.stringify(id)), id.birth_date, e.id);
     audit(req, 'dsn.identity', { employee_id: e.id });
     res.json({ ok: true, source: 'zotrh' });
+  });
+
+  // ---------- Signalement de fin de contrat (FCTU) ----------
+  const isD = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x);
+  /** Données du signalement : sortie enregistrée, motif proposé, salaires des 12 derniers mois. */
+  function fctuData(req, employeeId) {
+    const e = ownEmployee(req, employeeId);
+    const x = q.get('SELECT * FROM exits WHERE employee_id = ? ORDER BY id DESC LIMIT 1', e.id);
+    const exitDate = x?.exit_date || e.exit_date || e.end_date;
+    if (!exitDate) throw bad("Enregistrez d'abord la fin de contrat (bouton « Fin de contrat » dans la fiche du salarié)");
+    const from = (() => { const [y, m] = exitDate.split('-').map(Number); return new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 7); })();
+    const months = q.all('SELECT period, data FROM payslips WHERE employee_id = ? AND period BETWEEN ? AND ? ORDER BY period', e.id, from, exitDate.slice(0, 7))
+      .map((p) => { const d = JSON.parse(p.data); return { period: p.period, brut: d.brut || 0, hours: d.dsn?.hours ?? null }; });
+    return { e, x, exitDate, months, motif: x?.motif || null, motif_code: x ? FCTU.MOTIF_CODES[x.motif] || '099' : '' };
+  }
+  app.get('/api/dsn/fctu/:employeeId', auth, role('admin'), (req, res) => {
+    const d = fctuData(req, req.params.employeeId);
+    const c = company(req.user.company_id);
+    res.json({ employee: `${d.e.first_name} ${d.e.last_name}`, exit_date: d.exitDate, motif: d.motif, motif_code: d.motif_code, notice_types: FCTU.NOTICE_TYPES,
+      months: d.months.map(({ period, brut, hours }) => ({ period, brut, hours })), has_reference: Boolean(c.dsn_reference_enc), has_identity: Boolean(d.e.dsn_identity_enc) });
+  });
+  app.post('/api/dsn/fctu/:employeeId', auth, role('admin'), (req, res) => {
+    const d = fctuData(req, req.params.employeeId), b = req.body || {};
+    const c = company(req.user.company_id);
+    const ref = loadRef(c);
+    if (!ref) throw bad("Importez d'abord votre dernière DSN (DSN de référence), dans Paie › DSN");
+    const test = b.test !== false;
+    if (!test && !c.payroll_live) throw bad('Mode paie à blanc : seul un fichier de test peut être produit');
+    for (const k of ['notification_date', 'last_worked', 'notice_start', 'notice_end']) if (b[k] && !isD(b[k])) throw bad('Date invalide');
+    if (b.notice_type && !FCTU.NOTICE_TYPES[b.notice_type]) throw bad('Type de préavis inconnu');
+    const me = req.user.employee_id ? q.get('SELECT first_name, last_name, phone_pro FROM employees WHERE id = ?', req.user.employee_id) : null;
+    const r = FCTU.buildFctu({ ref, company: c, employee: d.e, identity: identityOf(d.e), months: d.months, test, number: String(Date.now()).slice(-8), today: R.localDate(clock()),
+      contact: { name: me ? `${me.first_name} ${me.last_name}` : c.name, email: req.user.email, phone: me?.phone_pro || '' },
+      exit: { exit_date: d.exitDate, motif_code: String(b.motif_code || d.motif_code || ''), notification_date: b.notification_date || null, last_worked: b.last_worked || null,
+        notice_type: b.notice_type || '90', notice_start: b.notice_start || null, notice_end: b.notice_end || null, portability: d.motif !== 'faute_grave' } });
+    if (r.errors.length) throw bad(r.errors.join(' ; '));
+    const form = checkDsn(r.text);
+    audit(req, 'dsn.fctu', { employee_id: d.e.id, test, exit_date: d.exitDate });
+    res.json({ text: r.text, warnings: r.warnings, form, filename: `fin-de-contrat-${d.e.last_name.toLowerCase().replace(/[^a-z]/g, '')}-${d.exitDate}${test ? '-test' : ''}.dsn` });
   });
 
   app.post('/api/dsn/:period/build', auth, role('admin'), (req, res) => {

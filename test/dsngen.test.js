@@ -105,3 +105,34 @@ test('DSN mensuelle : génération à partir des bulletins, contrôles, téléch
   assert.match(file2, /S21\.G00\.30\.014,'974'/);
   assert.deepEqual(checkDsn(file2), []);
 });
+
+test('signalement de fin de contrat (FCTU) : fichier de test à partir de la sortie et des bulletins', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-02T09:00:00+04:00') }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type = 'application/json') => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type, Cookie: cookie }, body: b === undefined ? undefined : (type === 'application/json' ? JSON.stringify(b) : b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: await r.json() };
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'motdepasse123' });
+  const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', matricule: '000101', start_date: '2026-01-05', base_salary: '2100' })).data;
+  assert.equal((await call('GET', `/api/dsn/fctu/${L.id}`)).status, 400, 'fin de contrat non enregistrée');
+  for (const p of ['2026-09', '2026-10', '2026-11']) await call('POST', `/api/paie/${p}/run`, {});
+  await call('POST', `/api/sortie/${L.id}/apply`, { exit_date: '2026-11-30', motif: 'demission', lines: [] });
+  const d = (await call('GET', `/api/dsn/fctu/${L.id}`)).data;
+  assert.equal(d.motif_code, '059'); assert.equal(d.months.length, 3); assert.equal(d.has_reference, false);
+  assert.equal((await call('POST', `/api/dsn/fctu/${L.id}`, {})).status, 400, 'DSN de référence nécessaire');
+  await call('POST', '/api/dsn/reference', REF, 'text/plain');
+  const r = await call('POST', `/api/dsn/fctu/${L.id}`, { motif_code: '059', notice_type: '01', notice_start: '2026-11-01', notice_end: '2026-11-30', notification_date: '2026-10-31' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const txt = r.data.text;
+  assert.match(txt, /S20\.G00\.05\.001,'07'/); assert.match(txt, /S21\.G00\.62\.001,'30112026'/); assert.match(txt, /S21\.G00\.62\.002,'059'/);
+  assert.match(txt, /S21\.G00\.63\.001,'01'/); assert.equal((txt.match(/S21\.G00\.51\.001/g) || []).length, 3);
+  assert.match(txt, /S21\.G00\.30\.001,'2950101234567'/, 'identité reprise de la DSN de référence');
+  assert.deepEqual(checkDsn(txt), []);
+  assert.ok(r.data.warnings.some((w) => /DSN-VAL/.test(w)));
+  assert.equal((await call('POST', `/api/dsn/fctu/${L.id}`, { test: false })).status, 400, 'paie à blanc : test seulement');
+});

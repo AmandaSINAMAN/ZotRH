@@ -119,7 +119,7 @@ function register(app, ctx) {
         { done: true, text: 'Solde de congés payés remis à zéro (indemnité compensatrice versée)' },
         { done: true, text: 'Certificat de travail déposé dans son coffre-fort' },
         { done: false, text: 'Reçu pour solde de tout compte : à signer par le salarié dans son coffre-fort (ou en papier, en deux exemplaires)' },
-        { done: false, text: 'Déclarer la fin de contrat dans la DSN (signalement de fin de contrat) : c\'est ce qui produit l\'attestation France Travail. Délai court : faites-le dès la sortie (vérifiez le délai sur net-entreprises).' },
+        { done: false, text: 'Signalement DSN de fin de contrat : c\'est ce qui produit l\'attestation France Travail. ZotRH prépare le fichier (bouton ci-dessous), à contrôler avec DSN-VAL puis déposer sur net-entreprises dès la sortie.' },
         { done: false, text: 'Mutuelle et prévoyance : informer l\'organisme de la sortie et le salarié de la portabilité' },
         { done: false, text: held ? `Récupérer le matériel remis (${held} élément(s)) : RH › Matériel` : 'Aucun matériel remis à récupérer' },
         { done: !access, text: access ? `Fermer les accès aux outils (${access}) : Suivi RH` : 'Aucun accès à fermer' },
