@@ -13,11 +13,18 @@ echo "== Paquets système"
 apt-get update -q
 apt-get install -y -q git curl tar ca-certificates gnupg debian-keyring debian-archive-keyring apt-transport-https openssl
 
-if ! command -v node >/dev/null || [[ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]]; then
-  echo "== Node.js 22"
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-  apt-get install -y -q nodejs
+node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)'; }
+if ! node_ok; then
+  echo "== Node.js (22.13 ou plus récent)"
+  # Ubuntu récent (26.04…) : la version fournie par Ubuntu peut suffire ; sinon, dépôt officiel NodeSource.
+  apt-get install -y -q nodejs npm || true
+  if ! node_ok; then
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+    apt-get install -y -q nodejs
+  fi
+  node_ok || { echo "Impossible d'installer Node.js 22.13 ou plus récent."; exit 1; }
 fi
+command -v npm >/dev/null || apt-get install -y -q npm
 
 if ! command -v caddy >/dev/null; then
   echo "== Caddy (HTTPS automatique)"

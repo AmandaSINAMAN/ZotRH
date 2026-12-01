@@ -6,7 +6,7 @@ Ce guide installe ZotRH sur un serveur loué en France, accessible en HTTPS depu
 
 | Élément | Conseil | Coût indicatif |
 |---|---|---|
-| Un serveur (VPS) | Hébergeur français, centre de données en France, **Ubuntu 24.04**, 2 Go de mémoire, 40 Go de disque, sauvegarde automatique du serveur si proposée | quelques euros à une quinzaine d'euros par mois |
+| Un serveur (VPS) | Hébergeur français, centre de données en France, **Ubuntu 24.04 ou plus récent**, 2 Go de mémoire, 40 Go de disque, sauvegarde automatique du serveur si proposée | quelques euros à une quinzaine d'euros par mois |
 | Un nom de domaine | Un sous-domaine de votre site suffit, par exemple `rh.votre-domaine.re` | environ 10 € par an pour un domaine |
 | Un coffre de mots de passe | Pour ranger les deux clés de chiffrement générées à l'installation | gratuit (Bitwarden, KeePass…) |
 
