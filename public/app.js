@@ -69,7 +69,9 @@ const ROUTES = {
   '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
-  '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, badge: 'nb-comm' },
+  '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: (v) => viewDiscussions(v), badge: 'nb-comm' },
+  '#/annuaire': { label: 'Annuaire', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAnnuaire, nav: false, parent: '#/equipe' },
+  '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
@@ -96,7 +98,7 @@ async function router() {
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/equipe', '#/affichage', '#/organigramme'];
+  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/affichage', '#/organigramme'];
   const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
@@ -127,7 +129,7 @@ async function router() {
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
   renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false && inView(r)), ROUTES[hash].parent || hash);
-  api('GET', '/api/affichage').then((x) => setBadge('nb-comm', x.to_ack)).catch(() => {});
+  refreshCommBadge();
   if (ME.user.role !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
@@ -2140,9 +2142,163 @@ async function viewMutuelleRh(v) {
 
 /* ---------- Communauté : fil d'actualité et affichage ---------- */
 function commTabs(active) {
-  return `<h1>Communauté</h1><div class="tabs">
-    <a href="#/equipe" class="btnlike ${active === 'fil' ? '' : 'ghost'}">Fil d'actualité</a>
-    <a href="#/affichage" class="btnlike ${active === 'affichage' ? '' : 'ghost'}">Affichage et documents internes<span class="nbadge" id="nb-aff" hidden></span></a></div>`;
+  const t = (h, k, l, extra = '') => `<a href="${h}" class="btnlike ${active === k ? '' : 'ghost'}">${l}${extra}</a>`;
+  return `<h1>Communauté</h1><div class="tabs">${t('#/equipe', 'discussions', 'Discussions', '<span class="nbadge" id="nb-disc" hidden></span>')}${t('#/annuaire', 'annuaire', 'Annuaire')}
+    ${t('#/annonces', 'fil', 'Annonces')}${t('#/affichage', 'affichage', 'Affichage et documents internes', '<span class="nbadge" id="nb-aff" hidden></span>')}</div>`;
+}
+
+/** Pastille Communauté : messages non lus + documents à lire. */
+function refreshCommBadge() {
+  Promise.all([api('GET', '/api/discussions/unread').catch(() => ({ unread: 0 })), api('GET', '/api/affichage').catch(() => ({ to_ack: 0 }))])
+    .then(([d, a]) => { setBadge('nb-comm', d.unread + a.to_ack); setBadge('nb-disc', d.unread); setBadge('nb-aff', a.to_ack); });
+}
+setInterval(() => { if (ME && !document.hidden) refreshCommBadge(); }, 60000);
+
+/* ---------- Discussions (façon WhatsApp) ---------- */
+let CHAT_OPEN = null, CHAT_TIMER = null;
+const initials = (n) => n.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
+const hue = (n) => [...n].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+const avatar = (n, dot) => `<span class="avatar" style="background:hsl(${hue(n)} 45% 38%)">${esc(initials(n))}${dot ? `<i class="dot ${dot}"></i>` : ''}</span>`;
+const shortTime = (iso) => { const d = new Date(iso.replace(' ', 'T') + 'Z'); const t = today(); const ld = new Date(d.getTime() + 4 * 3600000).toISOString().slice(0, 10); return ld === t ? time(d) : fr(ld); };
+
+async function viewDiscussions(v) {
+  clearInterval(CHAT_TIMER);
+  const rooms = await api('GET', '/api/discussions');
+  if (CHAT_OPEN && !rooms.some((r) => r.id === CHAT_OPEN)) CHAT_OPEN = null;
+  v.innerHTML = `${commTabs('discussions')}
+    <div class="chat ${CHAT_OPEN ? 'has-open' : ''}">
+      <aside class="chat-list"><div class="chat-tools"><input id="chq" placeholder="Rechercher" autocomplete="off"><button type="button" id="chnew" title="Nouvelle discussion">＋</button></div>
+        <div id="chrooms">${rooms.map((r) => `<button type="button" class="chat-room ${r.id === CHAT_OPEN ? 'active' : ''}" data-room="${r.id}" data-name="${esc(r.name.toLowerCase())}">
+          ${avatar(r.name)}<span class="cr-main"><span class="cr-top"><strong>${esc(r.name)}</strong><small>${r.last ? shortTime(r.last.at) : ''}</small></span>
+          <span class="cr-bottom"><small class="muted">${r.last ? `${esc(r.last.author)} : ${esc(r.last.text)}` : esc(r.subtitle)}</small>${r.unread ? `<span class="nbadge">${r.unread}</span>` : ''}</span></span></button>`).join('')}</div></aside>
+      <section class="chat-pane" id="chpane">${CHAT_OPEN ? '' : '<div class="chat-empty"><p>Choisissez une discussion, ou démarrez-en une avec ＋.</p><p class="small muted">Les messages sont chiffrés. Personne, pas même le service RH, ne lit une conversation dont il ne fait pas partie.</p></div>'}</section>
+    </div>`;
+  $('#chq').addEventListener('input', (ev) => { const t = ev.target.value.trim().toLowerCase(); v.querySelectorAll('.chat-room').forEach((b) => { b.hidden = t && !b.dataset.name.includes(t); }); });
+  v.querySelectorAll('[data-room]').forEach((b) => b.addEventListener('click', () => { CHAT_OPEN = Number(b.dataset.room); viewDiscussions(v); }));
+  $('#chnew').addEventListener('click', () => newChat(v));
+  if (CHAT_OPEN) openChat(v, CHAT_OPEN);
+  refreshCommBadge();
+}
+
+async function openChat(v, id) {
+  const pane = $('#chpane');
+  const c = await api('GET', `/api/discussions/${id}`);
+  let lastId = c.messages.length ? c.messages[c.messages.length - 1].id : 0;
+  pane.innerHTML = `<header class="chat-head"><button type="button" class="ghost small chat-back" id="chback">‹</button>${avatar(c.name)}<span><strong>${esc(c.name)}</strong>
+      <small class="muted">${c.kind === 'direct' ? 'Message privé' : Array.isArray(c.members) ? esc(c.members.join(', ')) : `${c.members} membre(s)`}</small></span>
+      ${c.can_add ? '<span class="row" style="margin-left:auto"><button type="button" class="ghost small" id="chadd">Ajouter</button><button type="button" class="ghost small" id="chleave">Quitter</button></span>' : ''}</header>
+    <div class="chat-msgs" id="chmsgs"></div>
+    <form class="chat-form" id="chform"><textarea name="text" rows="1" maxlength="2000" placeholder="Écrire un message" required></textarea><button type="submit" aria-label="Envoyer">➤</button></form>`;
+  const box = $('#chmsgs');
+  let lastDay = null, lastAuthor = null;
+  const add = (list) => {
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    for (const m of list) {
+      const day = new Date(new Date(m.at.replace(' ', 'T') + 'Z').getTime() + 4 * 3600000).toISOString().slice(0, 10);
+      if (day !== lastDay) { box.insertAdjacentHTML('beforeend', `<div class="chat-day">${day === today() ? "Aujourd'hui" : fr(day)}</div>`); lastDay = day; lastAuthor = null; }
+      const showName = !m.mine && m.author !== lastAuthor && c.kind !== 'direct';
+      box.insertAdjacentHTML('beforeend', `<div class="msg ${m.mine ? 'mine' : ''}" data-mid="${m.id}">${showName ? `<b style="color:hsl(${hue(m.author)} 55% 32%)">${esc(m.author)}</b>` : ''}
+        <span class="${m.deleted ? 'muted' : ''}">${m.deleted ? '<em>Message supprimé</em>' : esc(m.text)}</span><small>${time(new Date(m.at.replace(' ', 'T') + 'Z'))}${m.mine && !m.deleted ? ` <button type="button" class="linkbtn" data-del="${m.id}" title="Supprimer">✕</button>` : ''}</small></div>`);
+      lastAuthor = m.author;
+    }
+    if (atBottom || list.some((m) => m.mine)) box.scrollTop = box.scrollHeight;
+  };
+  add(c.messages); box.scrollTop = box.scrollHeight;
+  box.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-del]'); if (!b || !confirm('Supprimer ce message pour tout le monde ?')) return;
+    await api('DELETE', `/api/discussions/${id}/messages/${b.dataset.del}`); viewDiscussions(v);
+  });
+  const form = $('#chform'), ta = form.text;
+  const send = async () => {
+    const t = ta.value.trim(); if (!t) return;
+    ta.value = ''; ta.style.height = '';
+    try { await api('POST', `/api/discussions/${id}/messages`, { text: t }); await poll(); } catch (e) { toast(e.message); ta.value = t; }
+  };
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); send(); });
+  ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !matchMedia('(pointer: coarse)').matches) { ev.preventDefault(); send(); } });
+  ta.addEventListener('input', () => { ta.style.height = ''; ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; });
+  ta.focus();
+  const poll = async () => {
+    if (location.hash !== '#/equipe' || CHAT_OPEN !== id) { clearInterval(CHAT_TIMER); return; }
+    const r = await api('GET', `/api/discussions/${id}?after=${lastId}`).catch(() => null);
+    if (r && r.messages.length) { add(r.messages); lastId = r.messages[r.messages.length - 1].id; }
+  };
+  CHAT_TIMER = setInterval(() => { if (!document.hidden) poll(); }, 4000);
+  $('#chback').addEventListener('click', () => { CHAT_OPEN = null; viewDiscussions(v); });
+  $('#chleave')?.addEventListener('click', async () => { if (!confirm('Quitter ce groupe ?')) return; await api('POST', `/api/discussions/${id}/leave`); CHAT_OPEN = null; viewDiscussions(v); });
+  $('#chadd')?.addEventListener('click', () => pickPeople('Ajouter au groupe', false, async (ids) => { await api('POST', `/api/discussions/${id}/members`, { user_ids: ids }); viewDiscussions(v); }));
+}
+
+/** Choix de personnes (nom, prénom, poste). */
+function pickPeople(title, group, done) {
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>${esc(title)}</h2>${group ? '<label>Nom du groupe<input id="pgname" maxlength="60" placeholder="ex. Équipe commerciale"></label>' : ''}
+    <input id="pgq" placeholder="Rechercher un collègue" autocomplete="off"><div id="pglist" class="pick-list"></div>
+    <div class="row"><button type="button" id="pgok">${group ? 'Créer le groupe' : 'Valider'}</button><button type="button" class="ghost" id="pgcx">Annuler</button></div></div>`;
+  document.body.appendChild(box);
+  const chosen = new Set();
+  const load = async () => {
+    const list = await api('GET', `/api/discussions/people?q=${encodeURIComponent($('#pgq').value)}`);
+    $('#pglist').innerHTML = list.map((p) => `<label class="pick">${group || !done.single ? `<input type="checkbox" value="${p.id}" ${chosen.has(p.id) ? 'checked' : ''}>` : ''}${avatar(p.name)}<span><strong>${esc(p.name)}</strong><small class="muted">${esc(p.job)}</small></span>${done.single ? `<button type="button" class="small" data-pick="${p.id}">Écrire</button>` : ''}</label>`).join('') || '<p class="muted small">Personne trouvée.</p>';
+    $('#pglist').querySelectorAll('input[type=checkbox]').forEach((c) => c.addEventListener('change', () => { const n = Number(c.value); if (c.checked) chosen.add(n); else chosen.delete(n); }));
+    $('#pglist').querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => { box.remove(); done([Number(b.dataset.pick)]); }));
+  };
+  $('#pgq').addEventListener('input', load); load();
+  $('#pgcx').addEventListener('click', () => box.remove());
+  $('#pgok').hidden = Boolean(done.single);
+  $('#pgok').addEventListener('click', async () => {
+    if (!chosen.size) { toast('Choisissez au moins une personne'); return; }
+    try { await done([...chosen], $('#pgname')?.value); box.remove(); } catch (e) { toast(e.message); }
+  });
+}
+
+function newChat(v) {
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>Nouvelle discussion</h2><div class="row"><button type="button" id="ncdm">Message à une personne</button><button type="button" class="ghost" id="ncgr">Créer un groupe</button><button type="button" class="ghost" id="nccx">Annuler</button></div></div>`;
+  document.body.appendChild(box);
+  $('#nccx').addEventListener('click', () => box.remove());
+  $('#ncdm').addEventListener('click', () => {
+    box.remove();
+    const done = async ([uid]) => { const r = await api('POST', '/api/discussions', { kind: 'direct', user_id: uid }); CHAT_OPEN = r.id; viewDiscussions(v); };
+    done.single = true;
+    pickPeople('Écrire à…', false, done);
+  });
+  $('#ncgr').addEventListener('click', () => { box.remove(); pickPeople('Nouveau groupe', true, async (ids, name) => { const r = await api('POST', '/api/discussions', { kind: 'group', name, user_ids: ids }); CHAT_OPEN = r.id; viewDiscussions(v); }); });
+}
+
+/* ---------- Annuaire : contacts pro et disponibilité ---------- */
+const PRESENCE_DOT = { present: 'ok', available: 'ok', rdv: 'away', meeting: 'busy', busy: 'busy', dnd: 'busy', pause: 'away', later: 'off', unknown: 'off', off: 'off', absent: 'abs' };
+async function viewAnnuaire(v) {
+  const list = await api('GET', '/api/annuaire');
+  const me = list.find((x) => x.self);
+  const sites = [...new Set(list.map((x) => x.site).filter(Boolean))].sort();
+  v.innerHTML = `${commTabs('annuaire')}
+    ${me ? `<div class="card"><h2>Ma disponibilité ${avatar(me.name, PRESENCE_DOT[me.presence.code])} <small class="muted">${esc(me.presence.label)}${me.presence.detail ? ` · ${esc(me.presence.detail)}` : ''}</small></h2>
+      <div class="row"><select id="pstat" style="width:auto"><option value="auto">Automatique (selon mon badgeage et mon planning)</option><option value="available">Disponible</option><option value="busy">Occupé(e)</option><option value="meeting">En réunion</option><option value="dnd">Ne pas déranger</option></select>
+        <input id="pnote" maxlength="80" placeholder="Précision (facultatif), ex. jusqu'à 11 h" style="flex:1;min-width:180px"><button type="button" id="psave">Enregistrer</button></div>
+      <p class="small muted">Un statut choisi vaut pour la journée. Vos absences apparaissent sans motif. Seules vos coordonnées professionnelles sont affichées, selon votre choix dans l'organigramme.</p></div>` : ''}
+    <div class="card"><div class="row"><input id="aq" placeholder="Rechercher un nom, un poste, un service" style="flex:1;min-width:200px">
+      ${sites.length ? `<select id="asite" style="width:auto"><option value="">Tous les sites</option>${sites.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
+      <label class="row small" style="margin:0"><input type="checkbox" id="adispo" style="width:auto"> Disponibles maintenant</label></div>
+      <div class="annuaire" id="alist">${list.map((x) => `<div class="contact" data-s="${esc(`${x.name} ${x.job} ${x.department} ${x.site}`.toLowerCase())}" data-site="${esc(x.site)}" data-ok="${['present', 'available', 'rdv'].includes(x.presence.code) ? 1 : 0}">
+        ${avatar(x.name, PRESENCE_DOT[x.presence.code])}<div class="ct-main"><strong>${esc(x.name)}</strong>${x.self ? ' <small class="muted">(vous)</small>' : ''}<small class="muted">${esc([x.job, x.site].filter(Boolean).join(' · '))}</small>
+          <small class="pres ${PRESENCE_DOT[x.presence.code]}">${esc(x.presence.label)}${x.presence.detail ? ` · ${esc(x.presence.detail)}` : ''}</small></div>
+        <div class="ct-actions">${x.phone ? `<a class="btnlike ghost small" href="tel:${esc(x.phone.replace(/[^+0-9]/g, ''))}" title="${esc(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btnlike ghost small" href="mailto:${esc(x.email)}">✉ E-mail</a>` : ''}
+          ${x.user_id && !x.self ? `<button type="button" class="small" data-write="${x.user_id}">Écrire</button>` : ''}</div></div>`).join('')}</div></div>`;
+  if (me) {
+    const cur = ['available', 'busy', 'meeting', 'dnd'].includes(me.presence.code) ? me.presence.code : 'auto';
+    $('#pstat').value = cur; if (cur !== 'auto') $('#pnote').value = me.presence.detail || '';
+    $('#psave').addEventListener('click', async () => { try { await api('PUT', '/api/me/presence', { status: $('#pstat').value, note: $('#pnote').value }); toast('Disponibilité enregistrée'); viewAnnuaire(v); } catch (e) { toast(e.message); } });
+  }
+  const filter = () => {
+    const t = $('#aq').value.trim().toLowerCase(), site = $('#asite')?.value || '', dispo = $('#adispo').checked;
+    v.querySelectorAll('.contact').forEach((c) => { c.hidden = (t && !c.dataset.s.includes(t)) || (site && c.dataset.site !== site) || (dispo && c.dataset.ok !== '1'); });
+  };
+  ['#aq', '#asite', '#adispo'].forEach((s2) => $(s2)?.addEventListener('input', filter));
+  $('#adispo').addEventListener('change', filter);
+  v.querySelectorAll('[data-write]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api('POST', '/api/discussions', { kind: 'direct', user_id: Number(b.dataset.write) }); CHAT_OPEN = r.id; location.hash = '#/equipe';
+  }));
 }
 
 async function viewAffichage(v) {

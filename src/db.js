@@ -372,6 +372,32 @@ CREATE TABLE IF NOT EXISTS company_files (
   archived_at TEXT
 );
 
+-- Messagerie de la communauté (façon WhatsApp) : fils d'équipe et de site, groupes, messages privés
+CREATE TABLE IF NOT EXISTS conversations (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('team','site','group','direct')),
+  name TEXT,
+  site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS conversation_members (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conversation_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  body_enc TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+
 -- Invitations : lien envoyé au salarié pour qu'il choisisse lui-même son mot de passe
 CREATE TABLE IF NOT EXISTS invitations (
   id INTEGER PRIMARY KEY,
@@ -516,6 +542,9 @@ function migrate(db) {
   // Agenda : partage du planning et créneaux privés
   add('employees', 'planning_share', "TEXT NOT NULL DEFAULT 'none'"); // 'none', 'manager', 'department', 'company'
   add('employees', 'planning_share_with', 'TEXT');
+  add('employees', 'presence_status', 'TEXT'); // disponibilité choisie : disponible, occupé, en réunion, ne pas déranger (valable le jour même)
+  add('employees', 'presence_note', 'TEXT');
+  add('employees', 'presence_date', 'TEXT');
   add('invitations', 'separate', 'INTEGER NOT NULL DEFAULT 0'); // 1 : crée le compte personnel d'un administrateur (comptes séparés) // collègues précis avec qui le planning est partagé (JSON : identifiants)
   add('shifts', 'private', 'INTEGER NOT NULL DEFAULT 0');
   // DSN : référence (partie stable de la dernière DSN déposée, chiffrée : NIR, IBAN des organismes)
