@@ -1591,7 +1591,7 @@ async function viewEmployees(v) {
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
-      <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
+      <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
@@ -2037,7 +2037,7 @@ async function viewSuivi(v, openId) {
       <label class="ghost-file"><input type="file" id="idocs" accept="application/pdf" multiple hidden><span class="btnlike">Choisir les PDF</span></label><div id="idres"></div></div>
       <div class="card"><h2>3. Autres reprises</h2><ul class="small">
         <li><strong>Anciens bulletins</strong> (un PDF par mois, tous salariés) : Coffre-fort → « Déposer les bulletins du mois ».</li>
-        <li><strong>DSN</strong> : Salariés → « Contrôler avec une DSN », pour vérifier contrats, dates et sorties.</li>
+        <li><strong>DSN</strong> : Salariés → « Comparer mes fiches avec la DSN (net-entreprises) », pour vérifier contrats, dates et sorties.</li>
         <li><strong>Soldes</strong> de congés et compteurs d'heures : dans la fiche de chaque salarié (solde CP) et « Ajuster le compteur ».</li></ul></div>`;
     $('#ixls').addEventListener('change', async (ev) => {
       const f = ev.target.files[0]; if (!f) return;
