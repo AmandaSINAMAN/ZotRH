@@ -11,5 +11,6 @@ ExecStart=/usr/bin/node scripts/backup.js
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
+PrivateTmp=true
 ReadWritePaths=/var/lib/zotrh /var/backups/zotrh
 UMask=0077

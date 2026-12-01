@@ -5,7 +5,6 @@
 // Garde les ZOTRH_BACKUP_DAYS derniers jours (30 par défaut).
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -23,7 +22,8 @@ async function backup({ db = process.env.ZOTRH_DB, vault = process.env.ZOTRH_VAU
   if (!db || !vault || !dir) throw new Error('ZOTRH_DB, ZOTRH_VAULT et ZOTRH_BACKUP_DIR sont obligatoires');
   const k = key();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-sauvegarde-'));
+  // Préparation dans le dossier des sauvegardes (même disque, seul dossier modifiable par le service durci)
+  const stage = fs.mkdtempSync(path.join(dir, '.preparation-'));
   try {
     // Copie cohérente de la base, même pendant l'utilisation
     const src = new DatabaseSync(db);
