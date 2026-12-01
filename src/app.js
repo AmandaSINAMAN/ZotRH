@@ -33,6 +33,7 @@ const registre = require('./routes/registre');
 const discussions = require('./routes/discussions');
 const planningFixe = require('./routes/planningfixe');
 const profil = require('./routes/profil');
+const materiel = require('./routes/materiel');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -133,12 +134,14 @@ function createApp(db, opts = {}) {
     db.exec('BEGIN');
     try {
       const c = q.run('INSERT INTO companies (name, siret) VALUES (?,?)', companyName, siret || null);
-      const e = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, start_date)
+      // Prestataire ou gestionnaire externe : compte d'administration seul, sans fiche salarié (hors effectif)
+      const e = profile === 'externe' ? { lastInsertRowid: null } : q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, start_date)
                        VALUES (?,?,?,?,?)`, c.lastInsertRowid, firstName, lastName, profile === 'gerant' ? 'Gérant(e)' : profile === 'rh' ? 'Responsable RH' : 'Administrateur',
         R.localDate(new Date()));
       const u = q.run(`INSERT INTO users (company_id, employee_id, email, password_hash, role)
                        VALUES (?,?,?,?, 'admin')`, c.lastInsertRowid, e.lastInsertRowid, email, hashPassword(password));
       q.run("INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?, 'admin', ?)", u.lastInsertRowid, c.lastInsertRowid, e.lastInsertRowid);
+      q.run('UPDATE companies SET owner_user_id = ? WHERE id = ?', u.lastInsertRowid, c.lastInsertRowid);
       db.exec('COMMIT');
       startSession(res, u.lastInsertRowid);
       res.status(201).json({ ok: true });
@@ -203,7 +206,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, punch_other_site: c.punch_other_site, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -257,6 +260,10 @@ function createApp(db, opts = {}) {
     q.run('UPDATE companies SET idcc=?, rcc_max_hours_year=?, overtime_quota_hours=?, comp_rate1=?, cp_sick_full_paid=? WHERE id=?',
       cc.idcc, cc.rcc_max_hours_year, cc.overtime_quota_hours, cc.comp_rate1, cc.cp_sick_full_paid ? 1 : 0, c.id);
     if (preset?.ot_tier1_hours) q.run('UPDATE companies SET ot_tier1_hours=? WHERE id=?', preset.ot_tier1_hours, c.id);
+    if (b.punch_other_site !== undefined) {
+      if (!['own', 'validate', 'all'].includes(b.punch_other_site)) throw bad('Réglage des autres sites inconnu');
+      q.run('UPDATE companies SET punch_other_site = ? WHERE id = ?', b.punch_other_site, c.id);
+    }
     if (b.rcc_equivalence !== undefined) {
       if (!['majore', 'simple'].includes(b.rcc_equivalence)) throw bad('Équivalence du repos compensateur inconnue');
       q.run('UPDATE companies SET rcc_equivalence = ? WHERE id = ?', b.rcc_equivalence, c.id);
@@ -302,6 +309,42 @@ function createApp(db, opts = {}) {
       s.name, s.address, s.lat, s.lng, s.r, s.siret, req.params.id, req.user.company_id);
     if (!r.changes) throw new HttpError(404, 'Site introuvable');
     res.json(q.get('SELECT * FROM sites WHERE id = ?', req.params.id));
+  });
+
+  // Salariés rattachés à un site : site principal ou site supplémentaire
+  const siteIdsOf = (emp) => [emp.site_id, ...q.all('SELECT site_id FROM employee_sites WHERE employee_id = ?', emp.id).map((r) => r.site_id)].filter(Boolean);
+  app.get('/api/sites/:id/employees', auth, role('admin'), (req, res) => {
+    const site = q.get('SELECT id FROM sites WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!site) throw new HttpError(404, 'Site introuvable');
+    res.json(q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.site_id, s.name AS main_site,
+        EXISTS (SELECT 1 FROM employee_sites x WHERE x.employee_id = e.id AND x.site_id = ?) AS extra
+      FROM employees e LEFT JOIN sites s ON s.id = e.site_id WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY e.last_name, e.first_name`, site.id, req.user.company_id)
+      .map((e) => ({ ...e, attached: e.site_id === site.id || Boolean(e.extra), main: e.site_id === site.id })));
+  });
+  app.put('/api/sites/:id/employees', auth, role('admin'), (req, res) => {
+    const site = q.get('SELECT id FROM sites WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!site) throw new HttpError(404, 'Site introuvable');
+    const want = new Set((Array.isArray((req.body || {}).employee_ids) ? req.body.employee_ids : []).map(Number));
+    db.exec('BEGIN');
+    try {
+      for (const e of q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', req.user.company_id)) {
+        const has = e.site_id === site.id || Boolean(q.get('SELECT 1 FROM employee_sites WHERE employee_id = ? AND site_id = ?', e.id, site.id));
+        if (want.has(e.id) && !has) {
+          if (!e.site_id) q.run('UPDATE employees SET site_id = ? WHERE id = ?', site.id, e.id);
+          else q.run('INSERT OR IGNORE INTO employee_sites (employee_id, site_id) VALUES (?,?)', e.id, site.id);
+        } else if (!want.has(e.id) && has) {
+          if (e.site_id === site.id) {
+            // Le site principal retiré : un site supplémentaire prend sa place, s'il y en a un
+            const next = q.get('SELECT site_id FROM employee_sites WHERE employee_id = ? ORDER BY site_id LIMIT 1', e.id)?.site_id || null;
+            q.run('UPDATE employees SET site_id = ? WHERE id = ?', next, e.id);
+            if (next) q.run('DELETE FROM employee_sites WHERE employee_id = ? AND site_id = ?', e.id, next);
+          } else q.run('DELETE FROM employee_sites WHERE employee_id = ? AND site_id = ?', e.id, site.id);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'site.employees', { site_id: site.id, count: want.size });
+    res.json({ ok: true });
   });
 
   app.delete('/api/sites/:id', auth, role('admin'), (req, res) => {
@@ -407,14 +450,55 @@ function createApp(db, opts = {}) {
     e.ebulletin_optout ? 1 : 0, checkManager(req, e.manager_id, cur.id), e.phone_pro || null, e.email_pro || null,
     e.contact_visibility || 'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
+    if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
+  });
+
+  // ---------- Administrateurs : nommés par le créateur de l'espace, 2 au maximum en plus de lui ----------
+  const MAX_ADMINS = 2;
+  const ownerOf = (companyId) => q.get('SELECT owner_user_id FROM companies WHERE id = ?', companyId)?.owner_user_id;
+  function adminsOf(companyId) {
+    const owner = ownerOf(companyId);
+    return q.all(`SELECT u.id, m.role, e.first_name, e.last_name, e.job_title FROM memberships m JOIN users u ON u.id = m.user_id
+      LEFT JOIN employees e ON e.id = m.employee_id WHERE m.company_id = ? AND m.role = 'admin' ORDER BY u.id`, companyId)
+      .map((a) => ({ id: a.id, owner: a.id === owner, name: a.first_name ? `${a.first_name} ${a.last_name}` : `Compte d'administration n°${a.id}`, job: a.job_title || '' }));
+  }
+  function assertCanGrantAdmin(req, companyId = req.user.company_id) {
+    if (ownerOf(companyId) !== req.user.id) throw new HttpError(403, "Seul le créateur de l'espace peut nommer un administrateur");
+    const named = adminsOf(companyId).filter((a) => !a.owner).length
+      + q.get("SELECT COUNT(*) AS n FROM invitations WHERE company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n;
+    if (named >= MAX_ADMINS) throw bad(`${MAX_ADMINS} administrateurs au maximum en plus du créateur : retirez d'abord un administrateur`);
+  }
+  app.get('/api/admins', auth, role('admin'), (req, res) => {
+    res.json({ admins: adminsOf(req.user.company_id), can_grant: ownerOf(req.user.company_id) === req.user.id, max: MAX_ADMINS });
+  });
+  // Retirer le rôle d'administrateur (le créateur seulement, jamais à lui-même)
+  app.delete('/api/admins/:userId', auth, role('admin'), (req, res) => {
+    const owner = ownerOf(req.user.company_id), uid = Number(req.params.userId);
+    if (owner !== req.user.id) throw new HttpError(403, "Seul le créateur de l'espace peut retirer un administrateur");
+    if (uid === owner) throw bad('Le créateur reste administrateur');
+    const m = q.get("SELECT * FROM memberships WHERE user_id = ? AND company_id = ? AND role = 'admin'", uid, req.user.company_id);
+    if (!m) throw new HttpError(404, 'Administrateur introuvable');
+    const to = m.employee_id ? 'employee' : null;
+    if (to) {
+      q.run("UPDATE memberships SET role = 'employee' WHERE user_id = ? AND company_id = ?", uid, req.user.company_id);
+      q.run("UPDATE users SET role = 'employee' WHERE id = ? AND company_id = ?", uid, req.user.company_id);
+    } else {
+      // Compte d'administration sans fiche salarié : il n'a plus d'usage, ses sessions sont fermées
+      q.run('DELETE FROM memberships WHERE user_id = ? AND company_id = ?', uid, req.user.company_id);
+      q.run("UPDATE users SET role = 'employee' WHERE id = ? AND company_id = ?", uid, req.user.company_id);
+      q.run('DELETE FROM sessions WHERE user_id = ?', uid);
+    }
+    audit(req, 'admin.revoke', { user_id: uid });
+    res.json({ ok: true });
   });
 
   app.post('/api/employees/:id/account', auth, role('admin'), (req, res) => {
     const e = ownEmployee(req, req.params.id);
     const { email, password, role: r = 'employee' } = req.body || {};
     if (!['admin', 'manager', 'employee'].includes(r)) throw bad('Rôle inconnu');
+    if (r === 'admin') assertCanGrantAdmin(req);
     if (!email || !password || password.length < 10) throw bad('E-mail et mot de passe (10 caractères min.) obligatoires');
     if (q.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad('Adresse déjà utilisée');
     if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un compte');
@@ -431,6 +515,7 @@ function createApp(db, opts = {}) {
     const e = ownEmployee(req, req.params.id);
     const email = String((req.body || {}).email || '').trim().toLowerCase(), r = (req.body || {}).role || 'employee';
     if (!['admin', 'manager', 'employee'].includes(r)) throw bad('Rôle inconnu');
+    if (r === 'admin') assertCanGrantAdmin(req);
     // E-mail facultatif : sans lui, le salarié choisit son adresse en créant son compte, et personne ne la voit
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
     if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un accès');
@@ -454,6 +539,20 @@ function createApp(db, opts = {}) {
     audit(req, 'account.separate_start', { employee_id: req.user.employee_id });
     const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
     res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: 2 });
+  });
+  // Compte personnel déjà créé à part (autre fiche) : le compte d'administration se détache de sa fiche,
+  // qui passe hors effectif (doublon) au lieu d'apparaître deux fois dans l'organigramme et l'annuaire.
+  app.post('/api/me/detach', auth, role('admin', 'manager'), (req, res) => {
+    if (!req.user.employee_id) throw bad('Votre compte est déjà un compte d\'administration seul');
+    const target = ownEmployee(req, (req.body || {}).employee_id);
+    if (target.id === req.user.employee_id) throw bad('Choisissez la fiche de votre compte personnel');
+    if (!q.get('SELECT 1 FROM users WHERE employee_id = ? AND id != ?', target.id, req.user.id)) throw bad("Cette fiche n'a pas encore de compte personnel");
+    const old = req.user.employee_id;
+    q.run('UPDATE users SET employee_id = NULL WHERE id = ?', req.user.id);
+    q.run('UPDATE memberships SET employee_id = NULL WHERE user_id = ? AND company_id = ?', req.user.id, req.user.company_id);
+    if (!q.get('SELECT 1 FROM users WHERE employee_id = ?', old)) q.run('UPDATE employees SET hors_effectif = 1 WHERE id = ?', old);
+    audit(req, 'account.detach', { from_employee_id: old, personal_employee_id: target.id });
+    res.json({ ok: true });
   });
   const invitationOf = (t) => {
     const i = q.get(`SELECT i.*, e.first_name, e.last_name, c.name AS company FROM invitations i JOIN employees e ON e.id = i.employee_id JOIN companies c ON c.id = i.company_id
@@ -572,6 +671,15 @@ function createApp(db, opts = {}) {
     } else if (c.qr_mode === 'required' && !m.site?.shift_id) {
       throw bad("Sur site, scannez le QR code de la pointeuse pour badger. Hors site, votre rendez-vous doit figurer dans votre planning, avec son adresse.");
     }
+    // Badgeage sur un site auquel le salarié n'est pas rattaché : selon le réglage de l'administrateur
+    let otherSite = 0;
+    const mine = siteIdsOf(emp);
+    if (m.site && !m.site.shift_id && m.inZone && mine.length && !mine.includes(m.site.id) && c.punch_other_site !== 'all') {
+      if (c.punch_other_site !== 'validate') {
+        throw bad(`Vous n'êtes pas rattaché(e) au site « ${m.site.name} » : badgeage refusé. Demandez à votre responsable de vous y rattacher, ou une correction de badgeage.`);
+      }
+      otherSite = 1;
+    }
     const type = nextPunchType(emp.id, now);
     const check = att.beforePunch(emp, c, type, now); // peut refuser : accord préalable nécessaire
     const method = qrSite ? (hasPos ? 'qr+gps' : 'qr') : hasPos ? 'gps' : 'none';
@@ -580,9 +688,10 @@ function createApp(db, opts = {}) {
                      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, c.id, emp.id, type, now.toISOString(), m.site?.shift_id ? null : (m.site?.id ?? null),
     m.distance, hasPos ? Math.round(b.accuracy || 0) : null, m.inZone ? 1 : 0, req.user.id, m.site?.shift_id ?? null, method,
     m.site?.shift_id ? m.site.name : null);
+    if (otherSite) q.run('UPDATE punches SET other_site = 1 WHERE id = ?', r.lastInsertRowid);
     const punch = q.get('SELECT * FROM punches WHERE id = ?', r.lastInsertRowid);
     res.status(201).json({
-      punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance, method,
+      punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance, method, other_site: Boolean(otherSite),
       ...att.afterPunch(emp, c, punch, check),
     });
   });
@@ -950,7 +1059,7 @@ function createApp(db, opts = {}) {
     const emps = mgr
       ? q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.weekly_hours, e.site_id, e.planning_type, s.name AS site_name
                FROM employees e LEFT JOIN sites s ON s.id = e.site_id
-               WHERE e.company_id = ? AND e.active = 1 ORDER BY s.name, e.last_name`, c.id)
+               WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY s.name, e.last_name`, c.id)
       : q.all('SELECT id, first_name, last_name, job_title, weekly_hours, site_id FROM employees WHERE id = ?', req.user.employee_id);
     // La veille et le lendemain servent au contrôle du repos entre deux semaines.
     const all = q.all(`SELECT sh.*, s.name AS site_name FROM shifts sh LEFT JOIN sites s ON s.id = sh.site_id
@@ -1249,7 +1358,8 @@ function createApp(db, opts = {}) {
   // ---------- Espace Équipe ----------
   // Informations, réunions, événements et résultats, avec traçabilité de lecture et
   // « j'ai pris connaissance » pour les informations importantes.
-  const POST_KINDS = ['info', 'reunion', 'evenement', 'resultats'];
+  const POST_KINDS = ['info', 'reunion', 'evenement', 'resultats', 'formation', 'bienvenue', 'petite_annonce'];
+  const RSVP_KINDS = ['reunion', 'evenement', 'formation'];
 
   function audienceUsers(companyId, siteId) {
     return q.all(`SELECT u.id, u.role, e.first_name, e.last_name, e.site_id FROM users u LEFT JOIN employees e ON e.id = u.employee_id
@@ -1279,7 +1389,7 @@ function createApp(db, opts = {}) {
       .filter((p) => p.status === 'published' || mgr || p.author_id === req.user.id);
     for (const p of posts) {
       p.mine = p.author_id === req.user.id;
-      if (p.kind === 'evenement' || p.kind === 'reunion') {
+      if (RSVP_KINDS.includes(p.kind)) {
         const rs = q.all(`SELECT r.user_id, r.answer, e.first_name, e.last_name FROM post_rsvps r JOIN users u ON u.id = r.user_id
           LEFT JOIN employees e ON e.id = u.employee_id WHERE r.post_id = ? ORDER BY e.last_name`, p.id);
         p.rsvp = { mine: rs.find((r) => r.user_id === req.user.id)?.answer || null,
@@ -1311,7 +1421,6 @@ function createApp(db, opts = {}) {
     const policy = q.get('SELECT posts_policy FROM companies WHERE id = ?', req.user.company_id).posts_policy;
     if (emp) {
       if (policy === 'off') throw new HttpError(403, "Les annonces des salariés ne sont pas activées dans l'entreprise");
-      if (!['info', 'evenement'].includes(b.kind)) throw bad('Un salarié peut publier une information ou un événement');
       // Un salarié ne peut ni épingler, ni exiger un accusé de lecture, ni viser un autre site que le sien
       b.pinned = false; b.ack_required = false;
       if (b.site_id && Number(b.site_id) !== userSite(req)) throw bad('Vous pouvez viser toute l\'équipe ou votre site');
@@ -1351,7 +1460,7 @@ function createApp(db, opts = {}) {
   // Participation à un événement ou une réunion
   app.post('/api/posts/:id/rsvp', auth, (req, res) => {
     const p = visiblePost(req, req.params.id);
-    if (!['evenement', 'reunion'].includes(p.kind) || p.status !== 'published') throw bad('Cette publication n\'est pas un événement');
+    if (!RSVP_KINDS.includes(p.kind) || p.status !== 'published') throw bad('Cette publication n\'est pas un événement');
     const a = (req.body || {}).answer;
     if (a === null || a === '') q.run('DELETE FROM post_rsvps WHERE post_id = ? AND user_id = ?', p.id, req.user.id);
     else if (['yes', 'no'].includes(a)) {
@@ -1586,12 +1695,13 @@ function createApp(db, opts = {}) {
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   discussions.register(app, { q, auth, audit, bad, HttpError, clock });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
+  materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
-  groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
+  groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
   paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });
 
@@ -1608,6 +1718,13 @@ function createApp(db, opts = {}) {
     if (c.cyclone_level !== 'none') push('high', `Alerte cyclonique : ${c.cyclone_level}`, 'Organisation du travail à adapter ; badgeage suspendu en alerte rouge.');
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
     const sites = q.all('SELECT id FROM sites WHERE company_id = ?', c.id);
+    const otherPunches = q.all(`SELECT DISTINCT e.first_name, e.last_name FROM punches p JOIN employees e ON e.id = p.employee_id
+      WHERE p.company_id = ? AND p.other_site = 1 AND p.ts >= ?`, c.id, new Date(Date.now() - 7 * 86400000).toISOString());
+    if (otherPunches.length) push('medium', 'Badgeages sur un autre site que le site de rattachement (7 derniers jours)', otherPunches.map((x) => `${x.first_name} ${x.last_name}`).join(', '));
+    const toReturn = q.all(`SELECT e.first_name, e.last_name, COUNT(*) AS n FROM employee_records r JOIN employees e ON e.id = r.employee_id
+      WHERE r.company_id = ? AND r.kind = 'equipment' AND (r.status IS NULL OR r.status IN ('remis','a_restituer'))
+        AND (e.active = 0 OR (COALESCE(e.exit_date, e.end_date) IS NOT NULL AND COALESCE(e.exit_date, e.end_date) <= ?)) GROUP BY e.id`, c.id, R.addDays(today, 30));
+    if (toReturn.length) push('medium', 'Matériel à récupérer (départ passé ou dans les 30 jours)', toReturn.map((x) => `${x.first_name} ${x.last_name} (${x.n})`).join(', '));
     const pendingPosts = q.get("SELECT COUNT(*) AS n FROM posts WHERE company_id = ? AND status = 'pending'", c.id).n;
     if (pendingPosts) push('medium', `${pendingPosts} annonce(s) de salarié à valider`, 'Communauté › Annonces');
     if (!sites.length) push('medium', 'Aucun site paramétré', 'Ajoutez vos sites pour activer le contrôle de zone au badgeage.');

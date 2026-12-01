@@ -34,7 +34,8 @@ test('annonces des salariés, participation aux événements, photo, agenda, cof
   const p = (await lea('POST', '/api/posts', { kind: 'evenement', title: 'Pot de départ', body: 'Venez nombreux', event_at: '2026-12-18T17:30', location: 'Salle 2', pinned: true, ack_required: true })).data;
   assert.equal(p.status, 'pending');
   assert.equal(p.pinned, 0); assert.equal(p.ack_required, 0);
-  assert.equal((await lea('POST', '/api/posts', { kind: 'resultats', title: 'x', body: 'y' })).status, 400);
+  assert.equal((await lea('POST', '/api/posts', { kind: 'petite_annonce', title: 'Vends vélo', body: 'Bon état' })).data.status, 'pending', 'tous les types pour les salariés');
+  assert.equal((await lea('POST', '/api/posts', { kind: 'inconnu', title: 'x', body: 'y' })).status, 400);
   assert.ok((await admin('GET', '/api/alerts')).data.some((a) => /à valider/.test(a.title)));
   assert.equal((await lea('POST', `/api/posts/${p.id}/rsvp`, { answer: 'yes' })).status, 400, 'pas de réponse avant publication');
   assert.equal((await lea('POST', `/api/posts/${p.id}/approve`)).status, 403);

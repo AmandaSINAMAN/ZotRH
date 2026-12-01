@@ -81,6 +81,7 @@ const ROUTES = {
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
@@ -277,9 +278,11 @@ function viewAuth() {
     </section>
     <section class="auth-form">
     ${signup ? `<h1>Créer votre espace</h1><form id="f">
-      <fieldset class="profil"><legend>Votre profil</legend>
+      <fieldset class="profil"><legend>Vous créez l'espace en tant que</legend>
+        <p class="small muted" style="margin:0 0 6px">Seul un gérant ou un administrateur crée l'espace. Vous inviterez ensuite chaque salarié depuis « Salariés » ; un salarié ne peut pas créer d'espace ni devenir administrateur de lui-même.</p>
         <label class="mcase"><input type="radio" name="profile" value="gerant" required><span><strong>Gérant(e) ou dirigeant(e)</strong><small class="muted">Vous dirigez la structure et gérez vous-même le personnel, ou le confierez à votre service RH.</small></span></label>
-        <label class="mcase"><input type="radio" name="profile" value="rh" required><span><strong>Responsable RH ou administrateur(trice)</strong><small class="muted">Vous gérez le personnel, les plannings et la paie pour la structure.</small></span></label></fieldset>
+        <label class="mcase"><input type="radio" name="profile" value="rh" required><span><strong>Administrateur(trice)</strong><small class="muted">Vous gérez le personnel, les plannings et la paie, et vous faites partie de l'effectif.</small></span></label>
+        <label class="mcase"><input type="radio" name="profile" value="externe" required><span><strong>Administrateur(trice) externe (prestataire)</strong><small class="muted">Vous administrez ZotRH pour cette structure sans en être salarié(e) : vous n'apparaîtrez ni dans l'organigramme, ni dans l'annuaire, ni dans le planning.</small></span></label></fieldset>
       <p class="small muted">Vous serez administrateur de l'espace. Vous créerez ensuite l'accès de chaque salarié, avec un espace personnel limité à ce qui le concerne.</p>
       <label>Nom de l'entreprise<input name="companyName" required></label>
       <label>SIRET<input name="siret" inputmode="numeric" pattern="\\d{14}" title="14 chiffres"></label>
@@ -366,7 +369,7 @@ async function viewPunch(v) {
     const btn = $('#pbtn'); btn.disabled = true; $('#pmsg').textContent = 'Localisation en cours…';
     try {
       const r = await doPunch(s);
-      toast(`${r.punch.type === 'in' ? 'Arrivée enregistrée' : 'Départ enregistré'} à ${time(r.punch.ts)}${r.site_name ? ` — ${r.site_name}` : ''}${r.in_zone ? '' : ' (hors zone : votre responsable sera informé)'}`);
+      toast(`${r.punch.type === 'in' ? 'Arrivée enregistrée' : 'Départ enregistré'} à ${time(r.punch.ts)}${r.site_name ? ` — ${r.site_name}` : ''}${r.in_zone ? '' : ' (hors zone : votre responsable sera informé)'}${r.other_site ? ' (site autre que le vôtre : votre responsable vérifiera)' : ''}`);
       if (r.punch.type === 'out') hideRestAlarm();
       if (r.late?.warning) alert(r.late.warning);
       await viewPunch(v);
@@ -873,7 +876,8 @@ async function viewVault(v) {
         <div class="row"><button class="ghost" data-dl="${d.id}">${d.action && !d.first_viewed_at ? 'Lire' : 'Télécharger'}</button>
           ${d.action && !d.action_done_at && d.first_viewed_at ? `<button data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
           ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
-      </div>` : ''}`;
+      </div><div class="card" id="mymat"></div>` : ''}`;
+  if ($('#mymat')) myMaterielCard($('#mymat'), () => viewVault(v));
   $('#eb-switch')?.addEventListener('click', async () => {
     const paper = !ME.employee.ebulletin_optout;
     if (paper && !confirm('Recevoir désormais vos bulletins de paie en papier ?')) return;
@@ -1016,7 +1020,7 @@ async function showProof(id) {
 }
 
 // ---------------- Espace Équipe ----------------
-const POST_KINDS = { info: 'Information', reunion: 'Réunion', evenement: 'Événement', resultats: 'Résultats' };
+const POST_KINDS = { info: 'Information', reunion: 'Réunion', evenement: 'Événement', formation: 'Formation / atelier', resultats: 'Résultats', bienvenue: 'Bienvenue / félicitations', petite_annonce: 'Petite annonce' };
 const nl2br = (t) => esc(t).replace(/\n/g, '<br>');
 
 async function viewTeam(v) {
@@ -1024,16 +1028,16 @@ async function viewTeam(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [posts, sites, st] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : [], api('GET', '/api/posts/settings')]);
   const canPost = mgr || st.posts_policy !== 'off';
-  const kinds = mgr ? POST_KINDS : { info: 'Information', evenement: 'Événement' };
+  const kinds = POST_KINDS;
   const pending = posts.filter((p) => p.status === 'pending');
   v.innerHTML = `${commTabs('fil')}
     ${admin ? `<div class="card row" style="justify-content:space-between"><span class="small">Annonces des salariés :</span>
       <select id="ppol" style="width:auto;margin:0">${[['moderated', 'autorisées, validées par un responsable avant publication'], ['free', 'autorisées, publiées directement'], ['off', 'désactivées (seuls les responsables publient)']]
         .map(([k, l]) => `<option value="${k}" ${st.posts_policy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
-    ${canPost ? `<div class="card"><details ${mgr ? '' : ''}><summary><strong>${mgr ? 'Nouvelle publication' : 'Publier une annonce'}</strong> <small class="muted">${mgr ? 'information, réunion, événement, résultats' : `information ou événement${st.posts_policy === 'moderated' ? ', publié après validation d\'un responsable' : ''}`}</small></summary>
+    ${canPost ? `<div class="card"><details ${mgr ? '' : ''}><summary><strong>${mgr ? 'Nouvelle publication' : 'Publier une annonce'}</strong> <small class="muted">${Object.values(POST_KINDS).join(', ').toLowerCase()}${!mgr && st.posts_policy === 'moderated' ? ' — publiée après validation d\'un responsable' : ''}</small></summary>
       <form id="pf2"><div class="grid">
       <label>Type<select name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-      <label>Titre<input name="title" required maxlength="150" placeholder="${mgr ? '' : 'Pot de départ de Léa, covoiturage, sortie d\'équipe…'}"></label>
+      <label>Titre<input name="title" required maxlength="150" placeholder="Pot de départ, covoiturage, sortie d'équipe…"></label>
       ${mgr ? `<label>Pour<select name="site_id" data-allow-empty="1"><option value="">Toute l'équipe</option>${sites.map((x) => `<option value="${x.id}">Site ${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       <label>Date et heure (réunion, événement)<input type="datetime-local" name="event_at"></label>
       <label>Lieu<input name="location" maxlength="150"></label></div>
@@ -1071,7 +1075,7 @@ async function viewTeam(v) {
 
 function postCard(p, mgr) {
   const author = p.author_first ? `${p.author_first} ${p.author_last}` : 'Direction';
-  const isEvent = (p.kind === 'evenement' || p.kind === 'reunion') && p.status === 'published';
+  const isEvent = ['evenement', 'reunion', 'formation'].includes(p.kind) && p.status === 'published';
   const r = p.rsvp || { yes: [], no: 0, mine: null };
   return `<div class="card post ${p.pinned ? 'pinned' : ''} ${p.status === 'pending' ? 'pending' : ''}">
     <div class="row" style="justify-content:space-between"><div class="row">
@@ -1156,7 +1160,7 @@ async function viewMyTime(v, employeeId) {
       <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
       <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
-          : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
+          : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}${p.other_site ? ' <span class="pill warn">autre site</span>' : ''}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
     </table></div></div>`;
   const go = (w) => { MT.week = w; viewMyTime(v, employeeId); };
   $('#wkprev')?.addEventListener('click', () => go(R_addDays(att.week, -7)));
@@ -1280,8 +1284,9 @@ async function viewOrg(v) {
       <h3>2. Le document tel quel</h3>
       <p class="small muted">Votre organigramme déjà mis en page (PDF, PNG ou JPEG) est proposé à toute l'équipe avec le bouton « Organigramme officiel ». Il ne se met pas à jour tout seul : préférez le tableau pour suivre les recrutements et départs.</p>
       <div class="row"><input type="file" id="ofup" accept="application/pdf,image/png,image/jpeg" style="max-width:360px"><button type="button" id="ofupgo">Déposer</button>${ME.company.orgchart_file ? '<button type="button" class="ghost small" id="ofdel">Retirer le document</button>' : ''}</div></details></div>` : ''}
-    ${me ? `<div class="card"><h2>Mes coordonnées</h2>${pb.html}<form id="mc" class="grid">
+    ${me ? `<div class="card"><h2>Mes coordonnées professionnelles</h2>${pb.html}<p class="small muted">Uniquement des coordonnées professionnelles : votre adresse de connexion et vos coordonnées personnelles ne sont jamais affichées.</p><form id="mc" class="grid">
       <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
+      <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(me.email || '')}" placeholder="prenom.nom@entreprise.re"></label>
       <label>Qui voit mes coordonnées ?<select name="contact_visibility">
         ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Personne (seulement le service RH)']]
     .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -1347,6 +1352,87 @@ function orgDialog(v, n, nodes, move) {
   });
 }
 
+// ---------------- Matériel professionnel ----------------
+let MAT_FILTER = { status: 'held', q: '' };
+async function viewMateriel(v) {
+  const [inv, emps] = await Promise.all([api('GET', '/api/materiel'), api('GET', '/api/employees')]);
+  const C = inv.categories, S = inv.statuses;
+  const held = (m) => ['remis', 'a_restituer'].includes(m.status);
+  const list = inv.items.filter((m) => (MAT_FILTER.status === 'all' || (MAT_FILTER.status === 'held' ? held(m) : m.status === MAT_FILTER.status))
+    && (!MAT_FILTER.q || `${m.title} ${m.ref || ''} ${m.first_name} ${m.last_name} ${C[m.category]}`.toLowerCase().includes(MAT_FILTER.q)));
+  const total = inv.items.filter(held).reduce((a, m) => a + (m.value || 0), 0);
+  const toReturn = inv.items.filter((m) => held(m) && (m.status === 'a_restituer' || !m.active || (m.exit_date && m.exit_date <= addDaysStr(today(), 30))));
+  const empOpts = (sel) => emps.filter((e) => e.active).map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  v.innerHTML = `<h1>Matériel professionnel</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">Matériel actuellement remis</div><div class="kpi">${inv.items.filter(held).length}</div><div class="small muted">valeur déclarée ${num(Math.round(total))} €</div></div>
+      <div class="card"><div class="muted small">Réception non confirmée</div><div class="kpi">${inv.items.filter((m) => held(m) && !m.ack_at).length}</div><div class="small muted">le salarié confirme dans son coffre-fort</div></div>
+      <div class="card"><div class="muted small">À récupérer</div><div class="kpi" style="color:${toReturn.length ? 'var(--danger)' : 'var(--ok)'}">${toReturn.length}</div><div class="small muted">départs passés ou dans les 30 jours</div></div>
+    </div>
+    <div class="card"><details ${inv.items.length ? '' : 'open'}><summary><strong>Remettre du matériel</strong></summary>
+      <form id="matf"><div class="grid">
+        <label>Salarié<select name="employee_id" required><option value="">— Choisir —</option>${empOpts()}</select></label>
+        <label>Catégorie<select name="category">${Object.entries(C).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        <label>Désignation<input name="title" required maxlength="150" placeholder="Ordinateur portable Dell Latitude, iPhone 13…"></label>
+        <label>Référence / n° de série<input name="ref" maxlength="80" data-allow-empty="1"></label>
+        <label>Remis le<input type="date" name="date" value="${today()}"></label>
+        <label>Valeur (€)<input name="value" inputmode="decimal" data-allow-empty="1" placeholder="ex. 850"></label>
+        <label style="grid-column:1/-1">État à la remise<input name="condition" maxlength="200" data-allow-empty="1" placeholder="Neuf, rayure sur le capot…"></label>
+      </div><button type="submit">Enregistrer la remise</button></form>
+      <p class="small muted">Le salarié voit ce matériel dans son coffre-fort et confirme l'avoir reçu. La fiche de remise (PDF, à signer) se télécharge depuis la liste.</p></details></div>
+    <div class="card"><div class="row" style="justify-content:space-between">
+      <div class="row">${[['held', 'Remis'], ['restitue', 'Restitués'], ['perdu', 'Perdus / volés'], ['hs', 'Hors service'], ['all', 'Tout']].map(([k, l]) => `<button type="button" class="small ${MAT_FILTER.status === k ? '' : 'ghost'}" data-mf="${k}">${l}</button>`).join('')}</div>
+      <span class="row"><input id="mq" placeholder="Rechercher" value="${esc(MAT_FILTER.q)}" style="width:auto"><button type="button" class="ghost small" id="mcsv">Exporter (CSV)</button></span></div>
+      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Matériel</th><th>Référence</th><th>Remis le</th><th class="num">Valeur</th><th>Réception</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${list.map((m) => `<tr><td>${esc(m.last_name)} ${esc(m.first_name)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
+        <td><strong>${esc(m.title)}</strong><small class="muted" style="display:block">${esc(C[m.category] || '')}${m.condition ? ` · ${esc(m.condition)}` : ''}</small></td>
+        <td>${esc(m.ref || '—')}</td><td>${fr(m.date)}</td><td class="num">${m.value != null ? `${num(m.value)} €` : '—'}</td>
+        <td>${m.ack_at ? `<span class="pill ok">confirmée le ${fr(m.ack_at.slice(0, 10))}</span>` : held(m) ? '<span class="pill warn">en attente</span>' : '—'}</td>
+        <td><select data-mst="${m.id}" style="width:auto">${Object.entries(S).map(([k, l]) => `<option value="${k}" ${k === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>${m.returned_at ? `<small class="muted" style="display:block">le ${fr(m.returned_at)}</small>` : ''}</td>
+        <td><div class="acts"><button type="button" class="ghost small" data-mfiche="${m.employee_id}">Fiche de remise</button><button type="button" class="ghost small" data-mmove="${m.id}">Réattribuer</button><button type="button" class="ghost small" data-mdel="${m.id}" title="Supprimer la ligne">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel pour ce filtre.</td></tr>'}</tbody></table></div>
+      <p class="notice">Au départ d'un salarié, son matériel passe « à restituer » et apparaît dans les alertes. Aucune retenue sur salaire n'est possible pour du matériel abîmé, sauf faute lourde.</p></div>`;
+  v.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { MAT_FILTER.status = b.dataset.mf; viewMateriel(v); }));
+  let t; $('#mq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { MAT_FILTER.q = ev.target.value.trim().toLowerCase(); viewMateriel(v).then(() => { const x = $('#mq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 300); });
+  onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); await api('POST', '/api/materiel', d); toast('Remise enregistrée'); viewMateriel(v); });
+  v.querySelectorAll('[data-mst]').forEach((s) => s.addEventListener('change', async () => { try { await api('PUT', `/api/materiel/${s.dataset.mst}`, { status: s.value }); toast('Statut mis à jour'); viewMateriel(v); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-mfiche]').forEach((b) => b.addEventListener('click', () => download(`/api/materiel/fiche/${b.dataset.mfiche}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cette ligne de l\'inventaire ? (pour une restitution, changez plutôt le statut)')) return; await api('DELETE', `/api/materiel/${b.dataset.mdel}`); viewMateriel(v); }));
+  v.querySelectorAll('[data-mmove]').forEach((b) => b.addEventListener('click', () => {
+    const m = inv.items.find((x) => x.id === Number(b.dataset.mmove));
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Réattribuer « ${esc(m.title)} »</h2><form id="mmf"><label>Nouveau détenteur<select name="employee_id" required>${empOpts(m.employee_id)}</select></label>
+      <label>Remis le<input type="date" name="date" value="${today()}"></label><label>État<input name="condition" value="${esc(m.condition || '')}" data-allow-empty="1"></label>
+      <div class="row"><button type="submit">Réattribuer</button><button type="button" class="ghost" id="mmx">Annuler</button></div></form>
+      <p class="small muted">Le nouveau détenteur devra confirmer la réception.</p></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#mmx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#mmf'), async (d) => { await api('PUT', `/api/materiel/${m.id}`, { ...d, employee_id: Number(d.employee_id), status: 'remis' }); box.remove(); toast('Matériel réattribué'); viewMateriel(v); });
+  }));
+  $('#mcsv').addEventListener('click', () => {
+    const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Salarié', 'Catégorie', 'Matériel', 'Référence', 'Remis le', 'Valeur (€)', 'État', 'Statut', 'Restitué le', 'Réception confirmée'],
+      ...inv.items.map((m) => [`${m.last_name} ${m.first_name}`, C[m.category], m.title, m.ref, fr(m.date), m.value, m.condition, S[m.status], fr(m.returned_at), m.ack_at ? fr(m.ack_at.slice(0, 10)) : ''])];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv' }));
+    a.download = 'inventaire-materiel.csv'; a.click();
+  });
+}
+
+/** Bloc « Mon matériel » du salarié : ce qui lui est remis, confirmation de réception, fiche à télécharger. */
+async function myMaterielCard(box, reload) {
+  const list = await api('GET', '/api/me/materiel').catch(() => []);
+  if (!list.length) { box.remove(); return; }
+  const held = list.filter((m) => ['remis', 'a_restituer'].includes(m.status));
+  box.innerHTML = `<h2>Mon matériel professionnel</h2>
+    ${held.map((m) => `<div class="doc"><div><strong>${esc(m.title)}</strong>${m.ref ? ` <small class="muted">n° ${esc(m.ref)}</small>` : ''}
+        ${m.status === 'a_restituer' ? '<span class="pill bad">à restituer</span>' : ''}${m.ack_at ? `<span class="pill ok">reçu, confirmé le ${fr(m.ack_at.slice(0, 10))}</span>` : '<span class="pill warn">réception à confirmer</span>'}
+        <small class="muted">Remis le ${fr(m.date)}${m.condition ? ` · état : ${esc(m.condition)}` : ''}</small></div>
+      ${m.ack_at ? '' : `<button type="button" data-mack="${m.id}">J'ai bien reçu ce matériel</button>`}</div>`).join('') || '<p class="muted small">Aucun matériel en votre possession.</p>'}
+    ${list.length > held.length ? `<details class="small"><summary>Matériel restitué (${list.length - held.length})</summary>${list.filter((m) => !held.includes(m)).map((m) => `<div>${esc(m.title)} — rendu le ${fr(m.returned_at)}</div>`).join('')}</details>` : ''}
+    ${held.length ? '<button type="button" class="ghost small" id="mfme">Télécharger ma fiche de remise (PDF)</button>' : ''}`;
+  box.querySelectorAll('[data-mack]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/me/materiel/${b.dataset.mack}/ack`); toast('Merci, réception confirmée'); reload(); }));
+  box.querySelector('#mfme')?.addEventListener('click', () => download(`/api/materiel/fiche/${ME.employee.id}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message)));
+}
+
 // ---------------- Congés ----------------
 const LEAVE_TYPES = { CP: 'Congés payés', RECUP: 'Récupération', SANS_SOLDE: 'Sans solde', MALADIE: 'Arrêt maladie', AUTRE: 'Autre absence' };
 const STATUS = { pending: '<span class="pill warn">en attente</span>', approved: '<span class="pill ok">accepté</span>',
@@ -1358,13 +1444,18 @@ async function viewLeaves(v) {
     ME.employee ? api('GET', '/api/rcc') : null, api('GET', '/api/my-accruals')]);
   ME = me;
   const mine = leaves.filter((l) => l.employee_id === ME.employee?.id);
-  const pending = mgr ? leaves.filter((l) => l.status === 'pending' && l.employee_id !== ME.employee?.id) : [];
+  // Vue Administration : on valide ; les propres demandes se font depuis « Mon espace salarié »
+  const pending = mgr ? leaves.filter((l) => l.status === 'pending') : [];
+  const history = mgr ? leaves.filter((l) => l.status !== 'pending' && l.end_date >= addDaysStr(today(), -60)).sort((a, b) => b.start_date.localeCompare(a.start_date)) : [];
   v.innerHTML = `<h1>Congés et absences</h1>
     ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
-      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong> — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
+      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong>${l.employee_id === ME.employee?.id ? ' <span class="pill">votre demande</span>' : ''} — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
       ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
-      <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}</div>` : ''}
-    <div class="card"><h2>Nouvelle demande</h2>
+      <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}
+      <p class="small muted">${ME.employee ? 'Vos propres congés se demandent depuis « Mon espace salarié » (bouton en haut à gauche), comme pour tout salarié.' : 'Vos propres congés se demandent depuis votre compte personnel de salarié.'}</p></div>
+    <div class="card"><h2>Suivi des absences</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Type</th><th>Période</th><th class="num">Durée</th><th>Statut</th></tr></thead><tbody>
+      ${history.map((l) => `<tr><td>${esc(l.last_name)} ${esc(l.first_name)}</td><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j`}</td><td>${STATUS[l.status]}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune absence sur les 60 derniers jours ni à venir.</td></tr>'}</tbody></table></div></div>` : ''}
+    ${!mgr ? `<div class="card"><h2>Nouvelle demande</h2>
       <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>${accr[0] ? ` (dont ${num(accr[0].days)} j acquis en ${monthLabel(accr[0].period)}, ajoutés automatiquement)` : ''}. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).
       ${rcc?.overtime_mode === 'rcc' ? `<br>Compteur repos compensateur : <strong>${hhmm(Math.max(0, rcc.balance_minutes - rcc.pending_minutes))}</strong> disponibles pour une récupération.` : ''}</p>
       <form id="lf" class="grid">
@@ -1374,17 +1465,17 @@ async function viewLeaves(v) {
         <label id="hrs" hidden>Heures de récupération (vide = heures planifiées)<input type="number" name="hours" step="0.25" min="0.25"></label>
         <label>Commentaire<input name="comment" maxlength="300"></label>
         <div><button type="submit">Envoyer la demande</button></div>
-      </form></div>
+      </form></div>` : ''}
     <div class="card row" style="justify-content:space-between"><span><strong>Qui est absent ?</strong> <span class="small muted">Les absences de l'équipe s'affichent dans l'agenda du Planning (vue Mois), en bandeaux sur les jours concernés.</span></span>
       <button type="button" class="ghost" id="toagenda">Voir l'agenda de l'équipe</button></div>
-    <div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
+    ${!mgr ? `<div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
       <thead><tr><th>Type</th><th>Période</th><th class="num">Jours</th><th>Statut</th><th></th></tr></thead>
       <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : num(l.days)}</td>
         <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
-    </table></div></div>`;
+    </table></div></div>` : ''}`;
   $('#toagenda').addEventListener('click', () => { PLAN_MODE = 'mois'; CAL_MONTH = today().slice(0, 7); location.hash = '#/planning'; });
-  $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
-  onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
+  if ($('#lf')) $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
+  if ($('#lf')) onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
   v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); toast(b.dataset.s === 'approved' ? 'Congé accepté : le salarié est prévenu' : 'Demande refusée'); router(); } catch (e) { toast(e.message); }
   }));
@@ -1420,21 +1511,26 @@ const CONTRACTS = { CDI: 'CDI', CDD: 'CDD', APPRENTISSAGE: 'Apprentissage', STAG
 async function viewEmployees(v) {
   const admin = ME.user.role === 'admin';
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
+  const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
+  const money = (n) => (n == null ? '—' : `${num(Math.round(n * 100) / 100)} €`);
   v.innerHTML = `<h1>Salariés</h1>
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
       <div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
-      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}
+      <thead><tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
+      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
           <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}</span></td>
-        <td>${esc(e.job_title || '')}</td><td>${esc(e.site_name || '—')}</td><td>${CONTRACTS[e.contract_type]}</td><td>${fr(e.end_date)}</td>
+        <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
+        <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
+        <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
+        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
         <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
 </tr>`).join('')}</tbody>
-    </table></div></div>`;
+    </table></div>${admin ? '<p class="notice">Net estimé : mois complet sans heures supplémentaires ni absence, calculé par le moteur officiel de l\'Urssaf avec le taux de prélèvement à la source de la fiche. Le net réel du mois figure sur le bulletin.</p>' : ''}</div>`;
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
@@ -1502,18 +1598,19 @@ function employeeForm(e, sites, emps = []) {
       <label><input type="checkbox" name="cadre" ${x.cadre ? 'checked' : ''} style="width:auto"> Statut cadre</label>
       <label><input type="checkbox" name="ebulletin_optout" ${x.ebulletin_optout ? 'checked' : ''} style="width:auto"> Refuse le bulletin électronique (remise papier)</label>
       ${e ? `<label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label>` : ''}
+      ${e ? `<label title="Par exemple la fiche créée pour un administrateur qui n'est pas salarié de la structure"><input type="checkbox" name="hors_effectif" ${x.hors_effectif ? 'checked' : ''} style="width:auto"> Hors effectif (masqué de l'organigramme, de l'annuaire et du planning)</label>` : ''}
     </div>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
   ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
   ${e && !e.has_account ? `<h2>Créer son espace salarié</h2>${e.invited ? '<p class="small muted">Une invitation est en attente (valable 7 jours). Vous pouvez en créer une nouvelle : l\'ancienne ne fonctionnera plus.</p>' : ''}
     <form id="ivf" class="grid"><label>E-mail du salarié <small class="muted">(facultatif : sinon il choisira lui-même son adresse, que personne ne verra)</small><input type="email" name="email"></label>
-    <label>Rôle<select name="role"><option value="employee">Salarié (espace personnel)</option><option value="manager">Responsable d'équipe</option><option value="admin">Administrateur RH</option></select></label>
+    <label>Rôle<select name="role"><option value="employee">Salarié (espace personnel)</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select></label>
     <div><button type="submit">Créer le lien d'invitation</button></div></form><div id="ivres"></div>
     <details class="small"><summary>Ou définir un mot de passe provisoire</summary><form id="af" class="grid">
     <label>E-mail<input type="email" name="email" required></label>
     <label>Mot de passe provisoire<input name="password" minlength="10" required></label>
-    <label>Rôle<select name="role"><option value="employee">Salarié</option><option value="manager">Responsable</option><option value="admin">Administrateur RH</option></select></label>
+    <label>Rôle<select name="role"><option value="employee">Salarié</option><option value="manager">Responsable</option><option value="admin" data-admin-opt>Administrateur RH</option></select></label>
     <div><button type="submit">Créer l'accès</button></div></form></details>` : ''}</div>`;
   f.scrollIntoView({ behavior: 'smooth' });
   $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
@@ -1525,6 +1622,8 @@ function employeeForm(e, sites, emps = []) {
     toast('Salarié enregistré'); router();
   });
   if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
+  // Rôle administrateur : proposé au seul créateur de l'espace, dans la limite prévue
+  api('GET', '/api/admins').then((a) => { if (!a.can_grant || a.admins.filter((x) => !x.owner).length >= a.max) f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()); }).catch(() => f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()));
   if ($('#af')) onSubmit($('#af'), async (d) => { await api('POST', `/api/employees/${e.id}/account`, d); toast('Accès créé'); router(); });
   if ($('#ivf')) onSubmit($('#ivf'), async (d) => {
     const r = await api('POST', `/api/employees/${e.id}/invite`, d);
@@ -1735,7 +1834,7 @@ async function suiviDossier(v, box, id) {
         ${['contrat', 'medecine', 'reglement', 'fiche_poste', 'signature_gerant'].includes(k) && st !== 'ok' ? `<button class="ghost small" data-cl="${k}">Marquer fait</button>` : ''}</span></div>`).join('')}
       <p class="small muted">Les étapes passent à « fait » automatiquement quand le document signé est déposé dans le coffre-fort.</p></div>
     </div>
-    <div class="card"><h2>Matériel remis</h2>${rec('equipment').map((r) => `<div class="absent"><span>${esc(r.title)}${r.date ? ` <small class="muted">remis le ${fr(r.date)}</small>` : ''}</span><span>
+    <div class="card"><h2>Matériel remis <a class="small" href="#/materiel" style="font-weight:400">inventaire complet et fiche de remise ›</a></h2>${rec('equipment').map((r) => `<div class="absent"><span>${esc(r.title)}${r.date ? ` <small class="muted">remis le ${fr(r.date)}</small>` : ''}</span><span>
         <select data-rs="${r.id}">${[['remis', 'Remis'], ['a_restituer', 'À restituer'], ['restitue', 'Restitué']].map(([k, l]) => `<option value="${k}" ${k === (r.status || 'remis') ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="ghost small" data-rd="${r.id}">Supprimer</button></span></div>`).join('') || '<p class="muted small">Aucun matériel enregistré.</p>'}
       ${recForm('equipment', `<label>Matériel<input name="title" required placeholder="Ordinateur portable n°12, téléphone, badge, clés…"></label><label>Remis le<input type="date" name="date" value="${today()}"></label><input type="hidden" name="status" value="remis">`)}</div>
@@ -2076,9 +2175,13 @@ async function viewSettings(v) {
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card" id="exc"></div>
+    <div class="card" id="admins"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
-      <p class="small">Votre compte sert aujourd'hui à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong>. Vous pouvez les séparer : ce compte devient votre compte <strong>professionnel</strong> d'administration, et vous créez un compte <strong>personnel</strong> de salarié(e) avec votre adresse personnelle, que personne ne verra.</p>
-      <button type="button" class="ghost" id="sepbtn">Créer mon compte salarié personnel</button><div id="sepres"></div></div>` : ''}
+      <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
+      <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>
+        <button type="button" class="ghost" id="sepbtn">Créer mon compte salarié personnel</button><div id="sepres"></div></div>
+      <div><strong class="small">Vous avez déjà un compte salarié personnel</strong><p class="small muted">Choisissez sa fiche : ce compte d'administration s'en détache, et la fiche en double passe « hors effectif » (plus d'apparition en double dans l'organigramme).</p>
+        <div class="row"><select id="detsel" style="width:auto;flex:1"><option value="">— Choisir ma fiche personnelle —</option></select><button type="button" class="ghost" id="detbtn">Détacher</button></div></div></div></div>` : ''}
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
       <label>SIRET du siège<input name="siret" value="${esc(c.siret)}"></label>
@@ -2092,7 +2195,11 @@ async function viewSettings(v) {
     </div><button type="submit">Enregistrer</button></form>
     <p class="notice">Avant d'activer la géolocalisation : informez chaque salarié par écrit, inscrivez le traitement au registre RGPD et consultez le CSE s'il existe. La position n'est lue qu'au moment du badgeage.</p></div>
     <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>SIRET</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
-      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.siret || '—')}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun site</td></tr>'}</tbody></table></div>
+      <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.siret || '—')}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-semp="${s.id}" data-sname="${esc(s.name)}">Salariés rattachés</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun site</td></tr>'}</tbody></table></div>
+      <div id="sempbox"></div>
+      <label style="max-width:640px">Badgeage sur un site auquel le salarié n'est pas rattaché<select id="posite">
+        ${[['own', 'Refusé : chacun badge sur son ou ses sites'], ['validate', 'Accepté, signalé au responsable pour vérification'], ['all', 'Libre sur tous les sites']].map(([k, l]) => `<option value="${k}" ${c.punch_other_site === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">Un salarié peut être rattaché à plusieurs sites (bouton « Salariés rattachés »). Sans aucun rattachement, il peut badger sur tous les sites. Un rendez-vous planifié hors site reste toujours accepté.</p>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
         <label style="grid-column:1/-1">Adresse<span class="row" style="flex-wrap:nowrap"><input name="address" id="saddr" placeholder="ex. 12 rue Juliette Dodu, Saint-Denis" style="flex:1"><button type="button" class="ghost" id="sfind">Trouver</button></span></label>
@@ -2133,6 +2240,43 @@ async function viewSettings(v) {
       $('#sepcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { $('#sepurl').select(); } });
     } catch (e) { toast(e.message); }
   });
+  if ($('#detsel')) api('GET', '/api/employees').then((emps) => {
+    $('#detsel').insertAdjacentHTML('beforeend', emps.filter((x) => x.active && x.has_account && x.id !== ME.employee.id)
+      .sort((a, b) => (a.last_name === ME.employee.last_name ? -1 : 0) - (b.last_name === ME.employee.last_name ? -1 : 0))
+      .map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join(''));
+  }).catch(() => {});
+  $('#detbtn')?.addEventListener('click', async () => {
+    const id = Number($('#detsel').value); if (!id) return toast('Choisissez votre fiche personnelle');
+    if (!confirm('Détacher ce compte d\'administration de votre fiche salarié ? Vous utiliserez votre compte personnel pour votre espace salarié.')) return;
+    try { await api('POST', '/api/me/detach', { employee_id: id }); toast('C\'est fait : ce compte est désormais uniquement administratif'); ME = null; VIEW = 'admin'; router(); } catch (e) { toast(e.message); }
+  });
+  api('GET', '/api/admins').then((a) => {
+    const named = a.admins.filter((x) => !x.owner).length;
+    $('#admins').innerHTML = `<h2>Administrateurs (${named}/${a.max} nommés)</h2>
+      ${a.admins.map((x) => `<div class="absent"><span><strong>${esc(x.name)}</strong> ${x.owner ? '<span class="pill">créateur de l\'espace</span>' : ''} <small class="muted">${esc(x.job)}</small></span>
+        ${a.can_grant && !x.owner ? `<button type="button" class="ghost small" data-unadmin="${x.id}">Retirer le rôle</button>` : ''}</div>`).join('')}
+      <p class="small muted">${a.can_grant ? `Vous êtes le créateur de l'espace : vous seul pouvez nommer jusqu'à ${a.max} administrateurs, depuis la fiche du salarié (« Créer son espace », rôle Administrateur RH). Un salarié ne peut pas le demander lui-même.` : 'Seul le créateur de l\'espace peut nommer ou retirer un administrateur.'}</p>`;
+    $('#admins').querySelectorAll('[data-unadmin]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('Retirer le rôle d\'administrateur ? La personne garde son espace salarié.')) return;
+      try { await api('DELETE', `/api/admins/${b.dataset.unadmin}`); toast('Rôle retiré'); router(); } catch (e) { toast(e.message); }
+    }));
+  }).catch(() => { $('#admins').remove(); });
+  $('#posite').addEventListener('change', async (ev) => { try { await api('PUT', '/api/company', { punch_other_site: ev.target.value }); ME.company.punch_other_site = ev.target.value; toast('Réglage enregistré'); } catch (e) { toast(e.message); } });
+  v.querySelectorAll('[data-semp]').forEach((b) => b.addEventListener('click', async () => {
+    const list = await api('GET', `/api/sites/${b.dataset.semp}/employees`);
+    const box = $('#sempbox');
+    box.innerHTML = `<div class="card inset"><h3>Salariés rattachés au site « ${esc(b.dataset.sname)} »</h3>
+      <div class="pick-grid">${list.map((e) => `<label class="pick"><input type="checkbox" value="${e.id}" ${e.attached ? 'checked' : ''}><span><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong>
+        <small class="muted">${esc(e.job_title || '')}${e.main ? ' · site principal' : e.attached ? ' · site supplémentaire' : e.main_site ? ` · rattaché(e) à ${esc(e.main_site)}` : ' · aucun site'}</small></span></label>`).join('') || '<p class="muted">Aucun salarié.</p>'}</div>
+      <div class="row"><button type="button" id="sempsave">Enregistrer</button><button type="button" class="ghost" id="sempx">Fermer</button></div>
+      <p class="small muted">Cocher ajoute ce site à la personne (site principal si elle n'en avait pas, sinon site supplémentaire). Décocher le retire.</p></div>`;
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('#sempx').addEventListener('click', () => { box.innerHTML = ''; });
+    $('#sempsave').addEventListener('click', async () => {
+      const ids = [...box.querySelectorAll('input[type=checkbox]:checked')].map((x) => Number(x.value));
+      try { await api('PUT', `/api/sites/${b.dataset.semp}/employees`, { employee_ids: ids }); toast('Rattachements enregistrés'); box.innerHTML = ''; } catch (e) { toast(e.message); }
+    });
+  }));
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
   const findAddr = async () => {
     const text = $('#saddr').value.trim();

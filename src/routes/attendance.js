@@ -417,7 +417,7 @@ function register(app, ctx) {
     const mgr = req.user.role !== 'employee';
     const rows = q.all(`SELECT l.employee_id, l.start_date, l.end_date, l.type, e.first_name, e.last_name, e.job_title, s.name AS site_name
       FROM leave_requests l JOIN employees e ON e.id = l.employee_id LEFT JOIN sites s ON s.id = e.site_id
-      WHERE l.company_id = ? AND l.status = 'approved' AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ?
+      WHERE l.company_id = ? AND l.status = 'approved' AND e.active = 1 AND e.hors_effectif = 0 AND l.end_date >= ? AND l.start_date <= ?
       ORDER BY l.start_date, e.last_name`, req.user.company_id, from, to);
     res.json(rows.map(({ type, ...r }) => (mgr ? { ...r, type } : r)));
   });
@@ -432,7 +432,7 @@ function register(app, ctx) {
     const mgr = req.user.role !== 'employee';
     const absences = q.all(`SELECT l.id, l.employee_id, l.start_date, l.end_date, l.type, l.status, e.first_name, e.last_name, e.site_id
       FROM leave_requests l JOIN employees e ON e.id = l.employee_id
-      WHERE l.company_id = ? AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ?
+      WHERE l.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 AND l.end_date >= ? AND l.start_date <= ?
         AND (l.status = 'approved' OR (l.status = 'pending' AND (? OR l.employee_id = ?)))
       ORDER BY l.start_date, e.last_name`, req.user.company_id, from, to, mgr ? 1 : 0, req.user.employee_id || -1)
       .map(({ type, ...a }) => (mgr || a.employee_id === req.user.employee_id ? { ...a, type } : a));
@@ -455,7 +455,7 @@ function register(app, ctx) {
     const admin = req.user.role === 'admin';
     const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
       e.contact_visibility, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
-      WHERE e.company_id = ? AND e.active = 1 ORDER BY e.last_name`, req.user.company_id);
+      WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY e.last_name`, req.user.company_id);
     const ids = new Set(rows.map((r) => r.id));
     return rows.map((r) => {
       const self = r.id === req.user.employee_id;
@@ -474,12 +474,14 @@ function register(app, ctx) {
 
   app.put('/api/me/contact', auth, (req, res) => {
     if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
-    const { phone_pro, contact_visibility } = req.body || {};
+    const { phone_pro, email_pro, contact_visibility } = req.body || {};
     if (contact_visibility && !['all', 'app', 'none'].includes(contact_visibility)) throw bad('Choix inconnu');
     if (phone_pro && !/^[+0-9 .()-]{6,20}$/.test(phone_pro)) throw bad('Numéro de téléphone invalide');
+    if (email_pro && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email_pro)) throw bad('Adresse e-mail invalide');
     const e = ownEmployee(req, req.user.employee_id);
-    q.run('UPDATE employees SET phone_pro = ?, contact_visibility = ? WHERE id = ?',
-      phone_pro !== undefined ? (phone_pro || null) : e.phone_pro, contact_visibility || e.contact_visibility, e.id);
+    q.run('UPDATE employees SET phone_pro = ?, email_pro = ?, contact_visibility = ? WHERE id = ?',
+      phone_pro !== undefined ? (phone_pro || null) : e.phone_pro, email_pro !== undefined ? (String(email_pro || '').trim().slice(0, 120) || null) : e.email_pro,
+      contact_visibility || e.contact_visibility, e.id);
     res.json({ ok: true });
   });
 

@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('info','reunion','evenement','resultats')),
+  kind TEXT NOT NULL CHECK (kind IN ('info','reunion','evenement','resultats','formation','bienvenue','petite_annonce')),
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
@@ -399,6 +399,12 @@ CREATE TABLE IF NOT EXISTS employee_photos (
   data BLOB NOT NULL,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Sites supplémentaires d'un salarié (en plus de son site principal)
+CREATE TABLE IF NOT EXISTS employee_sites (
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  PRIMARY KEY (employee_id, site_id)
+);
 -- Dossiers du coffre-fort (arborescence commune à tous les salariés)
 CREATE TABLE IF NOT EXISTS vault_folders (
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -612,7 +618,31 @@ function migrate(db) {
   }
   // Ancienne notice unique de mutuelle : rejoint la bibliothèque de documents de la mutuelle
   db.exec(`UPDATE company_files SET category = 'mutuelle_doc', meta = '{"type":"notice","ack":false,"visible":true}' WHERE category = 'mutuelle_notice'`);
+  add('employees', 'hors_effectif', 'INTEGER NOT NULL DEFAULT 0'); // fiche du compte administrateur, ne fait pas partie de l'effectif
+  add('companies', 'owner_user_id', 'INTEGER'); // créateur de l'espace : seul à pouvoir nommer des administrateurs
+  db.exec(`UPDATE companies SET owner_user_id = (SELECT MIN(m.user_id) FROM memberships m WHERE m.company_id = companies.id AND m.role = 'admin')
+    WHERE owner_user_id IS NULL`);
+  add('companies', 'punch_other_site', "TEXT NOT NULL DEFAULT 'own'"); // badgeage hors de ses sites : 'own' refusé, 'validate' accepté et à vérifier, 'all' libre
+  add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché
+  // Matériel professionnel (dans le dossier de suivi) : référence, valeur, état, restitution, accusé du salarié
+  add('employee_records', 'ref', 'TEXT');
+  add('employee_records', 'value_cents', 'INTEGER');
+  add('employee_records', 'condition', 'TEXT');
+  add('employee_records', 'returned_at', 'TEXT');
+  add('employee_records', 'ack_at', 'TEXT');
+  add('employee_records', 'ack_ip', 'TEXT');
   add('posts', 'status', "TEXT NOT NULL DEFAULT 'published'"); // 'pending' : annonce d'un salarié en attente de validation
+  // Annonces : nouveaux types (formation, bienvenue / félicitations, petite annonce)
+  const pt = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'posts'").get();
+  if (pt && pt.sql.includes("kind IN ('info','reunion','evenement','resultats')")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec('BEGIN');
+    try {
+      db.exec(pt.sql.replace(/CREATE TABLE "?posts"?/, 'CREATE TABLE posts_new').replace("kind IN ('info','reunion','evenement','resultats')", "kind IN ('info','reunion','evenement','resultats','formation','bienvenue','petite_annonce')"));
+      db.exec('INSERT INTO posts_new SELECT * FROM posts; DROP TABLE posts; ALTER TABLE posts_new RENAME TO posts;');
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; } finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
   add('companies', 'posts_policy', "TEXT NOT NULL DEFAULT 'moderated'"); // annonces des salariés : 'off', 'moderated', 'free'
   add('companies', 'rcc_equivalence', "TEXT NOT NULL DEFAULT 'majore'"); // 'majore' (1 h à 25 % = 1 h 15) ou 'simple' (1 h = 1 h, majoration payée)
   add('documents', 'folder', 'TEXT'); // dossier du coffre-fort, ex. « Contrats/Avenants »

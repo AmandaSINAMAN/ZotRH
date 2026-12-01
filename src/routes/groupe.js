@@ -9,7 +9,7 @@ const { hashPassword } = require('../lib/secret');
 const R = require('../lib/reunion');
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, clock } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin } = ctx;
   const today = () => R.localDate(clock());
 
   const memberships = (userId) => q.all(`SELECT m.company_id, m.role, c.name, c.siret, c.region, c.group_id FROM memberships m
@@ -59,6 +59,7 @@ function register(app, ctx) {
         SELECT ?, ?, ?, ?, idcc, rcc_max_hours_year, overtime_quota_hours, comp_rate1, cp_sick_full_paid FROM companies WHERE id = ?`,
       String(name).trim().slice(0, 120), s, region ? String(region).slice(0, 60) : null, gid, req.user.company_id);
       q.run("INSERT INTO memberships (user_id, company_id, role) VALUES (?,?, 'admin')", req.user.id, c.lastInsertRowid);
+      q.run('UPDATE companies SET owner_user_id = ? WHERE id = ?', req.user.id, c.lastInsertRowid);
       // Le créateur du groupe est aussi gérant (vue consolidée) s'il n'y a encore personne
       if (!q.get('SELECT 1 FROM group_viewers WHERE group_id = ?', gid)) q.run('INSERT INTO group_viewers (user_id, group_id) VALUES (?,?)', req.user.id, gid);
       db.exec('COMMIT');
@@ -95,6 +96,7 @@ function register(app, ctx) {
     const target = Number(company_id || req.user.company_id);
     const g = groupOf(req.user.company_id);
     if (r === 'gerant') { if (!g) throw bad('Ajoutez d\'abord une deuxième société pour créer le groupe'); } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
+    if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
     db.exec('BEGIN');
     try {

@@ -490,3 +490,9 @@ details > summary { cursor: pointer; }
 .wt-item { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; }
 .wt-item .avatar { width: 24px; height: 24px; font-size: .6rem; }
 .absent.mabs { justify-content: flex-start; gap: 4px; }
+.pill.kind-formation { background: #e3ecf5; color: #2f5a86; }
+.pill.kind-bienvenue { background: #fbeedd; color: #8a5a2b; }
+.pill.kind-petite_annonce { background: #efe9f6; color: #5b3f86; }
+.pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; margin: 10px 0; }
+.card.inset { box-shadow: none; background: var(--high); }
+.acts { display: flex; flex-direction: column; gap: 4px; } .acts button { margin: 0; white-space: nowrap; }

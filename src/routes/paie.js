@@ -102,6 +102,36 @@ function register(app, ctx) {
   app.get('/api/paie/settings', auth, role('admin'), (req, res) => res.json(settingsOut(company(req.user.company_id))));
 
   // ---------- Calcul ----------
+  // Rémunération de chaque salarié pour la liste « Salariés » : brut du contrat, net estimé d'un mois complet
+  // (moteur officiel, sans heures sup ni absence), et dernier bulletin calculé dans ZotRH.
+  const netCache = new Map();
+  app.get('/api/remunerations', auth, role('admin'), async (req, res, next) => {
+    try {
+      const c = company(req.user.company_id);
+      const period = R.localDate(clock()).slice(0, 7);
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
+      const out = [];
+      for (const e of emps) {
+        const last = q.get('SELECT period, data, net_paid_cents FROM payslips WHERE employee_id = ? ORDER BY period DESC LIMIT 1', e.id);
+        let estimate = null;
+        if (e.base_salary_cents) {
+          const key = [e.id, period, e.base_salary_cents, e.weekly_hours, e.contract_type, e.cadre, e.pas_rate, e.mutuelle, c.mutuelle_cents, emps.length].join('|');
+          if (!netCache.has(key)) {
+            try {
+              const slip = await compute(c, e, period, {});
+              netCache.set(key, { brut: slip.brut, net_before_tax: slip.totals.net_before_tax, net_paid: slip.totals.net_paid });
+            } catch { netCache.set(key, null); }
+          }
+          estimate = netCache.get(key);
+        }
+        let lastOut = null;
+        if (last) { try { const d = JSON.parse(last.data); lastOut = { period: last.period, brut: d.brut, net_paid: last.net_paid_cents / 100 }; } catch { /* bulletin illisible */ } }
+        out.push({ employee_id: e.id, base_brut: e.base_salary_cents != null ? e.base_salary_cents / 100 : null, estimate, last: lastOut });
+      }
+      res.json(out);
+    } catch (err) { next(err); }
+  });
+
   app.get('/api/paie/:period', auth, role('admin'), (req, res) => {
     const period = checkPeriod(req.params.period);
     const c = company(req.user.company_id);

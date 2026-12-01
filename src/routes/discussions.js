@@ -173,7 +173,7 @@ function register(app, ctx) {
   app.get('/api/annuaire', auth, (req, res) => {
     const now = clock(), admin = req.user.role === 'admin';
     const users = new Map(q.all('SELECT id, employee_id FROM users WHERE company_id = ? AND employee_id IS NOT NULL', req.user.company_id).map((u) => [u.employee_id, u.id]));
-    const rows = q.all(`SELECT e.*, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id WHERE e.company_id = ? AND e.active = 1 ORDER BY e.last_name, e.first_name`, req.user.company_id);
+    const rows = q.all(`SELECT e.*, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY e.last_name, e.first_name`, req.user.company_id);
     res.json(rows.map((e) => {
       const self = e.id === req.user.employee_id;
       const show = e.contact_visibility !== 'none' || admin || self; // mêmes règles que l'organigramme : jamais de coordonnées personnelles

@@ -86,7 +86,7 @@ function register(app, ctx) {
           id: e.id, name: `${e.last_name} ${e.first_name}`, first_name: e.first_name, last_name: e.last_name, department: e.department, pole: e.pole,
           job_title: e.job_title, contract_type: e.contract_type, site_name: e.site_name, etp: etp(e), start_date: e.start_date, end_date: e.end_date,
           active: e.active, checklist: cl, interview: iv,
-          equipment: records.filter((r) => r.kind === 'equipment' && r.status !== 'restitue').length,
+          equipment: records.filter((r) => r.kind === 'equipment' && !['restitue', 'perdu', 'hs'].includes(r.status)).length,
           access: records.filter((r) => r.kind === 'access' && r.status === 'ouvert').length,
           trainings: trainings.length, trainings_expired: trainings.filter((x) => x.expired).length,
           notes: records.filter((r) => r.kind === 'note').length,
