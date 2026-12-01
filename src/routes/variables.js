@@ -1,0 +1,221 @@
+'use strict';
+// Préparation de la paie : suivi mensuel des éléments variables.
+// 1. Contrôler (calcul automatique depuis badgeage, planning et congés, points bloquants, écart avec le mois précédent)
+// 2. Compléter (primes, acompte, frais, titres-restaurant, avantages, heures particulières, commentaires)
+// 3. Valider (chaque salarié vérifié, puis le mois)
+// 4. Transmettre au gestionnaire de paie (fichier Excel conservé, mois figé ; une correction ensuite = rectificatif)
+
+const fs = require('node:fs');
+const path = require('node:path');
+const ExcelJS = require('exceljs');
+const { encryptBuffer, decryptBuffer, sha256, token } = require('../lib/secret');
+const R = require('../lib/reunion');
+
+const KINDS = {
+  prime: { label: 'Prime', unit: '€' },
+  acompte: { label: 'Acompte versé', unit: '€' },
+  frais: { label: 'Frais professionnels', unit: '€' },
+  km: { label: 'Frais kilométriques', unit: 'km' },
+  repas: { label: 'Titres-restaurant / paniers repas', unit: 'nb' },
+  avantage: { label: 'Avantage en nature', unit: '€' },
+  heures: { label: 'Heures particulières (formation, jury…)', unit: 'h' },
+  absence: { label: 'Absence à signaler', unit: 'j' },
+  autre: { label: 'Autre élément', unit: '€' },
+  commentaire: { label: 'Commentaire pour le gestionnaire', unit: null },
+};
+const STATUS = { open: 'En cours', verified: 'Vérifié', sent: 'Transmis', received: 'Bulletins reçus' };
+const AUTO = [['hours_worked', 'Heures travaillées'], ['overtime_25', 'HS 25 %'], ['overtime_50', 'HS 50 %'], ['complementary_1', 'H. compl. 1er palier'],
+  ['complementary_2', 'H. compl. 25 %'], ['holiday_hours', 'Férié travaillé (h)'], ['rcc_credit_hours', 'Repos acquis (h)'], ['recup_hours', 'Récupération prise (h)'],
+  ['cp_days', 'CP pris (j)'], ['sans_solde_days', 'Sans solde (j)'], ['maladie_days', 'Maladie (j)'], ['autre_days', 'Autre absence (j)']];
+const isPeriod = (p) => typeof p === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p);
+const prevPeriod = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.toISOString().slice(0, 7); };
+
+function register(app, ctx) {
+  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath } = ctx;
+  const today = () => R.localDate(clock());
+  const checkPeriod = (p) => { if (!isPeriod(p)) throw bad('Période invalide'); return p; };
+  const periodRow = (companyId, period) => q.get('SELECT * FROM var_periods WHERE company_id = ? AND period = ?', companyId, period)
+    || { status: 'open', version: 0, period };
+  const itemsOf = (companyId, period) => q.all(`SELECT i.*, e.first_name, e.last_name FROM var_items i JOIN employees e ON e.id = i.employee_id
+    WHERE i.company_id = ? AND i.period = ? ORDER BY e.last_name, i.id`, companyId, period);
+
+  /** Empreinte de ce qui part chez le gestionnaire : sert à détecter une modification après transmission. */
+  function fingerprint(v, items) {
+    const keep = v.rows.map((r) => [r.employee_id, ...AUTO.map(([k]) => r[k] || 0)]);
+    return sha256(Buffer.from(JSON.stringify([keep, items.map((i) => [i.employee_id, i.kind, i.label, i.value, i.comment])])));
+  }
+
+  function build(companyId, period) {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    const v = variablesFor(companyId, period);
+    const prev = Object.fromEntries(variablesFor(companyId, prevPeriod(period)).rows.map((r) => [r.employee_id, r]));
+    const items = itemsOf(companyId, period);
+    const checks = new Set(q.all('SELECT employee_id FROM var_checks WHERE company_id = ? AND period = ?', companyId, period).map((x) => x.employee_id));
+    const emps = Object.fromEntries(q.all('SELECT id, matricule, first_name, last_name, contract_type FROM employees WHERE company_id = ?', companyId).map((e) => [e.id, e]));
+    const rows = v.rows.map((r) => {
+      const e = emps[r.employee_id];
+      const blockers = [];
+      if (r.anomalies) blockers.push({ level: 'bad', text: `${r.anomalies} anomalie(s) de badgeage` });
+      const toJustify = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND status = 'to_justify' AND date BETWEEN ? AND ?", r.employee_id, v.start, v.end).n;
+      if (toJustify) blockers.push({ level: 'bad', text: `${toJustify} écart(s) à justifier` });
+      const pendingLeaves = q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE employee_id = ? AND status = 'pending' AND end_date >= ? AND start_date <= ?", r.employee_id, v.start, v.end).n;
+      if (pendingLeaves) blockers.push({ level: 'bad', text: `${pendingLeaves} absence(s) non validée(s)` });
+      if (r.out_of_zone) blockers.push({ level: 'warn', text: `${r.out_of_zone} badgeage(s) hors zone` });
+      if (!e.matricule) blockers.push({ level: 'warn', text: 'matricule de paie manquant' });
+      const p = prev[r.employee_id];
+      const delta = p ? Math.round((r.hours_worked - p.hours_worked) * 100) / 100 : null;
+      return { ...r, matricule: e.matricule, checked: checks.has(r.employee_id), blockers, prev_hours: p ? p.hours_worked : null, delta_hours: delta,
+        items: items.filter((i) => i.employee_id === r.employee_id) };
+    });
+    return { c, v, rows, items };
+  }
+
+  app.get('/api/varsuivi/:period', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const { c, v, rows, items } = build(req.user.company_id, period);
+    const pr = periodRow(c.id, period);
+    const history = q.all('SELECT period, status, version, sent_at FROM var_periods WHERE company_id = ? ORDER BY period DESC LIMIT 12', c.id);
+    res.json({ period, start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
+      verified_at: pr.verified_at || null, sent_at: pr.sent_at || null, received_at: pr.received_at || null,
+      changed_since_sent: Boolean(pr.sent_fingerprint) && pr.sent_fingerprint !== fingerprint(v, items),
+      overtime_mode: c.overtime_mode, kinds: KINDS, statuses: STATUS, rows, history });
+  });
+
+  // ---------- Éléments saisis à la main ----------
+  app.post('/api/varsuivi/:period/items', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const b = req.body || {};
+    const e = ownEmployee(req, b.employee_id);
+    const k = KINDS[b.kind];
+    if (!k) throw bad("Type d'élément inconnu");
+    const value = k.unit ? Number(String(b.value ?? '').replace(',', '.')) : null;
+    if (k.unit && !(Number.isFinite(value) && value !== 0 && Math.abs(value) < 1e7)) throw bad('Montant ou quantité invalide');
+    const label = String(b.label || k.label).trim().slice(0, 120);
+    const comment = String(b.comment || '').trim().slice(0, 500) || null;
+    if (b.kind === 'commentaire' && !comment) throw bad('Commentaire vide');
+    const sent = periodRow(req.user.company_id, period).status === 'sent' || periodRow(req.user.company_id, period).status === 'received';
+    const r = q.run(`INSERT INTO var_items (company_id, employee_id, period, kind, label, value, comment, after_sent, created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+      req.user.company_id, e.id, period, b.kind, label, value, comment, sent ? 1 : 0, req.user.id);
+    q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', req.user.company_id, e.id, period); // à revérifier
+    audit(req, 'variables.item_add', { period, employee_id: e.id, kind: b.kind, value });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+
+  app.delete('/api/varsuivi/items/:id', auth, role('admin'), (req, res) => {
+    const it = q.get('SELECT * FROM var_items WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!it) throw new HttpError(404, 'Élément introuvable');
+    q.run('DELETE FROM var_items WHERE id = ?', it.id);
+    q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', req.user.company_id, it.employee_id, it.period);
+    audit(req, 'variables.item_delete', { period: it.period, employee_id: it.employee_id, kind: it.kind, value: it.value });
+    res.json({ ok: true });
+  });
+
+  // ---------- Vérification par salarié et statut du mois ----------
+  app.put('/api/varsuivi/:period/check', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const e = ownEmployee(req, (req.body || {}).employee_id);
+    if ((req.body || {}).checked) {
+      q.run(`INSERT INTO var_checks (company_id, employee_id, period, checked_by) VALUES (?,?,?,?) ON CONFLICT(company_id, employee_id, period) DO NOTHING`,
+        req.user.company_id, e.id, period, req.user.id);
+    } else q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', req.user.company_id, e.id, period);
+    res.json({ ok: true });
+  });
+
+  const upsertPeriod = (companyId, period, fields) => {
+    q.run('INSERT INTO var_periods (company_id, period) VALUES (?,?) ON CONFLICT(company_id, period) DO NOTHING', companyId, period);
+    const keys = Object.keys(fields);
+    q.run(`UPDATE var_periods SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE company_id = ? AND period = ?`, ...keys.map((k) => fields[k]), companyId, period);
+  };
+
+  app.post('/api/varsuivi/:period/status', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const s = (req.body || {}).status;
+    const cur = periodRow(req.user.company_id, period);
+    if (s === 'verified') {
+      if (cur.status === 'sent' || cur.status === 'received') throw bad('Mois déjà transmis');
+      upsertPeriod(req.user.company_id, period, { status: 'verified', verified_at: new Date().toISOString(), verified_by: req.user.id });
+    } else if (s === 'open') {
+      if (cur.status !== 'verified') throw bad('Seul un mois vérifié (pas encore transmis) peut être rouvert');
+      upsertPeriod(req.user.company_id, period, { status: 'open' });
+    } else if (s === 'received') {
+      if (cur.status !== 'sent') throw bad("Transmettez d'abord les variables");
+      upsertPeriod(req.user.company_id, period, { status: 'received', received_at: new Date().toISOString() });
+    } else throw bad('Statut inconnu');
+    audit(req, 'variables.status', { period, status: s });
+    res.json({ ok: true });
+  });
+
+  // ---------- Transmission au gestionnaire de paie : fichier Excel conservé et chiffré ----------
+  async function workbook(c, period, version, rows, items) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Variables');
+    const kinds = Object.entries(KINDS).filter(([k]) => k !== 'commentaire');
+    ws.addRow([`${c.name} — éléments variables de paie ${period}${version > 1 ? ` — RECTIFICATIF n°${version - 1}` : ''}`]).font = { bold: true, size: 13 };
+    ws.addRow([`Transmis le ${today().split('-').reverse().join('/')} depuis ZotRH`]);
+    ws.addRow([]);
+    const head = ws.addRow(['Matricule', 'Nom', 'Prénom', 'Contrat', ...AUTO.map(([, l]) => l), ...kinds.map(([, k]) => `${k.label}${k.unit ? ` (${k.unit})` : ''}`), 'Commentaires']);
+    head.font = { bold: true }; head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8E9EC' } };
+    for (const r of rows) {
+      const mine = items.filter((i) => i.employee_id === r.employee_id);
+      const sumKind = (k) => { const x = mine.filter((i) => i.kind === k); return x.length ? Math.round(x.reduce((a, i) => a + i.value, 0) * 100) / 100 : null; };
+      ws.addRow([r.matricule || '', r.name.split(' ')[0], r.name.split(' ').slice(1).join(' '), r.contract_type, ...AUTO.map(([k]) => r[k] || null), ...kinds.map(([k]) => sumKind(k)),
+        mine.filter((i) => i.comment || i.kind === 'autre' || i.kind === 'absence' || i.kind === 'heures').map((i) => `${i.label}${i.comment ? ` : ${i.comment}` : ''}`).join(' | ')]);
+    }
+    ws.columns.forEach((col, i) => { col.width = i < 4 ? 16 : i === ws.columns.length - 1 ? 50 : 13; });
+    const d = wb.addWorksheet('Détail des éléments');
+    d.addRow(['Salarié', 'Élément', 'Libellé', 'Valeur', 'Unité', 'Commentaire', 'Ajouté après transmission']).font = { bold: true };
+    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind].label, i.label, i.value, KINDS[i.kind].unit || '', i.comment || '', i.after_sent ? 'oui' : '']);
+    d.columns.forEach((col) => { col.width = 24; });
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+
+  app.post('/api/varsuivi/:period/send', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const { c, v, rows, items } = build(req.user.company_id, period);
+      const cur = periodRow(c.id, period);
+      const fp = fingerprint(v, items);
+      if ((cur.status === 'sent' || cur.status === 'received') && cur.sent_fingerprint === fp) throw bad('Rien n\'a changé depuis la dernière transmission');
+      const version = (cur.version || 0) + 1;
+      const buf = await workbook(c, period, version, rows, items);
+      const key = `${c.id}/${token()}.bin`;
+      fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+      fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+      q.run('INSERT INTO var_sends (company_id, period, version, storage_key, sha256, sent_by) VALUES (?,?,?,?,?,?)', c.id, period, version, key, sha256(buf), req.user.id);
+      upsertPeriod(c.id, period, { status: 'sent', version, sent_at: new Date().toISOString(), sent_by: req.user.id, sent_fingerprint: fp });
+      q.run('UPDATE var_items SET after_sent = 0 WHERE company_id = ? AND period = ?', c.id, period);
+      audit(req, 'variables.send', { period, version });
+      res.json({ ok: true, version, rectificatif: version > 1 });
+    } catch (err) { next(err); }
+  });
+
+  app.get('/api/varsuivi/:period/file', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const s = req.query.version
+      ? q.get('SELECT * FROM var_sends WHERE company_id = ? AND period = ? AND version = ?', req.user.company_id, period, Number(req.query.version))
+      : q.get('SELECT * FROM var_sends WHERE company_id = ? AND period = ? ORDER BY version DESC LIMIT 1', req.user.company_id, period);
+    if (!s) throw new HttpError(404, 'Aucune transmission pour ce mois');
+    const name = `variables-${period}${s.version > 1 ? `-rectificatif-${s.version - 1}` : ''}.xlsx`;
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').set('Cache-Control', 'no-store')
+      .set('Content-Disposition', `attachment; filename="${name}"`).send(decryptBuffer(fs.readFileSync(vaultPath(s.storage_key))));
+  });
+
+  /** Éléments manuels d'un salarié pour un mois : repris par la paie à blanc (prime, frais). */
+  function itemsTotals(employeeId, period) {
+    const rows = q.all("SELECT kind, SUM(value) AS total FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais') GROUP BY kind", employeeId, period);
+    return Object.fromEntries(rows.map((r) => [r.kind, Math.round(r.total * 100) / 100]));
+  }
+
+  /** Alerte quelques jours avant la date limite d'envoi au gestionnaire. */
+  function cutoffAlert(c) {
+    const t = today(), day = Number(t.slice(8)), period = t.slice(0, 7);
+    if (!c.variables_cutoff_day || day > c.variables_cutoff_day || c.variables_cutoff_day - day > 3) return null;
+    const pr = periodRow(c.id, period);
+    if (pr.status === 'sent' || pr.status === 'received') return null;
+    return `Variables de paie de ${period} à transmettre avant le ${c.variables_cutoff_day} (statut : ${STATUS[pr.status].toLowerCase()})`;
+  }
+
+  return { itemsTotals, cutoffAlert };
+}
+
+module.exports = { register, KINDS, STATUS };

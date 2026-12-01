@@ -1,0 +1,61 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = '8'.repeat(64);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const ExcelJS = require('exceljs');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test('préparation de la paie : éléments, vérification, transmission, rectificatif, reprise dans la paie', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-vs-'));
+  process.env.ZOTRH_VAULT = vault;
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const type = r.headers.get('content-type') || '';
+    return { status: r.status, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', base_salary: '2000', matricule: '000020' })).data;
+  const P = '2026-11';
+  let d = (await call('GET', `/api/varsuivi/${P}`)).data;
+  assert.equal(d.status, 'open'); assert.equal(d.rows.length, 2);
+  assert.ok(d.rows.find((r) => r.employee_id !== L.id).blockers.some((b) => /matricule/.test(b.text)));
+  assert.equal((await call('POST', `/api/varsuivi/${P}/items`, { employee_id: L.id, kind: 'prime', value: '' })).status, 400);
+  await call('POST', `/api/varsuivi/${P}/items`, { employee_id: L.id, kind: 'prime', label: 'Prime exceptionnelle', value: '150,50' });
+  await call('POST', `/api/varsuivi/${P}/items`, { employee_id: L.id, kind: 'commentaire', comment: 'Mutuelle à arrêter fin du mois' });
+  await call('PUT', `/api/varsuivi/${P}/check`, { employee_id: L.id, checked: true });
+  d = (await call('GET', `/api/varsuivi/${P}`)).data;
+  const lea = d.rows.find((r) => r.employee_id === L.id);
+  assert.equal(lea.checked, true); assert.equal(lea.items.length, 2);
+  // Repris dans la paie à blanc
+  const slip = (await call('PUT', `/api/paie/${P}/${L.id}`, { vars: { reset: true } })).data;
+  assert.equal(slip.vars.bonus_cents, 15050);
+  // Transmission : fichier Excel, mois figé
+  assert.equal((await call('POST', `/api/varsuivi/${P}/status`, { status: 'received' })).status, 400);
+  await call('POST', `/api/varsuivi/${P}/status`, { status: 'verified' });
+  const s1 = (await call('POST', `/api/varsuivi/${P}/send`)).data;
+  assert.equal(s1.version, 1); assert.equal(s1.rectificatif, false);
+  const f = await call('GET', `/api/varsuivi/${P}/file`);
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(f.data);
+  const txt = JSON.stringify(wb.worksheets[0].getSheetValues());
+  assert.ok(txt.includes('000020') && txt.includes('150.5') && txt.includes('Mutuelle à arrêter'));
+  assert.equal((await call('POST', `/api/varsuivi/${P}/send`)).status, 400, 'rien de changé');
+  // Correction après transmission : rectificatif
+  await call('POST', `/api/varsuivi/${P}/items`, { employee_id: L.id, kind: 'frais', value: 42 });
+  d = (await call('GET', `/api/varsuivi/${P}`)).data;
+  assert.equal(d.changed_since_sent, true);
+  assert.equal(d.rows.find((r) => r.employee_id === L.id).items.find((i) => i.kind === 'frais').after_sent, 1);
+  const s2 = (await call('POST', `/api/varsuivi/${P}/send`)).data;
+  assert.equal(s2.rectificatif, true);
+  await call('POST', `/api/varsuivi/${P}/status`, { status: 'received' });
+  d = (await call('GET', `/api/varsuivi/${P}`)).data;
+  assert.equal(d.status, 'received'); assert.equal(d.history[0].version, 2);
+});

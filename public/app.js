@@ -86,7 +86,7 @@ const ROUTES = {
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
-  '#/variables': { label: 'Variables de paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
+  '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
@@ -1704,6 +1704,142 @@ function currentPeriod() {
 }
 
 async function viewVariables(v, period = currentPeriod()) {
+  if ((NAV_ROLE || ME.user.role) === 'admin') return viewPrepaPaie(v, period);
+  return viewVariablesTable(v, period);
+}
+
+// ---------------- Préparation de la paie : contrôler, compléter, valider, transmettre ----------------
+let PP_FILTER = 'all';
+async function viewPrepaPaie(v, period) {
+  const d = await api('GET', `/api/varsuivi/${period}`);
+  const K = d.kinds, sent = ['sent', 'received'].includes(d.status);
+  const blocking = d.rows.filter((r) => r.blockers.some((b) => b.level === 'bad'));
+  const checked = d.rows.filter((r) => r.checked).length;
+  const steps = [['Contrôler', 'points bloquants et écarts'], ['Compléter', 'primes, frais, commentaires'], ['Valider', 'chaque salarié puis le mois'], ['Transmettre', 'au gestionnaire de paie']];
+  const stepIdx = d.status === 'open' ? (blocking.length ? 0 : checked < d.rows.length ? 2 : 2) : d.status === 'verified' ? 3 : 4;
+  const fmt = (i) => (K[i.kind].unit === '€' ? `${num(i.value)} €` : K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : '');
+  const rows = d.rows.filter((r) => PP_FILTER === 'all' || (PP_FILTER === 'todo' ? !r.checked : PP_FILTER === 'block' ? r.blockers.some((b) => b.level === 'bad') : r.items.length));
+  const delta = (r) => (r.delta_hours == null || Math.abs(r.delta_hours) < 0.01 ? '' : `<small class="${Math.abs(r.delta_hours) >= 10 ? 'warn-t' : 'muted'}" title="Mois précédent : ${num(r.prev_hours)} h">${r.delta_hours > 0 ? '▲' : '▼'} ${num(Math.abs(r.delta_hours))} h</small>`);
+  const abs = (r) => [['cp_days', 'CP'], ['maladie_days', 'maladie'], ['sans_solde_days', 'sans solde'], ['recup_days', 'récup.'], ['autre_days', 'autre']].filter(([k]) => r[k]).map(([k, l]) => `${num(r[k])} j ${l}`).join(' · ') || '—';
+  const rcc = d.overtime_mode === 'rcc';
+  v.innerHTML = `<h1>Préparation de la paie</h1>
+    <div class="card pp-head"><div class="row" style="justify-content:space-between">
+      <div class="row"><label style="margin:0">Mois<input type="month" id="per" value="${period}" style="width:auto"></label>
+        <span class="muted small">Période du ${fr(d.start)} au ${fr(d.end)} · à transmettre avant le ${d.cutoff_day}</span></div>
+      <span class="pp-status st-${d.status}">${esc(d.status_label)}${d.version > 1 ? ` · rectificatif n°${d.version - 1}` : ''}</span></div>
+      <ol class="pp-steps">${steps.map(([t, s], i) => `<li class="${i < stepIdx ? 'done' : i === stepIdx ? 'now' : ''}"><b>${i < stepIdx ? '✓' : i + 1}</b><span><strong>${t}</strong><small>${s}</small></span></li>`).join('')}</ol>
+      <div class="row pp-actions">
+        ${d.status === 'open' ? `<button type="button" id="ppverify" ${checked < d.rows.length ? 'class="ghost"' : ''}>Valider le mois${checked < d.rows.length ? ` (${checked}/${d.rows.length} vérifiés)` : ''}</button>` : ''}
+        ${d.status === 'verified' ? '<button type="button" id="ppsend">Transmettre au gestionnaire de paie</button><button type="button" class="ghost" id="ppreopen">Rouvrir</button>' : ''}
+        ${sent && d.changed_since_sent ? '<button type="button" id="ppsend">Transmettre le rectificatif</button>' : ''}
+        ${d.status === 'sent' ? '<button type="button" class="ghost" id="ppreceived">Bulletins reçus</button>' : ''}
+        ${sent ? `<button type="button" class="ghost" id="ppfile">Télécharger le fichier transmis</button><span class="small muted">Transmis le ${dateTime(d.sent_at)}${d.received_at ? ` · bulletins reçus le ${dateTime(d.received_at)}` : ''}</span>` : ''}
+      </div>
+      ${sent && d.changed_since_sent ? '<div class="alert medium">Des éléments ont changé depuis la transmission : envoyez le rectificatif à votre gestionnaire.</div>' : ''}
+      ${sent && !d.changed_since_sent ? '<p class="small muted">Mois transmis. Toute modification (élément ajouté, badgeage corrigé) créera un rectificatif à renvoyer.</p>' : ''}</div>
+    <div class="grid pp-kpis">
+      <div class="card"><div class="muted small">Salariés vérifiés</div><div class="kpi">${checked}<small>/${d.rows.length}</small></div></div>
+      <div class="card"><div class="muted small">Points bloquants</div><div class="kpi" style="color:${blocking.length ? 'var(--danger)' : 'var(--ok)'}">${blocking.length}</div></div>
+      <div class="card"><div class="muted small">Éléments ajoutés</div><div class="kpi">${d.rows.reduce((a, r) => a + r.items.length, 0)}</div></div>
+      <div class="card"><div class="muted small">Primes du mois</div><div class="kpi">${num(d.rows.reduce((a, r) => a + r.items.filter((i) => i.kind === 'prime').reduce((s, i) => s + i.value, 0), 0))} €</div></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between">
+      <div class="tabs" style="margin:0">${[['all', 'Tous'], ['todo', 'À vérifier'], ['block', 'Bloquants'], ['items', 'Avec éléments']].map(([k, l]) => `<button type="button" class="btnlike small ${PP_FILTER === k ? '' : 'ghost'}" data-ppf="${k}">${l}</button>`).join('')}</div>
+      <button type="button" class="ghost small" id="ppall">Tout cocher comme vérifié</button></div>
+      <div class="table-wrap"><table class="pp-table"><thead><tr><th>Vérifié</th><th>Salarié</th><th class="num">Heures</th><th class="num">${rcc ? 'Repos acquis' : 'HS 25 / 50 %'}</th><th>Absences</th><th>Éléments ajoutés</th><th>À contrôler</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr class="${r.checked ? 'ok-row' : ''}"><td><input type="checkbox" data-ppc="${r.employee_id}" ${r.checked ? 'checked' : ''} style="width:auto"></td>
+        <td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${CONTRACTS[r.contract_type] || ''}${r.matricule ? ` · ${esc(r.matricule)}` : ''}</small></td>
+        <td class="num">${num(r.hours_worked)} h ${delta(r)}</td>
+        <td class="num">${rcc ? `${num(r.rcc_credit_hours)} h` : `${num(r.overtime_25)} / ${num(r.overtime_50)}`}${r.complementary ? `<small class="muted" style="display:block">compl. ${num(r.complementary)} h</small>` : ''}${r.holiday_hours ? '<small class="warn-t" style="display:block">férié travaillé</small>' : ''}</td>
+        <td class="small">${abs(r)}</td>
+        <td class="small">${r.items.map((i) => `<span class="pp-item ${i.after_sent ? 'new' : ''}" title="${esc(i.comment || '')}">${esc(i.kind === 'commentaire' ? '💬 commentaire' : i.label)} ${fmt(i)}</span>`).join('') || '<span class="muted">—</span>'}</td>
+        <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
+        <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
+      <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. Les primes et frais ajoutés ici sont repris dans la paie à blanc (Bulletins) et dans les exports.</p></div>
+    <div class="card"><details><summary><strong>Exports et réglages</strong> <small class="muted">fichier Excel (CSV), Openpaye, CP acquis</small></summary><div id="ppexports"></div></details></div>
+    ${d.history.length ? `<div class="card"><h2>Historique</h2><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Statut</th><th>Transmis le</th><th></th></tr></thead><tbody>
+      ${d.history.map((h) => `<tr><td>${monthLabel(h.period)}</td><td><span class="pp-status st-${h.status}">${esc(d.statuses[h.status])}</span>${h.version > 1 ? ` <small class="muted">${h.version - 1} rectificatif(s)</small>` : ''}</td><td>${h.sent_at ? dateTime(h.sent_at) : '—'}</td>
+        <td>${h.version ? `<button type="button" class="ghost small" data-pph="${h.period}">Fichier</button>` : ''}<button type="button" class="ghost small" data-ppgo="${h.period}">Ouvrir</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
+  const re = () => viewPrepaPaie(v, period);
+  $('#per').addEventListener('change', (e) => viewPrepaPaie(v, e.target.value));
+  v.querySelectorAll('[data-ppf]').forEach((b) => b.addEventListener('click', () => { PP_FILTER = b.dataset.ppf; re(); }));
+  v.querySelectorAll('[data-ppc]').forEach((c) => c.addEventListener('change', async () => {
+    const r = d.rows.find((x) => x.employee_id === Number(c.dataset.ppc));
+    if (c.checked && r.blockers.some((b) => b.level === 'bad') && !confirm(`${r.name} a encore des points bloquants. Cocher quand même comme vérifié ?`)) { c.checked = false; return; }
+    await api('PUT', `/api/varsuivi/${period}/check`, { employee_id: r.employee_id, checked: c.checked }); re();
+  }));
+  $('#ppall').addEventListener('click', async () => {
+    const todo = d.rows.filter((r) => !r.checked && !r.blockers.some((b) => b.level === 'bad'));
+    for (const r of todo) await api('PUT', `/api/varsuivi/${period}/check`, { employee_id: r.employee_id, checked: true });
+    toast(`${todo.length} salarié(s) cochés${blocking.length ? ` · ${blocking.length} avec points bloquants laissés de côté` : ''}`); re();
+  });
+  $('#ppverify')?.addEventListener('click', async () => {
+    if (checked < d.rows.length && !confirm(`${d.rows.length - checked} salarié(s) ne sont pas cochés comme vérifiés. Valider le mois quand même ?`)) return;
+    await api('POST', `/api/varsuivi/${period}/status`, { status: 'verified' }); toast('Mois validé : prêt à transmettre'); re();
+  });
+  $('#ppreopen')?.addEventListener('click', async () => { await api('POST', `/api/varsuivi/${period}/status`, { status: 'open' }); re(); });
+  $('#ppreceived')?.addEventListener('click', async () => { await api('POST', `/api/varsuivi/${period}/status`, { status: 'received' }); toast('Noté : bulletins reçus'); re(); });
+  $('#ppsend')?.addEventListener('click', async () => {
+    if (!confirm(sent ? 'Créer et télécharger le rectificatif à envoyer au gestionnaire de paie ?' : 'Figer le mois et télécharger le fichier Excel à envoyer au gestionnaire de paie ?')) return;
+    try { const r = await api('POST', `/api/varsuivi/${period}/send`); await download(`/api/varsuivi/${period}/file`, `variables-${period}.xlsx`); toast(r.rectificatif ? 'Rectificatif prêt : envoyez-le à votre gestionnaire' : 'Fichier prêt : envoyez-le à votre gestionnaire'); re(); } catch (e) { toast(e.message); }
+  });
+  $('#ppfile')?.addEventListener('click', () => download(`/api/varsuivi/${period}/file`, `variables-${period}.xlsx`).catch((e) => toast(e.message)));
+  v.querySelectorAll('[data-pph]').forEach((b) => b.addEventListener('click', () => download(`/api/varsuivi/${b.dataset.pph}/file`, 'variables.xlsx').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-ppgo]').forEach((b) => b.addEventListener('click', () => viewPrepaPaie(v, b.dataset.ppgo)));
+  v.querySelectorAll('[data-ppd]').forEach((b) => b.addEventListener('click', () => ppDetail(v, period, d, Number(b.dataset.ppd))));
+  ppExports($('#ppexports'), period, re);
+}
+
+/** Exports des variables (CSV, Openpaye), colonnes Openpaye et enregistrement des CP acquis. */
+function ppExports(box, period, re) {
+  box.innerHTML = `<div class="row" style="margin:10px 0"><a href="/api/variables?period=${period}&format=csv"><button type="button" class="ghost">Exporter (CSV)</button></a>
+      <button type="button" class="ghost" id="ppopx">Exporter pour Openpaye</button><button type="button" class="ghost" id="ppacc">Enregistrer / recalculer les CP acquis</button></div>
+    <div id="ppmap"></div>`;
+  box.querySelector('#ppopx').addEventListener('click', async () => {
+    try {
+      const chk = await api('GET', `/api/variables/openpaye?period=${period}&check=1`);
+      if (chk.missing_matricule.length && !confirm(`Sans matricule, Openpaye ne pourra pas rattacher : ${chk.missing_matricule.join(', ')}. Exporter quand même ?`)) return;
+      download(`/api/variables/openpaye?period=${period}`, chk.filename);
+    } catch (e) { toast(e.message); }
+  });
+  box.querySelector('#ppacc').addEventListener('click', async () => {
+    if (!confirm(`Enregistrer les CP acquis sur la période ${period} et mettre à jour les soldes ?`)) return;
+    try { const r = await api('POST', `/api/leave-accruals/${period}`); toast(`${r.changed} solde(s) mis à jour`); re(); } catch (e) { toast(e.message); }
+  });
+  api('GET', '/api/export-mapping').then((m) => {
+    box.querySelector('#ppmap').innerHTML = `<details><summary class="small"><strong>Colonnes de l'export Openpaye</strong> — à caler une fois sur votre modèle</summary>
+      <form id="ppmf" class="grid">${m.map((f) => `<label>${esc(f.default)}<input name="${f.key}" value="${esc(f.column)}"></label>`).join('')}<div><button type="submit">Enregistrer</button></div></form></details>`;
+    onSubmit(box.querySelector('#ppmf'), async (d) => { await api('PUT', '/api/export-mapping', d); toast('Colonnes enregistrées'); });
+  }).catch(() => {});
+}
+
+function ppDetail(v, period, d, empId) {
+  const r = d.rows.find((x) => x.employee_id === empId), K = d.kinds;
+  const box = document.createElement('div'); box.className = 'overlay';
+  const autoList = [['hours_worked', 'Heures travaillées', 'h'], ['overtime_25', 'Heures sup 25 %', 'h'], ['overtime_50', 'Heures sup 50 %', 'h'], ['rcc_credit_hours', 'Repos compensateur acquis', 'h'], ['recup_hours', 'Récupération prise', 'h'],
+    ['complementary_1', 'Heures complémentaires 1er palier', 'h'], ['complementary_2', 'Heures complémentaires 25 %', 'h'], ['holiday_hours', 'Heures un jour férié', 'h'],
+    ['cp_days', 'Congés payés pris', 'j'], ['maladie_days', 'Arrêt maladie', 'j'], ['sans_solde_days', 'Sans solde', 'j'], ['recup_days', 'Récupération', 'j'], ['autre_days', 'Autre absence', 'j'], ['cp_acquired', 'CP acquis', 'j']].filter(([k]) => r[k]);
+  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(r.name)} — ${monthLabel(period)}</h2><button type="button" class="ghost small" id="ppx">Fermer</button></div>
+    <div class="grid2"><div><h3>Calculé automatiquement</h3>${autoList.map(([k, l, u]) => `<div class="absent"><span>${l}</span><strong>${num(r[k])} ${u}</strong></div>`).join('') || '<p class="muted small">Rien ce mois-ci.</p>'}
+      ${r.prev_hours != null ? `<p class="small muted">Mois précédent : ${num(r.prev_hours)} h travaillées.</p>` : ''}
+      ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
+    <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
+      <form id="ppf" class="grid" style="margin-top:10px"><label>Type<select name="kind">${Object.entries(K).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</select></label>
+        <label>Libellé<input name="label" maxlength="120" placeholder="ex. Prime de fin d'année" data-allow-empty="1"></label>
+        <label id="ppvl">Montant (€)<input name="value" inputmode="decimal" data-allow-empty="1"></label>
+        <label style="grid-column:1/-1">Commentaire pour le gestionnaire<input name="comment" maxlength="500" data-allow-empty="1"></label>
+        <div><button type="submit">Ajouter</button></div></form></div></div></div>`;
+  document.body.appendChild(box);
+  const close = () => { box.remove(); viewPrepaPaie(v, period); };
+  box.querySelector('#ppx').addEventListener('click', close);
+  const f = box.querySelector('#ppf');
+  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Quantité'; f.elements.label.placeholder = k.label; };
+  f.elements.kind.addEventListener('change', unitLabel); unitLabel();
+  onSubmit(f, async (x) => { await api('POST', `/api/varsuivi/${period}/items`, { employee_id: empId, ...x }); toast('Élément ajouté'); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); });
+  box.querySelectorAll('[data-ppdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/varsuivi/items/${b.dataset.ppdel}`); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); }));
+}
+
+async function viewVariablesTable(v, period = currentPeriod()) {
   const data = await api('GET', `/api/variables?period=${period}`);
   const rcc = data.overtime_mode === 'rcc';
   v.innerHTML = `<h1>Éléments variables de paie</h1>

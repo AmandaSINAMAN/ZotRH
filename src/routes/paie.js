@@ -36,6 +36,10 @@ function register(app, ctx) {
       v.sick_hours = r2((varRow.maladie_days || 0) * perDay);
       v.holiday_hours = varRow.holiday_hours || 0;
     }
+    // Éléments saisis dans la préparation de la paie : primes et frais professionnels du mois
+    for (const r of q.all("SELECT kind, SUM(value) AS t FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais') GROUP BY kind", e.id, period)) {
+      if (r.kind === 'prime') v.bonus_cents = Math.round(r.t * 100); else v.expenses_cents = Math.round(r.t * 100);
+    }
     if (v.sick_hours) {
       // Convention 1516 : maintien à 100 % après 1 an d'ancienneté (dans la limite des jours indemnisés)
       v.sick_maintain_pct = daysBetween(e.start_date, start) >= 365 ? 100 : 0;

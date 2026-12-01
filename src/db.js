@@ -405,6 +405,47 @@ CREATE TABLE IF NOT EXISTS employee_sites (
   site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
   PRIMARY KEY (employee_id, site_id)
 );
+-- Préparation de la paie : statut du mois, éléments saisis, vérifications, transmissions au gestionnaire
+CREATE TABLE IF NOT EXISTS var_periods (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','verified','sent','received')),
+  version INTEGER NOT NULL DEFAULT 0,
+  verified_at TEXT, verified_by INTEGER, sent_at TEXT, sent_by INTEGER, sent_fingerprint TEXT, received_at TEXT,
+  PRIMARY KEY (company_id, period)
+);
+CREATE TABLE IF NOT EXISTS var_items (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  value REAL,
+  comment TEXT,
+  after_sent INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_var_items ON var_items(company_id, period);
+CREATE TABLE IF NOT EXISTS var_checks (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  checked_by INTEGER,
+  checked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (company_id, employee_id, period)
+);
+CREATE TABLE IF NOT EXISTS var_sends (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  storage_key TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  sent_by INTEGER,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 -- Dossiers du coffre-fort (arborescence commune à tous les salariés)
 CREATE TABLE IF NOT EXISTS vault_folders (
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

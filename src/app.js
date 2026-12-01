@@ -34,6 +34,7 @@ const discussions = require('./routes/discussions');
 const planningFixe = require('./routes/planningfixe');
 const profil = require('./routes/profil');
 const materiel = require('./routes/materiel');
+const varsuivi = require('./routes/variables');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -940,8 +941,9 @@ function createApp(db, opts = {}) {
     const rows = v.rows.map((r) => {
       const e = emps[r.employee_id], sv = slips[r.employee_id] || {};
       if (!e.matricule) missing.push(`${e.first_name} ${e.last_name}`);
+      const it = vs.itemsTotals(r.employee_id, period);
       const val = { ...r, matricule: e.matricule || '', last_name: e.last_name, first_name: e.first_name,
-        bonus: sv.bonus_cents ? sv.bonus_cents / 100 : 0, expenses: sv.expenses_cents ? sv.expenses_cents / 100 : 0 };
+        bonus: sv.bonus_cents ? sv.bonus_cents / 100 : (it.prime || 0), expenses: sv.expenses_cents ? sv.expenses_cents / 100 : (it.frais || 0) };
       return EXPORT_FIELDS.map(([k]) => cell(val[k])).join(';');
     });
     if (req.query.check) return res.json({ period, rows: rows.length, missing_matricule: missing, filename: `extractpayroll_${period}.csv` });
@@ -1717,6 +1719,7 @@ function createApp(db, opts = {}) {
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   discussions.register(app, { q, auth, audit, bad, HttpError, clock });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
+  const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
   materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
@@ -1749,6 +1752,8 @@ function createApp(db, opts = {}) {
     if (toReturn.length) push('medium', 'Matériel à récupérer (départ passé ou dans les 30 jours)', toReturn.map((x) => `${x.first_name} ${x.last_name} (${x.n})`).join(', '));
     const informed = q.get('SELECT COUNT(*) AS n FROM shifts WHERE company_id = ? AND informed = 1 AND seen_at IS NULL', c.id).n;
     if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
+    const cut = vs.cutoffAlert(c);
+    if (cut) push('high', cut, 'Paie › Préparation de la paie');
     const pendingPosts = q.get("SELECT COUNT(*) AS n FROM posts WHERE company_id = ? AND status = 'pending'", c.id).n;
     if (pendingPosts) push('medium', `${pendingPosts} annonce(s) de salarié à valider`, 'Communauté › Annonces');
     if (!sites.length) push('medium', 'Aucun site paramétré', 'Ajoutez vos sites pour activer le contrôle de zone au badgeage.');
