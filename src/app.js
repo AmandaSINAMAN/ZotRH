@@ -210,7 +210,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), payroll_mode: c.payroll_mode || 'zotrh', proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -285,6 +285,10 @@ function createApp(db, opts = {}) {
     if (b.proposal_mode !== undefined) {
       if (!['approval', 'inform'].includes(b.proposal_mode)) throw bad('Choix inconnu pour les créneaux ajoutés');
       q.run('UPDATE companies SET proposal_mode = ? WHERE id = ?', b.proposal_mode, c.id);
+    }
+    if (b.payroll_mode !== undefined) {
+      if (!['zotrh', 'gestionnaire', 'urssaf'].includes(b.payroll_mode)) throw bad('Mode de paie inconnu');
+      q.run('UPDATE companies SET payroll_mode = ? WHERE id = ?', b.payroll_mode, c.id);
     }
     if (b.punch_other_site !== undefined) {
       if (!['own', 'validate', 'all'].includes(b.punch_other_site)) throw bad('Réglage des autres sites inconnu');

@@ -87,7 +87,7 @@ const ROUTES = {
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
-  '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
+  '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
@@ -1808,7 +1808,14 @@ async function viewPrepaPaie(v, period) {
   const K = d.kinds, sent = ['sent', 'received'].includes(d.status);
   const blocking = d.rows.filter((r) => r.blockers.some((b) => b.level === 'bad'));
   const checked = d.rows.filter((r) => r.checked).length;
-  const steps = [['Contrôler', 'points bloquants et écarts'], ['Compléter', 'primes, frais, commentaires'], ['Valider', 'chaque salarié puis le mois'], ['Transmettre', 'au gestionnaire de paie']];
+  const mode = d.payroll_mode || 'zotrh';
+  const M = {
+    zotrh: { step: ['Bulletins', 'calcul et validation dans ZotRH'], send: 'Figer le mois et passer aux bulletins', resend: 'Mettre à jour (rectificatif)', sent: 'Figé', received: 'Bulletins validés', file: 'Télécharger le récapitulatif', receivedBtn: 'Bulletins validés' },
+    gestionnaire: { step: ['Transmettre', 'au gestionnaire de paie'], send: 'Transmettre au gestionnaire de paie', resend: 'Transmettre le rectificatif', sent: 'Transmis', received: 'Bulletins reçus', file: 'Télécharger le fichier transmis', receivedBtn: 'Bulletins reçus' },
+    urssaf: { step: ['Saisir dans le TTS', 'récapitulatif par salarié'], send: 'Figer le mois et télécharger le récapitulatif TTS', resend: 'Nouveau récapitulatif (rectificatif)', sent: 'Récapitulatif prêt', received: 'Bulletins reçus de l\'Urssaf', file: 'Télécharger le récapitulatif TTS', receivedBtn: 'Bulletins reçus' },
+  }[mode];
+  const statusLabel = { open: 'En cours', verified: 'Vérifié', sent: M.sent, received: M.received };
+  const steps = [['Contrôler', 'points bloquants et écarts'], ['Compléter', 'primes, frais, commentaires'], ['Valider', 'chaque salarié puis le mois'], M.step];
   const stepIdx = d.status === 'open' ? (blocking.length ? 0 : checked < d.rows.length ? 2 : 2) : d.status === 'verified' ? 3 : 4;
   const fmt = (i) => (K[i.kind].unit === '€' ? `${num(i.value)} €` : K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : '');
   const rows = d.rows.filter((r) => PP_FILTER === 'all' || (PP_FILTER === 'todo' ? !r.checked : PP_FILTER === 'block' ? r.blockers.some((b) => b.level === 'bad') : r.items.length));
@@ -1819,14 +1826,16 @@ async function viewPrepaPaie(v, period) {
     <div class="card pp-head"><div class="row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="per" value="${period}" style="width:auto"></label>
         <span class="muted small">Période du ${fr(d.start)} au ${fr(d.end)} · à transmettre avant le ${d.cutoff_day}</span></div>
-      <span class="pp-status st-${d.status}">${esc(d.status_label)}${d.version > 1 ? ` · rectificatif n°${d.version - 1}` : ''}</span></div>
+      <span class="pp-status st-${d.status}">${esc(statusLabel[d.status])}${d.version > 1 ? ` · rectificatif n°${d.version - 1}` : ''}</span></div>
       <ol class="pp-steps">${steps.map(([t, s], i) => `<li class="${i < stepIdx ? 'done' : i === stepIdx ? 'now' : ''}"><b>${i < stepIdx ? '✓' : i + 1}</b><span><strong>${t}</strong><small>${s}</small></span></li>`).join('')}</ol>
       <div class="row pp-actions">
         ${d.status === 'open' ? `<button type="button" id="ppverify" ${checked < d.rows.length ? 'class="ghost"' : ''}>Valider le mois${checked < d.rows.length ? ` (${checked}/${d.rows.length} vérifiés)` : ''}</button>` : ''}
-        ${d.status === 'verified' ? '<button type="button" id="ppsend">Transmettre au gestionnaire de paie</button><button type="button" class="ghost" id="ppreopen">Rouvrir</button>' : ''}
-        ${sent && d.changed_since_sent ? '<button type="button" id="ppsend">Transmettre le rectificatif</button>' : ''}
-        ${d.status === 'sent' ? '<button type="button" class="ghost" id="ppreceived">Bulletins reçus</button>' : ''}
-        ${sent ? `<button type="button" class="ghost" id="ppfile">Télécharger le fichier transmis</button><span class="small muted">Transmis le ${dateTime(d.sent_at)}${d.received_at ? ` · bulletins reçus le ${dateTime(d.received_at)}` : ''}</span>` : ''}
+        ${d.status === 'verified' ? `<button type="button" id="ppsend">${M.send}</button><button type="button" class="ghost" id="ppreopen">Rouvrir</button>` : ''}
+        ${sent && d.changed_since_sent ? `<button type="button" id="ppsend">${M.resend}</button>` : ''}
+        ${sent && mode === 'zotrh' ? '<a class="btnlike" href="#/paie">Calculer les bulletins ›</a>' : ''}
+        ${sent && mode !== 'zotrh' ? '<a class="btnlike ghost" href="#/coffre">Déposer les bulletins reçus ›</a>' : ''}
+        ${d.status === 'sent' ? `<button type="button" class="ghost" id="ppreceived">${M.receivedBtn}</button>` : ''}
+        ${sent ? `<button type="button" class="ghost" id="ppfile">${M.file}</button><span class="small muted">${esc(M.sent)} le ${dateTime(d.sent_at)}${d.received_at ? ` · ${esc(M.received.toLowerCase())} le ${dateTime(d.received_at)}` : ''}</span>` : ''}
       </div>
       ${sent && d.changed_since_sent ? '<div class="alert medium">Des éléments ont changé depuis la transmission : envoyez le rectificatif à votre gestionnaire.</div>' : ''}
       ${sent && !d.changed_since_sent ? '<p class="small muted">Mois transmis. Toute modification (élément ajouté, badgeage corrigé) créera un rectificatif à renvoyer.</p>' : ''}</div>
@@ -1848,7 +1857,7 @@ async function viewPrepaPaie(v, period) {
         <td class="small">${r.items.map((i) => `<span class="pp-item ${i.after_sent ? 'new' : ''}" title="${esc(i.comment || '')}">${esc(i.kind === 'commentaire' ? '💬 commentaire' : i.label)} ${fmt(i)}</span>`).join('') || '<span class="muted">—</span>'}</td>
         <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
-      <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. Les primes et frais ajoutés ici sont repris dans la paie à blanc (Bulletins) et dans les exports.</p></div>
+      <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Les primes et frais ajoutés ici sont repris dans les bulletins.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
     <div class="card"><details><summary><strong>Exports et réglages</strong> <small class="muted">fichier Excel (CSV), Openpaye, CP acquis</small></summary><div id="ppexports"></div></details></div>
     ${d.history.length ? `<div class="card"><h2>Historique</h2><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Statut</th><th>Transmis le</th><th></th></tr></thead><tbody>
       ${d.history.map((h) => `<tr><td>${monthLabel(h.period)}</td><td><span class="pp-status st-${h.status}">${esc(d.statuses[h.status])}</span>${h.version > 1 ? ` <small class="muted">${h.version - 1} rectificatif(s)</small>` : ''}</td><td>${h.sent_at ? dateTime(h.sent_at) : '—'}</td>
@@ -1873,7 +1882,7 @@ async function viewPrepaPaie(v, period) {
   $('#ppreopen')?.addEventListener('click', async () => { await api('POST', `/api/varsuivi/${period}/status`, { status: 'open' }); re(); });
   $('#ppreceived')?.addEventListener('click', async () => { await api('POST', `/api/varsuivi/${period}/status`, { status: 'received' }); toast('Noté : bulletins reçus'); re(); });
   $('#ppsend')?.addEventListener('click', async () => {
-    if (!confirm(sent ? 'Créer et télécharger le rectificatif à envoyer au gestionnaire de paie ?' : 'Figer le mois et télécharger le fichier Excel à envoyer au gestionnaire de paie ?')) return;
+    if (!confirm(sent ? `${M.resend} ?` : `${M.send} ?`)) return;
     try { const r = await api('POST', `/api/varsuivi/${period}/send`); await download(`/api/varsuivi/${period}/file`, `variables-${period}.xlsx`); toast(r.rectificatif ? 'Rectificatif prêt : envoyez-le à votre gestionnaire' : 'Fichier prêt : envoyez-le à votre gestionnaire'); re(); } catch (e) { toast(e.message); }
   });
   $('#ppfile')?.addEventListener('click', () => download(`/api/varsuivi/${period}/file`, `variables-${period}.xlsx`).catch((e) => toast(e.message)));
@@ -2429,6 +2438,13 @@ async function viewSettings(v) {
       <p class="muted small">Choisissez la banque du compte qui paie les salaires pour les virer en un clic depuis ZotRH (via Bridge, prestataire agréé). Vous validez chaque paiement dans votre application bancaire ; l'argent ne transite jamais par ZotRH. Seules les banques qui acceptent le virement groupé sont proposées : sinon, utilisez le fichier SEPA.</p>
       <div class="row"><select id="bank" style="max-width:420px"><option value="">— Aucune (fichier SEPA uniquement) —</option></select><button class="ghost" id="bank-save">Enregistrer</button></div>
       <p class="small" id="bank-cur">${c.bank_provider_name ? `Banque actuelle : <strong>${esc(c.bank_provider_name)}</strong>` : ''}</p></div>` : ''}
+    <div class="card"><h2>Comment est faite votre paie ?</h2>
+      <p class="small muted">Ce choix adapte le menu Paie. Les variables (heures, absences, primes) sont préparées par ZotRH dans tous les cas.</p>
+      <div class="rccq" id="paymode" style="border:0;padding:0">
+        ${[['zotrh', 'Dans ZotRH', 'ZotRH calcule les bulletins (moteur officiel de l\'Urssaf) et prépare la DSN, que vous déposez sur net-entreprises. Idéal pour quitter un cabinet, ou faire une paie « à blanc » en parallèle.'],
+    ['gestionnaire', 'Par un gestionnaire de paie ou un cabinet', 'ZotRH vérifie les variables et prépare le fichier à transmettre (Excel ou Openpaye). Le cabinet fait les bulletins et la DSN ; vous déposez ses bulletins dans les coffres-forts.'],
+    ['urssaf', 'Par l\'Urssaf : TTS (outre-mer) ou TESE (métropole), gratuit', 'Service gratuit de l\'Urssaf réservé aux petites entreprises (conditions sur urssaf.fr). ZotRH prépare un récapitulatif par salarié à recopier dans le TTS ; vous déposez ensuite les bulletins de l\'Urssaf dans les coffres-forts.']]
+    .map(([k, l, d]) => `<label class="mcase"><input type="radio" name="payroll_mode" value="${k}" ${(c.payroll_mode || 'zotrh') === k ? 'checked' : ''}><span><strong>${l}</strong><small class="muted">${d}</small></span></label>`).join('')}</div></div>
     <div class="card"><h2>Convention collective</h2>
       <p class="muted small">${c.idcc ? `Convention appliquée : <strong>IDCC ${esc(c.idcc)}</strong>${c.idcc === '1516' ? ' — organismes de formation' : ''}.` : 'Règles légales par défaut.'} Les valeurs restent modifiables si un accord d'entreprise prévoit mieux.</p>
       ${c.idcc !== '1516' ? '<button class="secondary" id="ccn1516">Appliquer la convention 1516 (organismes de formation)</button>' : ''}
@@ -2574,6 +2590,7 @@ async function viewSettings(v) {
       try { await api('DELETE', `/api/admins/${b.dataset.unadmin}`); toast('Rôle retiré'); router(); } catch (e) { toast(e.message); }
     }));
   }).catch(() => { $('#admins').remove(); });
+  $('#paymode').addEventListener('change', async (ev) => { try { await api('PUT', '/api/company', { payroll_mode: ev.target.value }); toast('Mode de paie enregistré'); ME = null; router(); } catch (e) { toast(e.message); } });
   $('#posite').addEventListener('change', async (ev) => { try { await api('PUT', '/api/company', { punch_other_site: ev.target.value }); ME.company.punch_other_site = ev.target.value; toast('Réglage enregistré'); } catch (e) { toast(e.message); } });
   const discover = async (sirets = '') => {
     const box = $('#sdiscbox'); box.innerHTML = '<p class="muted small">Recherche dans l\'annuaire des entreprises…</p>';

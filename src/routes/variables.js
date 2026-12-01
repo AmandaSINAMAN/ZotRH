@@ -75,7 +75,7 @@ function register(app, ctx) {
     const { c, v, rows, items } = build(req.user.company_id, period);
     const pr = periodRow(c.id, period);
     const history = q.all('SELECT period, status, version, sent_at FROM var_periods WHERE company_id = ? ORDER BY period DESC LIMIT 12', c.id);
-    res.json({ period, start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
+    res.json({ period, payroll_mode: c.payroll_mode || 'zotrh', start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
       verified_at: pr.verified_at || null, sent_at: pr.sent_at || null, received_at: pr.received_at || null,
       changed_since_sent: Boolean(pr.sent_fingerprint) && pr.sent_fingerprint !== fingerprint(v, items),
       overtime_mode: c.overtime_mode, kinds: KINDS, statuses: STATUS, rows, history });
@@ -166,6 +166,24 @@ function register(app, ctx) {
     d.addRow(['Salarié', 'Élément', 'Libellé', 'Valeur', 'Unité', 'Commentaire', 'Ajouté après transmission']).font = { bold: true };
     for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind].label, i.label, i.value, KINDS[i.kind].unit || '', i.comment || '', i.after_sent ? 'oui' : '']);
     d.columns.forEach((col) => { col.width = 24; });
+    // Paie par l'Urssaf (TTS / TESE) : une fiche par salarié, dans l'ordre de la saisie mensuelle
+    if (c.payroll_mode === 'urssaf') {
+      const { start, end } = R.payPeriodBounds(period, c.period_end_day);
+      for (const r of rows) {
+        const ws2 = wb.addWorksheet(r.name.slice(0, 28).replace(/[\\/?*[\]:]/g, ' '));
+        const mine = items.filter((i) => i.employee_id === r.employee_id);
+        const leaves = q.all(`SELECT type, start_date, end_date, hours FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND end_date >= ? AND start_date <= ? ORDER BY start_date`, r.employee_id, start, end);
+        const fr = (x) => x.split('-').reverse().join('/');
+        const LT = { CP: 'Congés payés', RECUP: 'Récupération', MALADIE: 'Arrêt maladie', SANS_SOLDE: 'Absence non rémunérée', AUTRE: 'Autre absence' };
+        const lines = [[`Récapitulatif à saisir dans le TTS / TESE — ${r.name}`], [`Période du ${fr(start)} au ${fr(end)}`], [],
+          ['Heures travaillées', r.hours_worked || 0], ['Heures supplémentaires à 25 %', r.overtime_25 || 0], ['Heures supplémentaires à 50 %', r.overtime_50 || 0],
+          ['Heures complémentaires (1er palier)', r.complementary_1 || 0], ['Heures complémentaires à 25 %', r.complementary_2 || 0], ['Heures travaillées un jour férié', r.holiday_hours || 0], [],
+          ['Absences et congés du mois'], ...(leaves.length ? leaves.map((l) => [`${LT[l.type] || l.type}`, `du ${fr(l.start_date)} au ${fr(l.end_date)}${l.hours ? ` (${l.hours} h)` : ''}`]) : [['Aucune']]), [],
+          ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind].unit ? `${i.value} ${KINDS[i.kind].unit}` : (i.comment || '')]) : [['Aucun']])];
+        for (const l of lines) ws2.addRow(l);
+        ws2.getRow(1).font = { bold: true, size: 13 }; ws2.getColumn(1).width = 42; ws2.getColumn(2).width = 40;
+      }
+    }
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 

@@ -59,3 +59,30 @@ test('préparation de la paie : éléments, vérification, transmission, rectifi
   d = (await call('GET', `/api/varsuivi/${P}`)).data;
   assert.equal(d.status, 'received'); assert.equal(d.history[0].version, 2);
 });
+
+test('paie par l\'Urssaf (TTS / TESE) : une fiche par salarié dans le récapitulatif', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-vs2-'));
+  process.env.ZOTRH_VAULT = vault;
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const type = r.headers.get('content-type') || '';
+    return { status: r.status, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  assert.equal((await call('PUT', '/api/company', { payroll_mode: 'autre' })).status, 400);
+  await call('PUT', '/api/company', { payroll_mode: 'urssaf' });
+  assert.equal((await call('GET', '/api/me')).data.company.payroll_mode, 'urssaf');
+  const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
+  await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'prime', label: 'Prime de Noël', value: 100 });
+  await call('POST', '/api/varsuivi/2026-11/status', { status: 'verified' });
+  await call('POST', '/api/varsuivi/2026-11/send');
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await call('GET', '/api/varsuivi/2026-11/file')).data);
+  const sheet = wb.worksheets.find((w) => w.name.startsWith('Hoarau'));
+  assert.ok(sheet, 'fiche du salarié');
+  assert.ok(JSON.stringify(sheet.getSheetValues()).includes('Prime de Noël'));
+});
