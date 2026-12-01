@@ -105,6 +105,7 @@ async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
+  if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
   const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/affichage', '#/organigramme'];
@@ -341,9 +342,93 @@ function viewAuth() {
     if (signup) $('#f').outerHTML = '<p>La création d\'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.</p><p class="small"><a href="#/connexion">Se connecter</a></p>';
   }).catch(() => {});
   onSubmit($('#f'), async (d) => {
-    await api('POST', signup ? '/api/signup' : '/api/login', d);
+    const r = await api('POST', signup ? '/api/signup' : '/api/login', d);
+    if (r && r.need_2fa) {
+      // Deuxième étape : code de l'application d'authentification (ou code de secours)
+      $('#f').outerHTML = `<form id="f2"><h2 style="margin-top:0">Code de vérification</h2>
+        <p class="small">Saisissez le code à 6 chiffres affiché par votre application d'authentification.</p>
+        <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="11" autofocus></label>
+        <button type="submit">Valider</button><p class="small muted">Téléphone perdu ? Saisissez l'un de vos codes de secours (format XXXXX-XXXXX).</p></form>`;
+      $('#f2 input').focus();
+      onSubmit($('#f2'), async (x) => {
+        const k = await api('POST', '/api/login/2fa', { ticket: r.ticket, code: x.code });
+        if (k.recovery_used) toast('Code de secours utilisé : pensez à en générer de nouveaux (Paramètres)');
+        ME = null; location.hash = ''; router();
+      });
+      return;
+    }
     ME = null; location.hash = signup ? '#/tableau' : ''; router();
   });
+}
+
+// ---------------- Double authentification ----------------
+/** Codes de secours affichés une seule fois : à télécharger ou noter. */
+function showRecoveryCodes(box, codes, done) {
+  box.innerHTML = `<h2>Vos codes de secours</h2>
+    <p class="small">Chaque code permet de vous connecter <strong>une seule fois</strong> si vous n'avez plus votre téléphone. Conservez-les en lieu sûr (papier, gestionnaire de mots de passe) : ils ne seront plus affichés.</p>
+    <div class="codes2fa">${codes.map((c) => `<code>${esc(c)}</code>`).join('')}</div>
+    <div class="row"><button type="button" class="ghost" id="rcdl">Télécharger (.txt)</button><button type="button" id="rcok">J'ai conservé mes codes</button></div>`;
+  box.querySelector('#rcdl').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([`Codes de secours ZotRH (${ME?.user?.email || ''})\r\nChaque code ne sert qu'une fois.\r\n\r\n${codes.join('\r\n')}\r\n`], { type: 'text/plain' }));
+    a.download = 'zotrh-codes-de-secours.txt'; a.click();
+  });
+  box.querySelector('#rcok').addEventListener('click', done);
+}
+
+/** Activation : QR code à scanner avec l'application, puis code de vérification. */
+async function twoFaSetup(box, done) {
+  const s = await api('POST', '/api/2fa/setup');
+  box.innerHTML = `<h2>Activer la double authentification</h2>
+    <ol class="small steps2fa">
+      <li>Installez une application d'authentification gratuite sur votre téléphone : Google Authenticator, Microsoft Authenticator ou FreeOTP.</li>
+      <li>Dans l'application, ajoutez un compte en scannant ce code :</li></ol>
+    <div class="qr2fa"><img src="${s.qr}" alt="QR code à scanner avec l'application d'authentification" width="200" height="200">
+      <p class="small muted">Impossible de scanner ? Saisissez cette clé dans l'application :<br><code>${esc(s.secret)}</code></p></div>
+    <form id="tfa" class="row"><label style="flex:1">3. Code à 6 chiffres affiché par l'application<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label><button type="submit">Activer</button></form>`;
+  onSubmit(box.querySelector('#tfa'), async (d) => {
+    const r = await api('POST', '/api/2fa/enable', { code: d.code });
+    toast('Double authentification activée');
+    showRecoveryCodes(box, r.recovery_codes, done);
+  });
+}
+
+/** Carte des paramètres : état, codes de secours, désactivation, obligation pour les administrateurs. */
+async function twoFaCard(box) {
+  const st = await api('GET', '/api/2fa');
+  const admin = ME.user.role === 'admin';
+  box.innerHTML = `<h2>Double authentification</h2>
+    ${st.enabled ? `<p><span class="pill ok">active</span> À chaque connexion, un code de votre application d'authentification est demandé après le mot de passe. Codes de secours restants : <strong>${st.recovery_left}</strong>.</p>
+      <div class="row"><button type="button" class="ghost" id="tfnew">Nouveaux codes de secours</button>${st.required ? '' : '<button type="button" class="ghost" id="tfoff">Désactiver</button>'}</div>`
+    : `<p class="small">Protégez l'accès aux salaires, IBAN et données des salariés : en plus du mot de passe, un code à 6 chiffres de votre téléphone est demandé à la connexion. Gratuit, sans SMS.</p>
+      <button type="button" id="tfon">Activer la double authentification</button>`}
+    ${admin ? `<label class="row small" style="margin-top:12px"><input type="checkbox" id="tfpol" ${ME.company.require_2fa ? 'checked' : ''} style="width:auto"> Obligatoire pour tous les administrateurs de l'entreprise (recommandé)</label>` : ''}`;
+  box.querySelector('#tfon')?.addEventListener('click', () => twoFaSetup(box, () => twoFaCard(box)).catch((e) => toast(e.message)));
+  box.querySelector('#tfnew')?.addEventListener('click', async () => {
+    const code = prompt("Code à 6 chiffres de votre application d'authentification :"); if (!code) return;
+    try { const r = await api('POST', '/api/2fa/recovery', { code }); showRecoveryCodes(box, r.recovery_codes, () => twoFaCard(box)); } catch (e) { toast(e.message); }
+  });
+  box.querySelector('#tfoff')?.addEventListener('click', async () => {
+    const password = prompt('Pour désactiver, saisissez votre mot de passe :'); if (!password) return;
+    try { await api('POST', '/api/2fa/disable', { password }); toast('Double authentification désactivée'); twoFaCard(box); } catch (e) { toast(e.message); }
+  });
+  box.querySelector('#tfpol')?.addEventListener('change', async (ev) => {
+    try {
+      const r = await api('PUT', '/api/2fa/policy', { required: ev.target.checked });
+      ME.company.require_2fa = r.required;
+      toast(r.required ? `Obligatoire pour les administrateurs${r.admins_without ? ` : ${r.admins_without} devra l'activer à sa prochaine connexion` : ''}` : "La double authentification n'est plus obligatoire");
+    } catch (e) { ev.target.checked = !ev.target.checked; toast(e.message); }
+  });
+}
+
+/** Administrateur à qui l'entreprise impose la double authentification : écran d'activation avant tout le reste. */
+async function view2faForced(v) {
+  v.innerHTML = `<div class="auth-wrap"><section class="card" id="tfforced" style="max-width:560px;margin:40px auto"></section></div>`;
+  const box = $('#tfforced');
+  box.innerHTML = `<h1>Sécurisez votre compte</h1><p>Votre entreprise demande à ses administrateurs d'activer la double authentification avant d'accéder à ZotRH.</p>
+    <div class="row"><button type="button" id="tfgo">Commencer</button><button type="button" class="ghost" id="tfout">Se déconnecter</button></div>`;
+  box.querySelector('#tfout').addEventListener('click', async () => { await api('POST', '/api/logout').catch(() => {}); ME = null; location.hash = '#/connexion'; router(); });
+  box.querySelector('#tfgo').addEventListener('click', () => twoFaSetup(box, () => { ME = null; location.hash = ''; router(); }).catch((e) => toast(e.message)));
 }
 
 // ---------------- Badgeuse ----------------
@@ -2776,6 +2861,7 @@ async function viewSettings(v) {
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card" id="exc"></div>
     <div class="card" id="admins"></div>
+    <div class="card" id="sec2fa"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
       <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
       <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>
@@ -2874,6 +2960,7 @@ async function viewSettings(v) {
     if (!confirm('Détacher ce compte d\'administration de votre fiche salarié ? Vous utiliserez votre compte personnel pour votre espace salarié.')) return;
     try { await api('POST', '/api/me/detach', { employee_id: id }); toast('C\'est fait : ce compte est désormais uniquement administratif'); ME = null; VIEW = 'admin'; router(); } catch (e) { toast(e.message); }
   });
+  twoFaCard($('#sec2fa')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;
     $('#admins').innerHTML = `<h2>Administrateurs (${named}/${a.max} nommés)</h2>

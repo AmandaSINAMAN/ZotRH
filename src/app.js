@@ -41,6 +41,7 @@ const pasImport = require('./routes/pasimport');
 const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
+const securite = require('./routes/securite');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -96,6 +97,7 @@ function createApp(db, opts = {}) {
 
   // ---------- Authentification ----------
   const loginAttempts = new Map();
+  const sec = securite.create({ q, clock });
 
   function startSession(res, userId) {
     const t = token();
@@ -121,6 +123,10 @@ function createApp(db, opts = {}) {
     // Vue « Mon espace salarié » d'un administrateur ou responsable : le serveur répond exactement comme à un salarié
     if (req.get('x-zotrh-view') === 'perso' && row.employee_id && ['admin', 'manager'].includes(row.role)) { row.real_role = row.role; row.role = 'employee'; }
     req.user = row;
+    // Administrateur sans double authentification alors que l'entreprise l'exige : seulement l'activer
+    if (sec.mustSetup(row) && !/^\/api\/(me|2fa|logout)(\/|$|\?)/.test(req.originalUrl)) {
+      const err = new HttpError(403, 'Activez la double authentification pour continuer'); err.code = 'need_2fa_setup'; return next(err);
+    }
     for (const h of authHooks) { try { h(row); } catch { /* sans effet sur la requête */ } }
     next();
   }
@@ -168,8 +174,16 @@ function createApp(db, opts = {}) {
       throw new HttpError(401, 'Identifiants incorrects');
     }
     loginAttempts.delete(key);
+    // Double authentification active : la session n'est ouverte qu'après le code de l'application
+    if (u.totp_enabled) return res.json({ need_2fa: true, ticket: sec.challenge(u.id) });
     startSession(res, u.id);
     res.json({ ok: true });
+  });
+  app.post('/api/login/2fa', (req, res) => {
+    const r = sec.complete((req.body || {}).ticket, (req.body || {}).code);
+    if (r.error) throw new HttpError(401, r.error);
+    startSession(res, r.user.id);
+    res.json({ ok: true, recovery_used: r.recovery });
   });
 
   app.post('/api/logout', auth, (req, res) => {
@@ -182,7 +196,7 @@ function createApp(db, opts = {}) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const e = req.user.employee_id && q.get('SELECT * FROM employees WHERE id = ?', req.user.employee_id);
     res.json({
-      user: { id: req.user.id, email: req.user.email, role: req.user.role },
+      user: { id: req.user.id, email: req.user.email, role: req.user.role, totp_enabled: Boolean(req.user.totp_enabled), must_setup_2fa: sec.mustSetup(req.user) },
       employee: e ? publicEmployee(e, false) : null,
       company: publicCompany(c, req.user.role === 'admin'),
       companies: q.all('SELECT m.company_id, m.role, co.name, co.region FROM memberships m JOIN companies co ON co.id = m.company_id WHERE m.user_id = ? ORDER BY co.region, co.name', req.user.id),
@@ -206,7 +220,7 @@ function createApp(db, opts = {}) {
   // ---------- Entreprise ----------
   function publicCompany(c, full) {
     const out = {
-      id: c.id, name: c.name, siret: c.siret, geoloc_mode: c.geoloc_mode,
+      id: c.id, name: c.name, siret: c.siret, geoloc_mode: c.geoloc_mode, require_2fa: Boolean(c.require_2fa),
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
@@ -1746,6 +1760,7 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
+  sec.register(app, { auth, role, audit, bad, HttpError });
   const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
