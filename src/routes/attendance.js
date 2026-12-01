@@ -464,12 +464,12 @@ function register(app, ctx) {
     return rows.map((r) => {
       const self = r.id === req.user.employee_id;
       // 'none' : visible du seul service RH ; 'app' : visible dans l'appli, masqué au téléchargement
-      const show = forDownload ? r.contact_visibility === 'all' : (r.contact_visibility !== 'none' || admin || self);
+      // Coordonnées professionnelles : toujours visibles des collègues (jamais de coordonnées personnelles)
+      const show = true;
       return {
         id: r.id, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, department: r.department,
         site_name: r.site_name, manager_id: ids.has(r.manager_id) ? r.manager_id : null,
         phone: show ? r.phone_pro : null, email: show ? r.email_pro : null,
-        ...(self || admin ? { contact_visibility: r.contact_visibility } : {}),
       };
     });
   }
@@ -478,14 +478,13 @@ function register(app, ctx) {
 
   app.put('/api/me/contact', auth, (req, res) => {
     if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
-    const { phone_pro, email_pro, contact_visibility } = req.body || {};
-    if (contact_visibility && !['all', 'app', 'none'].includes(contact_visibility)) throw bad('Choix inconnu');
+    const { phone_pro, email_pro } = req.body || {};
     if (phone_pro && !/^[+0-9 .()-]{6,20}$/.test(phone_pro)) throw bad('Numéro de téléphone invalide');
     if (email_pro && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email_pro)) throw bad('Adresse e-mail invalide');
     const e = ownEmployee(req, req.user.employee_id);
-    q.run('UPDATE employees SET phone_pro = ?, email_pro = ?, contact_visibility = ? WHERE id = ?',
+    q.run("UPDATE employees SET phone_pro = ?, email_pro = ?, contact_visibility = 'all' WHERE id = ?",
       phone_pro !== undefined ? (phone_pro || null) : e.phone_pro, email_pro !== undefined ? (String(email_pro || '').trim().slice(0, 120) || null) : e.email_pro,
-      contact_visibility || e.contact_visibility, e.id);
+      e.id);
     res.json({ ok: true });
   });
 

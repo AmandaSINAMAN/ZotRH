@@ -143,9 +143,9 @@ test('parcours : accord préalable, prolongation, retard justifié, validation, 
   r = await kevin('GET', '/api/shifts?week=2026-12-01');
   assert.ok(r.data.rows.every((x) => x.employee.id === K.id));
 
-  // Organigramme : coordonnées masquées par Léa, visibles par la RH
+  // Organigramme : coordonnées professionnelles toujours visibles des collègues
   r = await kevin('GET', '/api/orgchart');
-  assert.equal(r.data.find((n) => n.id === L.id).phone, null);
+  assert.equal(r.data.find((n) => n.id === L.id).phone, '0692 00 00 01');
   assert.equal(r.data.find((n) => n.id === K.id).manager_id, L.id);
   assert.equal((await admin('GET', '/api/orgchart')).data.find((n) => n.id === L.id).phone, '0692 00 00 01');
   r = await kevin('GET', '/api/orgchart.pdf');

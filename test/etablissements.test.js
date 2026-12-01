@@ -59,3 +59,28 @@ test('établissements retrouvés par le SIREN : même SIREN, ouverts, choix de l
   assert.equal(sites.length, 3);
   assert.equal(sites.find((s) => s.siret === '12345678900045').lat, -21.27, 'position retrouvée depuis l\'adresse');
 });
+
+test('import des salariés depuis un tableau : aperçu, erreurs expliquées, création et mise à jour', async (t) => {
+  const server = createApp(openDb(':memory:'), { fetchImpl }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, ct = 'application/json') => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': ct, Cookie: cookie }, body: b === undefined ? undefined : (ct === 'application/json' ? JSON.stringify(b) : b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.text() }; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  assert.match((await call('GET', '/api/employees/import/template.csv')).data, /Nom;Prénom;Poste/);
+  const csv = '﻿Nom;Prénom;Poste;Contrat;Date d\'entrée;Date de fin;Heures par semaine;Salaire brut;E-mail pro\n'
+    + 'Hoarau;Léa;Chargée RH;CDI;06/01/2025;;35;2 100,50;lea@pro.re\n'
+    + 'Payet;Kévin;Commercial;Apprentissage;2025-09-01;31/08/2027;35;1150;\n'
+    + 'Grondin;Inès;Accueil;CDD;01/02/2026;;35;;\n'
+    + 'A;C;Responsable RH;CDI;01/01/2024;;35;;\n';
+  const p = (await call('POST', '/api/employees/import', csv, 'text/csv')).data;
+  assert.deepEqual(p.summary, { create: 2, update: 1, skipped: 1 });
+  assert.match(p.rows.find((r) => r.last_name === 'Grondin').errors[0], /date de fin/);
+  const r = (await call('POST', `/api/employees/import/${p.token}/apply`)).data;
+  assert.deepEqual(r, { created: 2, updated: 1 });
+  const emps = (await call('GET', '/api/employees')).data;
+  const lea = emps.find((e) => e.last_name === 'Hoarau');
+  assert.equal(lea.base_salary_cents, 210050); assert.equal(lea.start_date, '2025-01-06'); assert.equal(lea.email_pro, 'lea@pro.re');
+  assert.equal(emps.find((e) => e.last_name === 'Payet').contract_type, 'APPRENTISSAGE');
+  assert.equal(emps.length, 3, 'pas de doublon pour la fiche existante');
+});

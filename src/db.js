@@ -664,6 +664,7 @@ function migrate(db) {
   db.exec(`UPDATE companies SET owner_user_id = (SELECT MIN(m.user_id) FROM memberships m WHERE m.company_id = companies.id AND m.role = 'admin')
     WHERE owner_user_id IS NULL`);
   add('companies', 'punch_other_site', "TEXT NOT NULL DEFAULT 'own'"); // badgeage hors de ses sites : 'own' refusé, 'validate' accepté et à vérifier, 'all' libre
+  db.exec("UPDATE employees SET contact_visibility = 'all' WHERE contact_visibility != 'all'"); // coordonnées pro toujours visibles
   add('employees', 'punch_anysite', 'INTEGER NOT NULL DEFAULT 0'); // exception : badge librement sur tous les sites (ex. commercial)
   add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché
   // Matériel professionnel (dans le dossier de suivi) : référence, valeur, état, restitution, accusé du salarié

@@ -1320,12 +1320,10 @@ async function viewOrg(v) {
       <h3>2. Le document tel quel</h3>
       <p class="small muted">Votre organigramme déjà mis en page (PDF, PNG ou JPEG) est proposé à toute l'équipe avec le bouton « Organigramme officiel ». Il ne se met pas à jour tout seul : préférez le tableau pour suivre les recrutements et départs.</p>
       <div class="row"><input type="file" id="ofup" accept="application/pdf,image/png,image/jpeg" style="max-width:360px"><button type="button" id="ofupgo">Déposer</button>${ME.company.orgchart_file ? '<button type="button" class="ghost small" id="ofdel">Retirer le document</button>' : ''}</div></details></div>` : ''}
-    ${me ? `<div class="card"><h2>Mes coordonnées professionnelles</h2>${pb.html}<p class="small muted">Uniquement des coordonnées professionnelles : votre adresse de connexion et vos coordonnées personnelles ne sont jamais affichées.</p><form id="mc" class="grid">
+    ${me ? `<div class="card"><h2>Mes coordonnées professionnelles</h2>${pb.html}<p class="small muted">Vos coordonnées professionnelles sont visibles de vos collègues (annuaire et organigramme). Votre adresse de connexion et vos coordonnées personnelles ne sont jamais affichées.</p><form id="mc" class="grid">
       <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(me.email || '')}" placeholder="prenom.nom@entreprise.re"></label>
-      <label>Qui voit mes coordonnées ?<select name="contact_visibility">
-        ${[['all', 'Mes collègues, y compris sur l’organigramme PDF'], ['app', 'Mes collègues dans ZotRH seulement (pas sur le PDF)'], ['none', 'Seulement moi et l\'administrateur']]
-    .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+
       <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
   $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
   $('#ofile')?.addEventListener('click', async () => {
@@ -1551,8 +1549,9 @@ async function viewEmployees(v) {
   const money = (n) => (n == null ? '—' : `${num(Math.round(n * 100) / 100)} €`);
   v.innerHTML = `<h1>Salariés</h1>
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
+      <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
-      <div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
@@ -1570,6 +1569,32 @@ async function viewEmployees(v) {
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
+  $('#impbtn').addEventListener('click', () => {
+    const box = $('#impbox');
+    box.innerHTML = `<div class="card"><h2>Importer des salariés depuis Excel</h2>
+      <p class="small">Une ligne par salarié. Colonnes reconnues : <strong>Nom, Prénom, Date d'entrée</strong> (obligatoires), et si vous les avez : Poste, Service, Site, Contrat (CDI, CDD, apprentissage, stage), Date de fin, Heures par semaine, Salaire brut, Matricule, Téléphone pro, E-mail pro, Motif du CDD. L'ordre des colonnes n'a pas d'importance.</p>
+      <div class="row"><button type="button" class="ghost" id="imptpl">Télécharger le modèle à remplir</button>
+        <label class="ghost-file"><input type="file" id="impfile" accept=".xlsx,.csv,text/csv" hidden><span class="btnlike">Choisir mon fichier (.xlsx ou .csv)</span></label>
+        <button type="button" class="ghost" id="impx">Fermer</button></div>
+      <p class="small muted">Vous voyez un aperçu avant tout enregistrement. Un salarié déjà présent (même nom et prénom) est mis à jour au lieu d'être créé en double.</p><div id="impres"></div></div>`;
+    box.scrollIntoView({ behavior: 'smooth' });
+    $('#impx').addEventListener('click', () => { box.innerHTML = ''; });
+    $('#imptpl').addEventListener('click', () => download('/api/employees/import/template.csv', 'modele-import-salaries.csv').catch((e) => toast(e.message)));
+    $('#impfile').addEventListener('change', async (ev) => {
+      const f = ev.target.files[0]; if (!f) return;
+      try {
+        const r = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+        const p = await r.json(); if (!r.ok) throw new Error(p.error);
+        $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> (voir pourquoi)` : ''}.</div>
+          <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Action</th><th>Poste</th><th>Contrat</th><th>Entrée</th><th>À corriger / à savoir</th></tr></thead><tbody>
+          ${p.rows.map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
+            <td>${esc(x.job_title || '')}</td><td>${esc(CONTRACTS[x.contract_type] || '')}</td><td>${fr(x.start_date)}</td>
+            <td style="white-space:normal">${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('')}</td></tr>`).join('')}</tbody></table></div>
+          ${p.summary.create + p.summary.update ? `<button type="button" id="impgo">Enregistrer ${p.summary.create + p.summary.update} salarié(s)</button>` : '<p class="small">Corrigez le fichier puis rechargez-le.</p>'}`;
+        $('#impgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/employees/import/${p.token}/apply`); toast(`${x.created} salarié(s) créé(s), ${x.updated} mis à jour`); router(); } catch (e) { toast(e.message); } });
+      } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+    });
+  });
   $('#dsnfile').addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     try {
@@ -1626,8 +1651,7 @@ function employeeForm(e, sites, emps = []) {
       <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
       <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
-      <label>Qui voit son téléphone et son e-mail pro ?<select name="contact_visibility">${[['all', 'Ses collègues, y compris sur l’organigramme PDF'], ['app', 'Ses collègues dans ZotRH seulement (pas sur le PDF)'], ['none', 'Seulement lui/elle et l’administrateur']].map(([k, l]) => `<option value="${k}" ${k === x.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <small class="muted">L'annuaire et l'organigramme montrent les coordonnées pro aux collègues. Le PDF de l'organigramme peut circuler hors de ZotRH. Le salarié peut changer ce choix lui-même.</small></label>
+
     </div>
     <div class="row small">
       <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>

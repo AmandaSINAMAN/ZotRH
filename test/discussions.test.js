@@ -93,11 +93,12 @@ test('annuaire : coordonnées pro selon la visibilité, disponibilité automatiq
   assert.equal(who('Kévin').presence.code, 'later');
   const forAdmin = (await admin('GET', '/api/annuaire')).data;
   assert.equal(forAdmin.find((x) => x.name.startsWith('Léa')).email, 'lea@pro.re');
-  // Coordonnées « RH seulement » : invisibles des collègues
+  // Coordonnées professionnelles : toujours visibles, même si un ancien réglage tentait de les masquer
   const camille = (await admin('GET', '/api/employees')).data.find((x) => x.first_name === 'Camille');
   await admin('PUT', `/api/employees/${camille.id}`, { ...camille, phone_pro: '0262 99 99 99', contact_visibility: 'none' });
   a = (await lea('GET', '/api/annuaire')).data;
-  assert.equal(a.find((x) => x.name.startsWith('Camille')).phone, null);
+  assert.equal(a.find((x) => x.name.startsWith('Camille')).phone, '0262 99 99 99');
+  assert.ok(a.every((x) => !('personal_contact' in x) && !('birth_date' in x)), 'jamais de coordonnées personnelles');
   // Disponibilité choisie, valable le jour même
   assert.equal((await admin('PUT', '/api/me/presence', { status: 'meeting', note: 'jusqu\'à 11 h' })).status, 200);
   a = (await lea('GET', '/api/annuaire')).data;

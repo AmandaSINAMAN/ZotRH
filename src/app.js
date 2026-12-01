@@ -36,6 +36,7 @@ const profil = require('./routes/profil');
 const materiel = require('./routes/materiel');
 const varsuivi = require('./routes/variables');
 const etablissements = require('./routes/etablissements');
+const importSalaries = require('./routes/importsalaries');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -430,6 +431,7 @@ function createApp(db, opts = {}) {
     return id;
   }
 
+  importSalaries.register(app, { q, db, auth, role, audit, bad, HttpError });
   app.get('/api/employees', auth, role('admin', 'manager'), (req, res) => {
     // L'adresse de connexion (souvent personnelle) n'est jamais transmise : seulement l'existence d'un accès
     const rows = q.all(`SELECT e.*, s.name AS site_name, EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id) AS has_account,
@@ -451,7 +453,7 @@ function createApp(db, opts = {}) {
     e.contract_type, e.cdd_reason || null, e.start_date, e.end_date || null, e.weekly_hours, e.iban_enc || null,
     e.bic || null, e.medical_visit_date || null, e.mutuelle || 'a_traiter', e.mutuelle_proof ? 1 : 0,
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0,
-    checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, e.contact_visibility || 'all',
+    checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, 'all',
     e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate), e.classification || null, e.base_salary_cents ?? null);
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
@@ -468,7 +470,7 @@ function createApp(db, opts = {}) {
     e.end_date, e.weekly_hours, e.iban_enc, e.bic, e.medical_visit_date, e.mutuelle, e.mutuelle_proof ? 1 : 0,
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.active ? 1 : 0, e.matricule || null,
     e.ebulletin_optout ? 1 : 0, checkManager(req, e.manager_id, cur.id), e.phone_pro || null, e.email_pro || null,
-    e.contact_visibility || 'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
+    'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
