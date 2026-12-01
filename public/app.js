@@ -725,8 +725,8 @@ async function sharedPlannings(box, week) {
   const d = await api('GET', `/api/shifts/shared?week=${week}`);
   const share = ME.employee.planning_share || 'none';
   box.innerHTML = `<div class="card"><h2>Partage de mon planning</h2>
-    <div class="row"><label style="margin:0">Mes collègues peuvent voir mon planning :<select id="pshare">${[['none', 'Personne (seulement mes responsables RH)'], ['manager', 'Les personnes que j\'encadre'], ['department', 'Mon service'], ['company', 'Toute la structure']].map(([k, l]) => `<option value="${k}" ${k === share ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-    <p class="small muted">Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif, dans l'agenda de l'équipe.</p>
+    <div class="row"><label style="margin:0">Mes collègues peuvent voir mon planning :<select id="pshare">${[['none', 'Seulement moi et l\'administrateur'], ['manager', 'Les personnes que j\'encadre'], ['department', 'Mon service'], ['company', 'Toute la structure']].map(([k, l]) => `<option value="${k}" ${k === share ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <p class="small muted">L'administrateur voit toujours votre planning pour l'organiser, comme un responsable d'équipe s'il y en a un. Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif, dans l'agenda de l'équipe.</p>
     ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${esc(r.employee.first_name)} ${esc(r.employee.last_name)}</strong>
       <span class="small">${r.shifts.map((s) => `${DAYS[(new Date(s.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${s.start_time}–${s.end_time}${s.label ? ` <span class="muted">${esc(s.label)}</span>` : ''}`).join(' · ') || '<span class="muted">aucun créneau</span>'}</span></div>`).join('')}` : ''}</div>`;
   $('#pshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/me/planning-share', { share: e.target.value }); ME.employee.planning_share = e.target.value; toast('Partage enregistré'); } catch (err) { toast(err.message); } });
@@ -1290,7 +1290,7 @@ async function viewOrg(v) {
       <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(me.email || '')}" placeholder="prenom.nom@entreprise.re"></label>
       <label>Qui voit mes coordonnées ?<select name="contact_visibility">
-        ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Personne (seulement le service RH)']]
+        ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Seulement moi et l\'administrateur']]
     .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
   $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
