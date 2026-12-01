@@ -88,6 +88,7 @@ const ROUTES = {
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
+  '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
@@ -223,6 +224,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/contacts': '<path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><circle cx="11.5" cy="10.5" r="2.2"/><path d="M8 16c.8-1.6 2-2.4 3.5-2.4S14.2 14.4 15 16M19 8h2M19 12h2"/>',
   '#/arrets': '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/><path d="M12 9v5M9.5 11.5h5"/>',
   '#/materiel': '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
   '#/contrats': '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
@@ -3192,6 +3194,57 @@ async function viewAides(v) {
   $('#aidesave').addEventListener('click', () => save().catch((e) => toast(e.message)));
   onSubmit($('#aidef'), async (x) => { custom = [...custom, x]; await save(); });
   v.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', () => { custom = custom.filter((a) => a.id !== b.dataset.cdel); save().catch((e) => toast(e.message)); }));
+}
+
+// ---------------- Contacts utiles (administrateurs) ----------------
+async function viewContacts(v) {
+  const d = await api('GET', '/api/contacts');
+  let own = d.own;
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+  const ownCard = (c) => `<div class="card aide contact"><div class="row" style="justify-content:space-between;align-items:flex-start"><strong>${esc(c.name)}</strong><span class="row"><button type="button" class="ghost small" data-ced="${esc(c.id)}">Modifier</button><button type="button" class="ghost small" data-cdl="${esc(c.id)}">Retirer</button></span></div>
+    <small class="muted">${esc(d.own_categories[c.cat] || '')}${c.person ? ` · ${esc(c.person)}` : ''}</small>
+    <div class="contact-lines">${c.phone ? `<a href="tel:${esc(c.phone.replace(/[^0-9+]/g, ''))}">📞 ${esc(c.phone)}</a>` : ''}${c.email ? `<a href="mailto:${esc(c.email)}">✉️ ${esc(c.email)}</a>` : ''}${c.link ? `<a href="${esc(c.link)}" target="_blank" rel="noopener">🌐 ${esc(host(c.link))}</a>` : ''}</div>
+    ${c.note ? `<p class="small">${esc(c.note)}</p>` : ''}</div>`;
+  const visible = d.official.filter((x) => !x.hidden);
+  v.innerHTML = `<h1>Contacts utiles</h1>
+    <p class="muted">Visible uniquement par les administrateurs.</p>
+    <div class="row" style="justify-content:space-between"><h2>Vos contacts</h2><button type="button" id="cadd">Ajouter un contact</button></div>
+    <div class="aides">${own.map(ownCard).join('') || '<div class="card muted small">Ajoutez vos interlocuteurs : cabinet comptable, avocat, médecine du travail, mutuelle, prévoyance, OPCO, organisation patronale…</div>'}</div>
+    <h2>Services officiels gratuits</h2>
+    ${Object.entries(d.categories).map(([k, l]) => { const list = visible.filter((x) => x.cat === k); return list.length ? `<h3>${esc(l)}</h3><div class="aides">${list.map((x) => `<div class="card aide">
+      <strong>${esc(x.name)}</strong>${x.free ? ' <span class="pill ok">gratuit</span>' : ''}<p class="small">${esc(x.role)}</p>
+      <a href="${esc(x.link)}" target="_blank" rel="noopener" class="small">${esc(host(x.link))} ›</a></div>`).join('')}</div>` : ''; }).join('')}
+    <div class="card"><details><summary><strong>Services affichés</strong> <small class="muted">masquez ceux qui ne vous servent pas</small></summary>
+      ${d.official.map((x) => `<label class="row small"><input type="checkbox" data-show="${esc(x.id)}" ${x.hidden ? '' : 'checked'} style="width:auto"> ${esc(x.name)}</label>`).join('')}
+      <button type="button" id="cshow">Enregistrer</button></details></div>
+    <p class="notice">Les coordonnées des services officiels (téléphone, horaires) sont sur leur site : elles changent régulièrement. Les conseils d'une organisation patronale (MEDEF, CPME…) sont en général réservés à ses adhérents.</p>`;
+  const save = async (msg) => {
+    const hidden = [...v.querySelectorAll('[data-show]')].filter((c) => !c.checked).map((c) => c.dataset.show);
+    await api('PUT', '/api/contacts', { hidden, own }); toast(msg); viewContacts(v);
+  };
+  const edit = (c) => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>${c ? 'Modifier le contact' : 'Ajouter un contact'}</h2><form id="cf2"><div class="grid">
+      <label>Type<select name="cat">${Object.entries(d.own_categories).map(([k, l]) => `<option value="${k}" ${c?.cat === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label>Nom (organisme, cabinet…)<input name="name" required maxlength="100" value="${esc(c?.name || '')}"></label>
+      <label>Interlocuteur<input name="person" maxlength="100" value="${esc(c?.person || '')}" data-allow-empty="1"></label>
+      <label>Téléphone<input name="phone" maxlength="30" inputmode="tel" value="${esc(c?.phone || '')}" data-allow-empty="1"></label>
+      <label>E-mail<input name="email" type="email" maxlength="120" value="${esc(c?.email || '')}" data-allow-empty="1"></label>
+      <label>Site<input name="link" maxlength="300" placeholder="https://…" value="${esc(c?.link || '')}" data-allow-empty="1"></label>
+      <label style="grid-column:1/-1">Note<textarea name="note" rows="2" maxlength="500" placeholder="n° d'adhérent, horaires, ce qu'ils traitent…">${esc(c?.note || '')}</textarea></label>
+    </div><div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cfx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#cfx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#cf2'), async (x) => {
+      const prev = own;
+      own = c ? own.map((o) => (o.id === c.id ? { ...x, id: c.id } : o)) : [...own, x];
+      try { await save('Contact enregistré'); box.remove(); } catch (e) { own = prev; throw e; }
+    });
+  };
+  $('#cadd').addEventListener('click', () => edit(null));
+  $('#cshow').addEventListener('click', () => save('Services enregistrés').catch((e) => toast(e.message)));
+  v.querySelectorAll('[data-ced]').forEach((b) => b.addEventListener('click', () => edit(own.find((o) => o.id === b.dataset.ced))));
+  v.querySelectorAll('[data-cdl]').forEach((b) => b.addEventListener('click', () => { if (!confirm('Retirer ce contact ?')) return; own = own.filter((o) => o.id !== b.dataset.cdl); save('Contact retiré').catch((e) => toast(e.message)); }));
 }
 
 function commTabs(active) {

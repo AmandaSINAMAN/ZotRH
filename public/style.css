@@ -692,3 +692,6 @@ th.conf-start, td.conf-start { border-left: 2px solid color-mix(in srgb, var(--b
 .arr-task .check { margin: 0; } .arr-task small.bad { color: var(--danger); font-weight: 600; }
 label.check { display: flex; flex-direction: row; gap: 8px; align-items: center; align-self: end; } label.check input { width: auto; margin: 0; }
 .dialog.wide th, .dialog.wide td { white-space: nowrap; }
+.contact-lines { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; font-size: .9rem; } .contact-lines a { text-decoration: none; }
+.aide .pill { align-self: flex-start; width: auto; }
+.contact > .row { flex-wrap: nowrap; gap: 8px; } .contact > .row .row { flex-shrink: 0; gap: 4px; }

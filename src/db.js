@@ -707,6 +707,7 @@ function migrate(db) {
   add('companies', 'org_structures', 'TEXT');
   add('companies', 'sick_rules', 'TEXT'); // arrêts de travail : règle de maintien de salaire, subrogation (JSON)
   add('leave_requests', 'arret_kind', 'TEXT'); // absence créée par un arrêt de travail : nature de l'arrêt
+  add('companies', 'contacts_info', 'TEXT'); // contacts utiles : services masqués et contacts de l'entreprise (JSON, chiffré)
   add('companies', 'aides_info', 'TEXT'); // aides et droits : fiches masquées et fiches ajoutées par l'entreprise (JSON)
   add('companies', 'pay_items', 'TEXT'); // éléments de paie activés, réglages et éléments créés par l'entreprise (JSON)
   add('companies', 'tr_value_cents', 'INTEGER'); // valeur d'un titre-restaurant

@@ -1,0 +1,30 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = '6'.repeat(64);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test('contacts utiles : services officiels, contacts de l\'entreprise, réservés aux administrateurs', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
+  const admin = client(), lea = client();
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'l@d.re', password: 'motdepasse-l1', role: 'employee' });
+  await lea('POST', '/api/login', { email: 'l@d.re', password: 'motdepasse-l1' });
+  assert.equal((await lea('GET', '/api/contacts')).status, 403);
+  let d = (await admin('GET', '/api/contacts')).data;
+  assert.ok(d.official.some((x) => x.id === 'deets' && x.link.startsWith('https://')));
+  assert.equal((await admin('PUT', '/api/contacts', { own: [{ name: 'Cabinet', email: 'pas-un-mail' }] })).status, 400);
+  assert.equal((await admin('PUT', '/api/contacts', { own: [{ name: 'Cabinet', link: 'javascript:alert(1)' }] })).status, 400);
+  await admin('PUT', '/api/contacts', { hidden: ['cci'], own: [{ cat: 'cabinet', name: 'Cabinet Exemple', person: 'M. Test', phone: '0262 00 00 00', email: 'contact@exemple.re' }] });
+  d = (await admin('GET', '/api/contacts')).data;
+  assert.equal(d.official.find((x) => x.id === 'cci').hidden, true);
+  assert.equal(d.own[0].name, 'Cabinet Exemple'); assert.ok(/^c_/.test(d.own[0].id));
+  const raw = db.prepare('SELECT contacts_info FROM companies').get().contacts_info;
+  assert.ok(!raw.includes('Cabinet Exemple'), 'contacts chiffrés en base');
+});

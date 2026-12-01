@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const ExcelJS = require('exceljs');
-const { encryptBuffer, decryptBuffer, token } = require('../lib/secret');
+const { encryptBuffer, decryptBuffer, encrypt, decrypt, token } = require('../lib/secret');
+const CONTACTS = require('../lib/contacts');
 const AIDES = require('../lib/aides');
 
 const IMG = { 'image/jpeg': [0xff, 0xd8], 'image/png': [0x89, 0x50], 'image/webp': [0x52, 0x49] };
@@ -108,6 +109,36 @@ function register(app, ctx) {
     });
     q.run('UPDATE companies SET aides_info = ? WHERE id = ?', JSON.stringify({ hidden, custom }), req.user.company_id);
     audit(req, 'aides.update', { hidden: hidden.length, custom: custom.length });
+    res.json({ ok: true });
+  });
+
+  // ---------- Contacts utiles (administrateurs) ----------
+  const contactsCfg = (companyId) => {
+    const raw = q.get('SELECT contacts_info FROM companies WHERE id = ?', companyId).contacts_info;
+    try { return raw ? JSON.parse(decrypt(raw)) : {}; } catch { return {}; }
+  };
+  app.get('/api/contacts', auth, role('admin'), (req, res) => {
+    const cfg = contactsCfg(req.user.company_id), hidden = new Set(cfg.hidden || []);
+    res.json({ categories: CONTACTS.CATEGORIES, own_categories: CONTACTS.OWN,
+      official: CONTACTS.OFFICIAL.map((x) => ({ ...x, hidden: hidden.has(x.id) })), own: cfg.own || [] });
+  });
+  app.put('/api/contacts', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const known = new Set(CONTACTS.OFFICIAL.map((x) => x.id));
+    const hidden = (Array.isArray(b.hidden) ? b.hidden : []).filter((x) => known.has(x));
+    const txt = (x, n) => String(x ?? '').trim().slice(0, n);
+    const own = (Array.isArray(b.own) ? b.own : []).slice(0, 60).map((x, i) => {
+      const name = txt(x.name, 100);
+      if (!name) throw bad('Nom du contact manquant');
+      const email = txt(x.email, 120), phone = txt(x.phone, 30), link = txt(x.link, 300);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad(`Adresse e-mail invalide pour « ${name} »`);
+      if (phone && !/^[0-9+().\s-]{6,30}$/.test(phone)) throw bad(`Téléphone invalide pour « ${name} »`);
+      if (link && !/^https:\/\/[^\s]+$/.test(link)) throw bad('Site : adresse commençant par https://');
+      return { id: /^c_\w{3,20}$/.test(x.id || '') ? x.id : `c_${Date.now().toString(36)}${i}`, cat: CONTACTS.OWN[x.cat] ? x.cat : 'autre', name,
+        person: txt(x.person, 100), phone, email, link, note: txt(x.note, 500) };
+    });
+    q.run('UPDATE companies SET contacts_info = ? WHERE id = ?', encrypt(JSON.stringify({ hidden, own })), req.user.company_id);
+    audit(req, 'contacts.update', { hidden: hidden.length, own: own.length });
     res.json({ ok: true });
   });
 
