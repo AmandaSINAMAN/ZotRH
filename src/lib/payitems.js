@@ -37,6 +37,7 @@ const CATALOG = [
   { code: 'rappel', label: 'Rappel de salaire', cat: 'gains', treatment: 'brut', unit: '€' },
   { code: 'indemnite_precarite', label: 'Indemnité de fin de contrat (précarité)', cat: 'gains', treatment: 'brut', unit: '€' },
   { code: 'icp', label: 'Indemnité compensatrice de congés payés', cat: 'gains', treatment: 'brut', unit: '€' },
+  { code: 'preavis', label: 'Indemnité compensatrice de préavis', cat: 'gains', treatment: 'brut', unit: '€' },
   { code: 'autre', label: 'Autre gain soumis', cat: 'gains', treatment: 'brut', unit: '€', on: true },
   // Avantages en nature
   { code: 'avantage', label: 'Avantage en nature (autre)', cat: 'aen', treatment: 'aen', unit: '€', on: true },
@@ -51,6 +52,7 @@ const CATALOG = [
   { code: 'teletravail', label: 'Allocation de télétravail', cat: 'frais', treatment: 'frais', unit: '€' },
   { code: 'transport', label: 'Prise en charge du transport en commun', cat: 'frais', treatment: 'frais', unit: '€' },
   { code: 'grand_deplacement', label: 'Indemnité de grand déplacement', cat: 'frais', treatment: 'frais', unit: '€' },
+  { code: 'indemnite_rupture', label: 'Indemnité de licenciement ou de rupture conventionnelle', cat: 'frais', treatment: 'frais', unit: '€', note: 'exonérée dans les limites légales : au-delà, part soumise à vérifier' },
   { code: 'ppv', label: 'Prime de partage de la valeur', cat: 'frais', treatment: 'frais', unit: '€', note: 'exonérée sous conditions : à vérifier avec votre gestionnaire' },
   // Retenues
   { code: 'repas', label: 'Titres-restaurant', cat: 'retenues', treatment: 'tr', unit: 'nb', on: true },

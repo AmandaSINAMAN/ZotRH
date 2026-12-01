@@ -1597,7 +1597,7 @@ async function viewEmployees(v) {
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
-          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}</span></td>
+          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
@@ -1669,6 +1669,48 @@ async function viewEmployees(v) {
     });
   }
   v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites, emps)));
+  v.querySelectorAll('[data-out]').forEach((b) => b.addEventListener('click', () => sortieDialog(emps.find((e) => e.id === Number(b.dataset.out)))));
+}
+
+/** Fin de contrat : motif et date, solde de tout compte calculé (modifiable), puis documents et démarches. */
+async function sortieDialog(e) {
+  const motifs = await api('GET', '/api/sortie/motifs');
+  const box = document.createElement('div'); box.className = 'overlay';
+  const defMotif = e.contract_type === 'CDD' ? 'fin_cdd' : e.contract_type === 'APPRENTISSAGE' ? 'fin_apprentissage' : 'demission';
+  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Fin de contrat — ${esc(e.first_name)} ${esc(e.last_name)}</h2><button type="button" class="ghost small" id="sox">Fermer</button></div>
+    <p class="small muted">${esc(CONTRACTS[e.contract_type] || '')} depuis le ${fr(e.start_date)} · solde de congés : ${num(e.leave_balance_days || 0)} j ouvrables</p>
+    <form id="sof" class="grid"><label>Motif<select name="motif">${Object.entries(motifs).map(([k, l]) => `<option value="${k}" ${k === defMotif ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label>Dernier jour du contrat<input type="date" name="exit_date" required value="${esc(e.end_date || today())}"></label>
+      <label>Préavis non effectué, payé (mois)<input type="number" name="notice_months_paid" min="0" max="6" step="0.5" value="0"></label>
+      ${e.contract_type === 'CDD' ? '<label>Taux de l\'indemnité de fin de CDD (%)<input type="number" name="precarite_rate" min="0" max="20" step="0.5" value="10"></label>' : ''}
+      <div><button type="submit">Calculer le solde de tout compte</button></div></form>
+    <div id="sores"></div></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#sox').addEventListener('click', () => { box.remove(); router(); });
+  onSubmit(box.querySelector('#sof'), async (d) => {
+    const s = await api('POST', `/api/sortie/${e.id}/preview`, d);
+    const out = box.querySelector('#sores');
+    out.innerHTML = `<h3>Solde de tout compte — ${esc(s.motif)}</h3>
+      <p class="small muted">Ancienneté : ${num(Math.floor(s.seniority_months / 12))} an(s) et ${num(Math.round(s.seniority_months % 12))} mois${s.legal_notice_months != null ? ` · préavis légal : ${s.legal_notice_months} mois (la convention peut prévoir plus)` : ''}</p>
+      ${s.warnings.map((w) => `<div class="alert medium">${esc(w)}</div>`).join('')}
+      <div class="table-wrap"><table><thead><tr><th>Indemnité</th><th>Calcul</th><th class="num">Montant (€, modifiable)</th></tr></thead><tbody>
+      ${s.lines.map((l, i) => `<tr><td><strong>${esc(l.label)}</strong></td><td class="small" style="white-space:normal">${esc(l.detail)}</td><td class="num"><input data-sl="${i}" inputmode="decimal" value="${l.amount.toFixed(2)}" style="width:120px;text-align:right"></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucune indemnité de fin de contrat pour ce motif.</td></tr>'}</tbody></table></div>
+      <p class="small">S'ajoutent le salaire du dernier mois et les éléments habituels, calculés sur le bulletin du mois de sortie.</p>
+      <button type="button" id="sogo">Valider la fin de contrat</button>
+      <p class="notice">Valider : les indemnités sont reportées sur le dernier bulletin (Préparation de la paie), le solde de congés est remis à zéro, le certificat de travail et le reçu pour solde de tout compte (à signer) sont déposés dans son coffre-fort, le matériel passe « à restituer » et les accès « à fermer ».</p>`;
+    out.querySelector('#sogo').addEventListener('click', async () => {
+      if (!confirm(`Valider la fin de contrat de ${e.first_name} ${e.last_name} au ${fr(d.exit_date)} ?`)) return;
+      const lines = s.lines.map((l, i) => ({ ...l, amount: Number(String(out.querySelector(`[data-sl="${i}"]`).value).replace(',', '.').replace(/\s/g, '')) }));
+      try {
+        const r = await api('POST', `/api/sortie/${e.id}/apply`, { ...d, lines });
+        out.innerHTML = `<div class="alert info">Fin de contrat enregistrée.</div><h3>Démarches</h3>
+          ${r.checklist.map((c) => `<div class="small" style="margin:4px 0">${c.done ? '<span class="pill ok">fait</span>' : '<span class="pill warn">à faire</span>'} ${esc(c.text)}</div>`).join('')}
+          <div class="row" style="margin-top:10px"><a class="btnlike ghost" href="#/variables">Préparation de la paie ›</a><a class="btnlike ghost" href="#/coffre">Coffre-fort ›</a><a class="btnlike ghost" href="#/materiel">Matériel ›</a></div>`;
+        box.querySelector('#sof').remove();
+        out.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => box.remove()));
+      } catch (err) { toast(err.message); }
+    });
+  });
 }
 
 function employeeForm(e, sites, emps = []) {

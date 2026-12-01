@@ -436,6 +436,16 @@ CREATE TABLE IF NOT EXISTS var_checks (
   checked_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (company_id, employee_id, period)
 );
+CREATE TABLE IF NOT EXISTS exits (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  exit_date TEXT NOT NULL,
+  motif TEXT NOT NULL,
+  data TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS var_sends (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
