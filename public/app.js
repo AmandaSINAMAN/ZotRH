@@ -2240,6 +2240,10 @@ async function viewPaie(v) {
       </div>
       ${veille.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail)}</small></div>`).join('')}
       <h2>Sources officielles suivies</h2>${veille.sources.map((x) => `<div class="absent"><strong>${esc(x.name)}</strong><span class="small muted">${esc(x.how)} <a href="${esc(x.url)}" target="_blank" rel="noopener">source</a></span></div>`).join('')}`}</div>
+    <div class="card"><h2>Taux d'impôt des salariés (prélèvement à la source)</h2>
+      <p class="small">Après chaque DSN, l'administration fiscale renvoie le taux de chaque salarié dans un <strong>compte rendu nominatif</strong>. Téléchargez-le sur net-entreprises (espace DSN › comptes rendus › taux de prélèvement à la source) et déposez-le ici : ZotRH met à jour les taux pour les prochains bulletins. Un tableau avec les colonnes Nom, Prénom et Taux fonctionne aussi.</p>
+      <label class="ghost-file"><input type="file" id="pasfile" accept=".txt,.xml,.csv,.xlsx,.dsn,text/plain" hidden><span class="btnlike">Déposer le compte rendu des taux</span></label>
+      <div id="pasres"></div><p class="notice">Le fichier n'est pas conservé. Les salariés sont reconnus par leur n° de sécurité sociale (identité DSN), sinon par leur matricule ou leurs nom et prénom.</p></div>
     <div class="card"><h2>Paramètres de paie</h2><form id="psf"><div class="grid">
       <label>Adresse de l'établissement (bulletin)<input name="address" value="${esc(st.address || '')}" data-allow-empty="1"></label>
       <label>Code APE<input name="ape" value="${esc(st.ape || '')}" data-allow-empty="1" placeholder="8559A"></label>
@@ -2276,6 +2280,19 @@ async function viewPaie(v) {
           <td class="num">${x.actual.net_before_tax != null ? euros(x.actual.net_before_tax * 100) : ''}</td><td class="num">${x.zotrh ? euros(x.zotrh.net_before_tax * 100) : '—'}</td>
           <td class="num">${x.diff == null ? '' : Math.abs(x.diff) <= 0.05 ? '<span class="pill ok">identique</span>' : `<span class="pill bad">${x.diff > 0 ? '+' : ''}${num(x.diff)} €</span>`}</td></tr>`).join('')}</tbody></table></div>
         <p class="notice">Le fichier a été lu puis oublié : il n'est pas conservé. Un écart vient le plus souvent d'une variable du mois (absence, prime, heures) ou d'un paramètre (mutuelle, prévoyance) : ouvrez « Détail » pour corriger.</p></div>`;
+    } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
+  });
+  $('#pasfile')?.addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      const r = await fetch('/api/pas/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      const p = await r.json(); if (!r.ok) throw new Error(p.error);
+      $('#pasres').innerHTML = `<div class="alert info">${p.changes} taux à mettre à jour${p.unmatched ? `, ${p.unmatched} personne(s) non reconnue(s)` : ''}.</div>
+        <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Reconnu par</th><th class="num">Taux actuel</th><th class="num">Nouveau taux</th></tr></thead><tbody>
+        ${p.rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.found ? esc(x.how) : '<span class="pill warn">non reconnu</span>'}</td><td class="num">${x.old_rate == null ? 'neutre' : `${num(x.old_rate)} %`}</td>
+          <td class="num">${x.old_rate === x.new_rate ? `<span class="muted">${num(x.new_rate)} %</span>` : `<strong>${num(x.new_rate)} %</strong>`}</td></tr>`).join('')}</tbody></table></div>
+        ${p.changes ? `<button type="button" id="pasgo">Mettre à jour ${p.changes} taux</button>` : '<p class="small muted">Tous les taux sont déjà à jour.</p>'}`;
+      $('#pasgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/pas/import/${p.token}/apply`); toast(`${x.updated} taux mis à jour`); $('#pasres').innerHTML = ''; } catch (e) { toast(e.message); } });
     } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
   });
   onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });

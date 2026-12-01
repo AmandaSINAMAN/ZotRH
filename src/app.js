@@ -37,6 +37,7 @@ const materiel = require('./routes/materiel');
 const varsuivi = require('./routes/variables');
 const etablissements = require('./routes/etablissements');
 const importSalaries = require('./routes/importsalaries');
+const pasImport = require('./routes/pasimport');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -441,6 +442,7 @@ function createApp(db, opts = {}) {
   }
 
   importSalaries.register(app, { q, db, auth, role, audit, bad, HttpError });
+  pasImport.register(app, { q, auth, role, audit, bad, HttpError });
   app.get('/api/employees', auth, role('admin', 'manager'), (req, res) => {
     // L'adresse de connexion (souvent personnelle) n'est jamais transmise : seulement l'existence d'un accès
     const rows = q.all(`SELECT e.*, s.name AS site_name, EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id) AS has_account,
