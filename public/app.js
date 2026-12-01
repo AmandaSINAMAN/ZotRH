@@ -2363,8 +2363,11 @@ async function viewSettings(v) {
       <button type="submit">Enregistrer</button></form>
       <p class="notice">Convention 1516 : contingent de 145 h par an (art. 10-1), heures sup payées ou remplacées par un repos dans la limite de 90 h par an, majorations légales (25 % puis 50 %), heures complémentaires majorées de 20 % jusqu'à 1/10 du contrat, maladie à 100 % comptée pour les CP (art. 12), jour férié travaillé majoré de 100 % ou récupéré.</p></div>
     <div class="card"><h2>Temps de travail (règlement intérieur)</h2><form id="tf"><div class="grid">
-      <label>Heures supplémentaires<select name="overtime_mode"><option value="pay" ${c.overtime_mode === 'pay' ? 'selected' : ''}>Payées (majorées sur le bulletin)</option>
-        <option value="rcc" ${c.overtime_mode === 'rcc' ? 'selected' : ''}>Converties en repos compensateur (non payées)</option></select></label>
+      <fieldset class="pmodes" style="grid-column:1/-1"><legend>Heures supplémentaires dans l'entreprise <small class="muted">(cochez seulement ce que vous pratiquez)</small></legend>
+        <label class="row small"><input type="checkbox" name="ot_pay" ${c.overtime_both || c.overtime_mode === 'pay' ? 'checked' : ''} style="width:auto"> <span><strong>Payées</strong> sur le bulletin, avec leur majoration</span></label>
+        <label class="row small"><input type="checkbox" name="ot_rcc" ${c.overtime_both || c.overtime_mode === 'rcc' ? 'checked' : ''} style="width:auto"> <span><strong>Récupérées en repos</strong> (repos compensateur, non payées)</span></label>
+        <label id="otdef" ${c.overtime_both ? '' : 'hidden'}>Pour les nouveaux salariés<select name="overtime_mode"><option value="pay" ${c.overtime_mode === 'pay' ? 'selected' : ''}>Payées</option><option value="rcc" ${c.overtime_mode === 'rcc' ? 'selected' : ''}>Récupérées en repos</option></select></label>
+        <small class="muted" id="othint" ${c.overtime_both ? '' : 'hidden'}>Choisissez ensuite pour chacun dans « Règles par salarié » ci-dessous.</small></fieldset>
       <fieldset class="pmodes" style="grid-column:1/-1"><legend>Modes de pointage utilisés <small class="muted">(cochez les deux si cela dépend des salariés)</small></legend>
         <label class="row small"><input type="checkbox" name="pm_free" ${c.punch_both || c.punch_mode === 'free' ? 'checked' : ''} style="width:auto"> <span><strong>Planning libre</strong> : le salarié gère sa semaine, validation en fin de mois (ex. commerciaux, cadres)</span></label>
         <label class="row small"><input type="checkbox" name="pm_validation" ${c.punch_both || c.punch_mode === 'validation' ? 'checked' : ''} style="width:auto"> <span><strong>Validation systématique</strong> de chaque écart avec le planning (ex. personnel de bureau, accueil)</span></label>
@@ -2406,8 +2409,8 @@ async function viewSettings(v) {
       <div id="sempbox"></div>
       <div class="row" style="margin:10px 0"><button type="button" class="secondary" id="sdisc">Retrouver les établissements de l'entreprise</button><span class="small muted">À partir du SIREN (début du SIRET du siège), dans l'annuaire officiel des entreprises : vous choisissez ceux à ajouter.</span></div>
       <div id="sdiscbox"></div>
-      <fieldset class="rccq" id="posite"><legend>Badgeage sur un autre site que celui du salarié</legend>
-        <p class="small muted" style="margin:0 0 8px">Exemple : Léa travaille au site Nord. Un jour, elle badge au site Sud (réunion, remplacement…). Que fait ZotRH ? Ce réglage vaut pour tous ; pour quelques personnes qui se déplacent (commerciaux…), cochez-les dans « Règles par salarié » : elles badgeront librement partout.</p>
+      <fieldset class="rccq" id="posite"><legend>Badgeage sur un autre site que celui du salarié : règle des nouveaux salariés</legend>
+        <p class="small muted" style="margin:0 0 8px">Exemple : Léa travaille au site Nord. Un jour, elle badge au site Sud (réunion, remplacement…). Que fait ZotRH ? Choisissez ici la règle donnée aux nouveaux salariés ; pour chaque personne, ajustez-la dans « Règles par salarié » (colonne « Badgeage sur un autre site »).</p>
         ${[['own', 'Le badgeage est bloqué : chacun badge uniquement sur son ou ses sites'], ['validate', 'Le badgeage passe, et le responsable est prévenu pour vérifier'], ['all', 'Le badgeage passe librement, quel que soit le site']].map(([k, l]) => `<label class="mcase"><input type="radio" name="posite" value="${k}" ${(c.punch_other_site || 'own') === k ? 'checked' : ''}><span><strong>${l}</strong></span></label>`).join('')}</fieldset>
       <p class="small muted">Un salarié peut être rattaché à plusieurs sites (bouton « Salariés rattachés »). Sans aucun rattachement, il peut badger sur tous les sites. Un rendez-vous planifié hors site reste toujours accepté.</p>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
@@ -2440,13 +2443,20 @@ async function viewSettings(v) {
     if (!confirm('Appliquer les règles de la convention des organismes de formation (IDCC 1516) ?')) return;
     try { await api('PUT', '/api/company', { apply_ccn: '1516' }); toast('Convention 1516 appliquée'); ME = null; router(); } catch (e) { toast(e.message); }
   });
-  const pmToggle = () => { const both = $('#tf').elements.pm_free.checked && $('#tf').elements.pm_validation.checked; $('#pmdef').hidden = !both; $('#pmhint').hidden = !both; };
+  const pmToggle = () => {
+    const E = $('#tf').elements, both = E.pm_free.checked && E.pm_validation.checked, ob = E.ot_pay.checked && E.ot_rcc.checked;
+    $('#pmdef').hidden = !both; $('#pmhint').hidden = !both; $('#otdef').hidden = !ob; $('#othint').hidden = !ob;
+  };
+  $('#tf').elements.ot_pay.addEventListener('change', pmToggle); $('#tf').elements.ot_rcc.addEventListener('change', pmToggle);
   $('#tf').elements.pm_free.addEventListener('change', pmToggle); $('#tf').elements.pm_validation.addEventListener('change', pmToggle);
   onSubmit($('#tf'), async (d) => {
     d.punch_modes = [d.pm_free && 'free', d.pm_validation && 'validation'].filter(Boolean);
     if (!d.punch_modes.length) throw new Error('Cochez au moins un mode de pointage');
     if (d.punch_modes.length === 1) d.punch_mode = d.punch_modes[0];
-    delete d.pm_free; delete d.pm_validation;
+    d.overtime_modes = [d.ot_pay && 'pay', d.ot_rcc && 'rcc'].filter(Boolean);
+    if (!d.overtime_modes.length) throw new Error('Cochez au moins un traitement des heures supplémentaires');
+    if (d.overtime_modes.length === 1) d.overtime_mode = d.overtime_modes[0];
+    delete d.pm_free; delete d.pm_validation; delete d.ot_pay; delete d.ot_rcc;
     await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router();
   });
   timeExceptions($('#exc'));
@@ -3249,23 +3259,38 @@ async function viewRegistre(v) {
 /** Exceptions individuelles aux règles de temps de travail (cases à cocher par salarié). */
 async function timeExceptions(box) {
   const x = await api('GET', '/api/time-rules/exceptions');
-  const OT = { pay: 'heures sup payées', rcc: 'heures sup en repos compensateur' }, PM = { free: 'planning libre', validation: 'validation de chaque écart' };
-  const otOther = x.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = x.punch_mode === 'free' ? 'validation' : 'free';
-  const PR = { approval: 'demande d\'accord', inform: 'simple information' }, prOther = x.proposal_mode === 'inform' ? 'approval' : 'inform';
-  const KEYS = { overtime: 'overtime_mode_override', punch: 'punch_mode_override', proposal: 'proposal_mode_override', anysite: 'punch_anysite' };
-  const list = (key, other) => x.employees.map((e) => `<label class="exc-item"><input type="checkbox" data-exc="${key}" value="${e.id}" ${e[KEYS[key]] === other ? 'checked' : ''}>
-      <span>${esc(e.last_name)} ${esc(e.first_name)}${e.job_title ? `<small class="muted"> · ${esc(e.job_title)}</small>` : ''}</span></label>`).join('') || '<p class="muted small">Aucun salarié.</p>';
+  const OT = { pay: 'Payées', rcc: 'En repos' }, PM = { free: 'Planning libre', validation: 'Validation' };
+  const PR = { approval: 'Demande', inform: 'Information' };
+  const ST = { own: 'Bloqué', validate: 'Signalé', all: 'Libre' };
+  const cols = [
+    x.overtime_both ? ['overtime', 'Heures sup', OT, (e) => e.overtime_mode_override || x.overtime_mode] : null,
+    x.punch_both ? ['punch', 'Pointage', PM, (e) => e.punch_mode_override || x.punch_mode] : null,
+    ['proposal', 'Créneau ajouté', PR, (e) => e.proposal_mode_override || x.proposal_mode],
+    ['site', 'Autre site', ST, (e) => e.punch_site_override || (e.punch_anysite ? 'all' : x.punch_other_site)],
+  ].filter(Boolean);
+  const fixed = [!x.overtime_both && `heures sup ${OT[x.overtime_mode].toLowerCase()}`, !x.punch_both && `pointage en ${PM[x.punch_mode].toLowerCase()}`].filter(Boolean);
   box.innerHTML = `<h2>Règles par salarié</h2>
-    <p class="small">Les règles ci-dessus s'appliquent à tous. Cochez les salariés qui suivent l'autre règle (un commercial n'a pas forcément les mêmes règles qu'un salarié de bureau).</p>
-    <div class="exc-cols"><fieldset class="exc"><legend>En <strong>${OT[otOther]}</strong> <small class="muted">(règle générale : ${OT[x.overtime_mode]})</small></legend>${list('overtime', otOther)}</fieldset>
-      ${x.punch_both ? `<fieldset class="exc"><legend>En <strong>${PM[pmOther]}</strong> <small class="muted">(les autres : ${PM[x.punch_mode]})</small></legend>${list('punch', pmOther)}</fieldset>` : ''}
-      <fieldset class="exc"><legend>Créneaux ajoutés en <strong>${PR[prOther]}</strong> <small class="muted">(règle générale : ${PR[x.proposal_mode]})</small></legend>${list('proposal', prOther)}</fieldset>
-      <fieldset class="exc"><legend>Badgent <strong>librement sur tous les sites</strong> <small class="muted">(personnes qui se déplacent)</small></legend>${list('anysite', 1)}</fieldset></div>
+    <p class="small">Chaque salarié suit la règle choisie dans sa ligne : par exemple, un commercial n'a pas forcément les mêmes règles qu'un salarié de bureau.${fixed.length ? ` Pour tout le monde : ${fixed.join(', ')} (modifiable dans « Temps de travail » ci-dessus).` : ''}</p>
+    <div class="table-wrap"><table class="rules"><thead><tr><th>Salarié</th>${cols.map(([k, l, opts]) => `<th>${esc(l)}<select data-all="${k}" class="mini" aria-label="Appliquer à tous"><option value="">Appliquer à tous…</option>${Object.entries(opts).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></th>`).join('')}</tr></thead><tbody>
+    ${x.employees.map((e) => `<tr data-id="${e.id}"><td><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong>${e.job_title ? `<small class="muted" style="display:block">${esc(e.job_title)}</small>` : ''}</td>
+      ${cols.map(([k, , opts, cur]) => `<td><select data-k="${k}">${Object.entries(opts).map(([v, t]) => `<option value="${v}" ${String(cur(e)) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length + 1}" class="muted">Aucun salarié.</td></tr>`}</tbody></table></div>
+    <p class="small muted rules-legend">${x.overtime_both ? '<span><strong>Heures sup</strong> : payées sur le bulletin, ou récupérées en repos.</span>' : ''}${x.punch_both ? '<span><strong>Pointage</strong> : planning libre (validé en fin de mois) ou validation de chaque écart.</span>' : ''}
+      <span><strong>Créneau ajouté</strong> : demande d'accord au responsable, ou simple information.</span>
+      <span><strong>Autre site</strong> : badgeage bloqué hors de ses sites, signalé au responsable, ou libre partout.</span></p>
     <button type="button" id="excsave">Enregistrer les règles par salarié</button>
-    <p class="notice">Le compteur de repos d'un salarié passé en repos compensateur démarre le jour de l'exception. Les heures déjà payées ne sont pas reprises.</p>`;
+    ${x.overtime_both ? '<p class="notice">Le compteur de repos d\'un salarié passé en « récupérées en repos » démarre le jour du changement. Les heures déjà payées ne sont pas reprises.</p>' : ''}`;
+  box.querySelectorAll('[data-all]').forEach((s) => s.addEventListener('change', () => {
+    if (!s.value) return;
+    box.querySelectorAll(`select[data-k="${s.dataset.all}"]`).forEach((x2) => { x2.value = s.value; });
+    s.value = '';
+  }));
   box.querySelector('#excsave').addEventListener('click', async () => {
-    const pick = (k) => [...box.querySelectorAll(`[data-exc="${k}"]`)].filter((c) => c.checked).map((c) => Number(c.value));
-    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch'), proposal: pick('proposal'), anysite: pick('anysite') }); toast('Règles par salarié enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
+    const rows = [...box.querySelectorAll('tr[data-id]')].map((tr) => {
+      const r = { id: Number(tr.dataset.id) };
+      tr.querySelectorAll('select[data-k]').forEach((s) => { r[s.dataset.k] = s.value; });
+      return r;
+    });
+    try { await api('PUT', '/api/time-rules/exceptions', { rows }); toast('Règles par salarié enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
   });
 }
 

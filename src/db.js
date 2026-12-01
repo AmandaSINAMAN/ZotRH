@@ -666,6 +666,8 @@ function migrate(db) {
   add('companies', 'punch_other_site', "TEXT NOT NULL DEFAULT 'own'"); // badgeage hors de ses sites : 'own' refusé, 'validate' accepté et à vérifier, 'all' libre
   db.exec("UPDATE employees SET contact_visibility = 'all' WHERE contact_visibility != 'all'"); // coordonnées pro toujours visibles
   add('employees', 'punch_anysite', 'INTEGER NOT NULL DEFAULT 0'); // exception : badge librement sur tous les sites (ex. commercial)
+  add('employees', 'punch_site_override', 'TEXT'); // règle propre au salarié pour un autre site : 'own', 'validate', 'all'
+  db.exec("UPDATE employees SET punch_site_override = 'all', punch_anysite = 0 WHERE punch_anysite = 1");
   add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché
   // Matériel professionnel (dans le dossier de suivi) : référence, valeur, état, restitution, accusé du salarié
   add('employee_records', 'ref', 'TEXT');
@@ -676,6 +678,8 @@ function migrate(db) {
   add('employee_records', 'ack_ip', 'TEXT');
   add('companies', 'punch_both', 'INTEGER NOT NULL DEFAULT 0'); // les deux modes de pointage utilisés, répartis par salarié
   db.exec('UPDATE companies SET punch_both = 1 WHERE punch_both = 0 AND EXISTS (SELECT 1 FROM employees e WHERE e.company_id = companies.id AND e.punch_mode_override IS NOT NULL)');
+  add('companies', 'overtime_both', 'INTEGER NOT NULL DEFAULT 0'); // heures sup payées pour certains, en repos pour d'autres
+  db.exec('UPDATE companies SET overtime_both = 1 WHERE overtime_both = 0 AND EXISTS (SELECT 1 FROM employees e WHERE e.company_id = companies.id AND e.overtime_mode_override IS NOT NULL)');
   add('companies', 'proposal_mode', "TEXT NOT NULL DEFAULT 'approval'"); // créneau ajouté par un salarié : 'approval' (demande) ou 'inform' (information)
   add('employees', 'proposal_mode_override', 'TEXT');
   add('shifts', 'informed', 'INTEGER NOT NULL DEFAULT 0'); // créneau ajouté par le salarié en simple information

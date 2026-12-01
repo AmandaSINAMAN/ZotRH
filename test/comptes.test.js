@@ -77,6 +77,11 @@ test('créateur et administrateurs, compte détaché, rattachement aux sites et 
   await owner('PUT', '/api/time-rules/exceptions', { overtime: [], punch: [], proposal: [], anysite: [C.id] });
   r = await chloe('POST', '/api/punch', { lat: -21.3393, lng: 55.4781, accuracy: 10 });
   assert.equal(r.status, 201); assert.equal(r.data.other_site, false);
+  // Règle propre au salarié : libre pour l'entreprise, mais « signalé » pour Chloé
+  await owner('PUT', '/api/company', { punch_other_site: 'all' });
+  await owner('PUT', '/api/time-rules/exceptions', { rows: [{ id: C.id, proposal: 'approval', site: 'validate' }] });
+  r = await chloe('POST', '/api/punch', { lat: -21.3393, lng: 55.4781, accuracy: 10 });
+  assert.equal(r.status, 201); assert.equal(r.data.other_site, true);
 });
 
 test("inscription d'un administrateur externe : pas de fiche salarié", async (t) => {

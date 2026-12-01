@@ -640,3 +640,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--bordeaux-soft) 35%, tra
 .pp-item.new { background: var(--marron-soft); color: var(--warn); }
 .dialog.wide { max-width: 920px; width: calc(100% - 32px); max-height: 90vh; overflow-y: auto; }
 @media (max-width: 800px) { .pp-steps { grid-template-columns: 1fr 1fr; } }
+.rules th { vertical-align: bottom; }
+.rules select.mini { display: block; margin-top: 6px; font-size: .75rem; padding: 4px 8px; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--muted); }
+.rules td select { min-width: 140px; margin: 0; }
+.rules-legend { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }

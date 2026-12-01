@@ -283,13 +283,26 @@ function register(app, ctx) {
     q.run('UPDATE employees SET overtime_mode_override = NULL WHERE company_id = ? AND overtime_mode_override = ?', c.id, c.overtime_mode);
     q.run('UPDATE employees SET punch_mode_override = NULL WHERE company_id = ? AND punch_mode_override = ?', c.id, c.punch_mode);
     q.run('UPDATE employees SET proposal_mode_override = NULL WHERE company_id = ? AND proposal_mode_override = ?', c.id, c.proposal_mode);
-    res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode,
-      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override, proposal_mode_override, punch_anysite FROM employees
+    res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), proposal_mode: c.proposal_mode, punch_other_site: c.punch_other_site,
+      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override, proposal_mode_override, punch_anysite, punch_site_override FROM employees
         WHERE company_id = ? AND active = 1 ORDER BY last_name, first_name`, c.id) });
   });
 
   app.put('/api/time-rules/exceptions', auth, role('admin'), (req, res) => {
     const c = company(req.user.company_id), b = req.body || {};
+    // Nouveau format : la règle de chaque salarié, écrite en clair ({ id, overtime, punch, proposal, anysite })
+    if (Array.isArray(b.rows)) {
+      const pick = (v, ok) => (ok.includes(v) ? v : null);
+      b.overtime = []; b.punch = []; b.proposal = []; b.anysite = [];
+      for (const r of b.rows) {
+        if (pick(r.overtime, ['pay', 'rcc']) && r.overtime !== c.overtime_mode) b.overtime.push(r.id);
+        if (pick(r.punch, ['free', 'validation']) && r.punch !== c.punch_mode) b.punch.push(r.id);
+        if (pick(r.proposal, ['approval', 'inform']) && r.proposal !== c.proposal_mode) b.proposal.push(r.id);
+        if (r.anysite) b.anysite.push(r.id);
+        if (['own', 'validate', 'all'].includes(r.site)) (b.site = b.site || {})[r.id] = r.site === c.punch_other_site ? null : r.site;
+      }
+    }
+    if (!c.overtime_both) b.overtime = [];
     const ids = (x) => new Set((Array.isArray(x) ? x : []).map(Number));
     const ot = ids(b.overtime), pm = c.punch_both ? ids(b.punch) : new Set(), pr = ids(b.proposal);
     const prOther = c.proposal_mode === 'inform' ? 'approval' : 'inform';
@@ -302,7 +315,9 @@ function register(app, ctx) {
       q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ?, proposal_mode_override = ?, punch_anysite = ? WHERE id = ?',
         newOt, pm.has(e.id) ? pmOther : null, since, pr.has(e.id) ? prOther : null, any.has(e.id) ? 1 : 0, e.id);
     }
-    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm], proposal: [...pr], anysite: [...any] });
+    if (b.site) for (const [id, v] of Object.entries(b.site)) q.run('UPDATE employees SET punch_site_override = ?, punch_anysite = 0 WHERE id = ? AND company_id = ?', v, Number(id), c.id);
+    q.run('UPDATE employees SET punch_site_override = NULL WHERE company_id = ? AND punch_site_override = ?', c.id, c.punch_other_site);
+    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm], proposal: [...pr], anysite: [...any], site: b.site || null });
     res.json({ ok: true });
   });
 

@@ -209,7 +209,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -263,6 +263,15 @@ function createApp(db, opts = {}) {
     q.run('UPDATE companies SET idcc=?, rcc_max_hours_year=?, overtime_quota_hours=?, comp_rate1=?, cp_sick_full_paid=? WHERE id=?',
       cc.idcc, cc.rcc_max_hours_year, cc.overtime_quota_hours, cc.comp_rate1, cc.cp_sick_full_paid ? 1 : 0, c.id);
     if (preset?.ot_tier1_hours) q.run('UPDATE companies SET ot_tier1_hours=? WHERE id=?', preset.ot_tier1_hours, c.id);
+    if (Array.isArray(b.overtime_modes)) {
+      const modes = [...new Set(b.overtime_modes)].filter((m) => ['pay', 'rcc'].includes(m));
+      if (!modes.length) throw bad('Choisissez au moins un traitement des heures supplémentaires');
+      if (modes.length === 1) {
+        // Un seul traitement pour tous : plus d'exception individuelle (le mode général est enregistré plus haut)
+        q.run('UPDATE companies SET overtime_both = 0 WHERE id = ?', c.id);
+        q.run('UPDATE employees SET overtime_mode_override = NULL, rcc_since = NULL WHERE company_id = ?', c.id);
+      } else q.run('UPDATE companies SET overtime_both = 1 WHERE id = ?', c.id);
+    }
     if (Array.isArray(b.punch_modes)) {
       const modes = [...new Set(b.punch_modes)].filter((m) => ['free', 'validation'].includes(m));
       if (!modes.length) throw bad('Choisissez au moins un mode de pointage');
@@ -696,8 +705,9 @@ function createApp(db, opts = {}) {
     // Badgeage sur un site auquel le salarié n'est pas rattaché : selon le réglage de l'administrateur
     let otherSite = 0;
     const mine = siteIdsOf(emp);
-    if (m.site && !m.site.shift_id && m.inZone && mine.length && !mine.includes(m.site.id) && c.punch_other_site !== 'all' && !emp.punch_anysite) {
-      if (c.punch_other_site !== 'validate') {
+    const siteRule = emp.punch_site_override || (emp.punch_anysite ? 'all' : c.punch_other_site);
+    if (m.site && !m.site.shift_id && m.inZone && mine.length && !mine.includes(m.site.id) && siteRule !== 'all') {
+      if (siteRule !== 'validate') {
         throw bad(`Vous n'êtes pas rattaché(e) au site « ${m.site.name} » : badgeage refusé. Demandez à votre responsable de vous y rattacher, ou une correction de badgeage.`);
       }
       otherSite = 1;
