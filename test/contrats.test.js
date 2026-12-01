@@ -104,3 +104,66 @@ test('contrat : projet, signature employeur, signature salarié, fiche mise à j
   assert.equal((await admin('DELETE', `/api/contrats/${r.data.id}`)).status, 200);
   assert.equal((await admin('DELETE', `/api/contrats/${id}`)).status, 400, 'contrat signé : non annulable');
 });
+
+test('apprentissage, stage, contrat aidé et transformation en CDI', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-08-20T09:00:00+04:00') }).listen(0);
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => {
+    const raw = Buffer.isBuffer(b);
+    const r = await fetch(url + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : raw ? b : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2026-09-01' })).data;
+  const opt = (await call('GET', `/api/contrats/options?employee_id=${K.id}`)).data;
+  assert.ok(opt.kinds.apprentissage.officiel && opt.prescripteurs.france_travail);
+  const app = { date_debut: '2026-09-01', date_fin: '2028-08-31', poste: 'Commercial', naissance: '2006-05-10', organisme: 'CFA fictif', diplome: 'BTS NDRC', tuteur: 'Mme Tutrice', heures: 35, annee: 1, salaire: '500' };
+  let r = await call('POST', '/api/contrats', { employee_id: K.id, kind: 'apprentissage', data: app });
+  assert.equal(r.status, 400); assert.match(r.data.error, /43 % du SMIC/);
+  r = await call('POST', '/api/contrats', { employee_id: K.id, kind: 'apprentissage', data: { ...app, salaire: '900' } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.info.pct, 43);
+  const fiche = await call('GET', `/api/contrats/${r.data.id}/preview.pdf`);
+  assert.equal(fiche.data.subarray(0, 5).toString(), '%PDF-');
+  assert.equal((await call('POST', `/api/contrats/${r.data.id}/send`, { password: 'motdepasse123' })).status, 400, 'se signe sur le Cerfa');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  assert.equal((await call('POST', `/api/contrats/${r.data.id}/officiel`, png, 'image/png')).status, 200);
+  db.prepare("UPDATE contracts SET applied_at = NULL WHERE id = ?").run(r.data.id);
+  await call('GET', '/api/contrats');
+  // Effet au 1er septembre : pas encore appliqué le 20 août
+  assert.equal(db.prepare('SELECT contract_type FROM employees WHERE id = ?').get(K.id).contract_type, 'CDI');
+  db.prepare("UPDATE contracts SET effective_date = '2026-08-01' WHERE id = ?").run(r.data.id);
+  await call('GET', '/api/contrats');
+  const e = db.prepare('SELECT * FROM employees WHERE id = ?').get(K.id);
+  assert.deepEqual([e.contract_type, e.end_date, e.base_salary_cents], ['APPRENTISSAGE', '2028-08-31', 90000]);
+
+  // Stage de plus de 2 mois : gratification minimale, puis attestation de fin de stage
+  const N = (await call('POST', '/api/employees', { first_name: 'Noé', last_name: 'Grondin', start_date: '2027-01-04' })).data;
+  const st = { date_debut: '2027-01-04', date_fin: '2027-04-30', poste: 'Communication', naissance: '2004-01-01', ecole: 'IUT fictif', tuteur: 'M. Tuteur', heures: 35, gratif_horaire: '4' };
+  assert.match((await call('POST', '/api/contrats', { employee_id: N.id, kind: 'stage', data: st })).data.error, /4,50 €/);
+  assert.match((await call('POST', '/api/contrats', { employee_id: N.id, kind: 'stage', data: { ...st, date_fin: '2027-08-30' } })).data.error, /6 mois/);
+  r = await call('POST', '/api/contrats', { employee_id: N.id, kind: 'stage', data: { ...st, gratif_horaire: '4.50' } });
+  assert.equal(r.status, 201);
+  await call('POST', `/api/contrats/${r.data.id}/officiel`, png, 'image/png');
+  const att = await call('POST', `/api/contrats/${r.data.id}/attestation-stage`, { heures_effectives: 560, gratification_totale: '2520' });
+  assert.equal(att.status, 200);
+
+  // Contrat aidé : prescripteur, 20 h minimum, tuteur
+  const P = (await call('POST', '/api/employees', { first_name: 'Inès', last_name: 'Hoarau', start_date: '2026-09-01' })).data;
+  const pec = { date_debut: '2026-09-01', poste: 'Agent administratif', categorie: 'employe', heures: 18, repartition: 'lun-mer', salaire: '1200', pec_nature: 'cdd', date_fin: '2027-08-31' };
+  const err = (await call('POST', '/api/contrats', { employee_id: P.id, kind: 'pec', data: pec })).data.error;
+  assert.match(err, /prescripteur/); assert.match(err, /20 heures/); assert.match(err, /tuteur/);
+  r = await call('POST', '/api/contrats', { employee_id: P.id, kind: 'pec', data: { ...pec, heures: 26, prescripteur: 'france_travail', tuteur: 'Mme T', convention_num: 'PEC-1' } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+
+  // Avenant : transformation d'un CDD en CDI
+  db.prepare("UPDATE employees SET contract_type = 'CDD', end_date = '2026-12-31' WHERE id = ?").run(P.id);
+  r = await call('POST', '/api/contrats', { employee_id: P.id, kind: 'avenant', data: { avenant_type: 'cdi_transfo', date_effet: '2026-08-01' } });
+  assert.equal(r.status, 201);
+  assert.match((await call('POST', '/api/contrats', { employee_id: K.id, kind: 'avenant', data: { avenant_type: 'cdi_transfo', date_effet: '2026-09-01' } })).data.error, /Seul un CDD/);
+});

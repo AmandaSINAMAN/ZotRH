@@ -391,7 +391,7 @@ CREATE TABLE IF NOT EXISTS contracts (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('cdi','cdd','avenant')),
+  kind TEXT NOT NULL CHECK (kind IN ('cdi','cdd','cdii','pec','apprentissage','professionnalisation','stage','avenant')),
   avenant_type TEXT,
   effective_date TEXT NOT NULL,
   data_enc TEXT NOT NULL,
@@ -526,6 +526,18 @@ function migrate(db) {
   add('employees', 'punch_mode_override', 'TEXT'); // exception individuelle : 'free' ou 'validation' (vide = règle de l'entreprise)
   add('employees', 'overtime_mode_override', 'TEXT'); // exception individuelle : 'pay' ou 'rcc'
   add('employees', 'rcc_since', 'TEXT'); // début du repos compensateur pour une exception individuelle
+  // Contrats : nouveaux types (CDI intermittent, contrat aidé, apprentissage, professionnalisation, stage)
+  const ct = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contracts'").get();
+  if (ct && ct.sql.includes("kind IN ('cdi','cdd','avenant')")) {
+    db.exec('BEGIN');
+    try {
+      db.exec(`ALTER TABLE contracts RENAME TO contracts_old`);
+      db.exec(ct.sql.replace("kind IN ('cdi','cdd','avenant')", "kind IN ('cdi','cdd','cdii','pec','apprentissage','professionnalisation','stage','avenant')"));
+      db.exec('INSERT INTO contracts SELECT * FROM contracts_old; DROP TABLE contracts_old;');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_contracts_emp ON contracts(employee_id, status)');
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+  }
   // Ancienne notice unique de mutuelle : rejoint la bibliothèque de documents de la mutuelle
   db.exec(`UPDATE company_files SET category = 'mutuelle_doc', meta = '{"type":"notice","ack":false,"visible":true}' WHERE category = 'mutuelle_notice'`);
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)

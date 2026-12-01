@@ -19,7 +19,8 @@ function clean(kind, b) {
     Object.assign(d, { avenant_type: b.avenant_type, date_effet: b.date_effet, motif_libre: str(b.motif_libre, 300), salaire_cents: b.salaire != null && b.salaire !== '' ? Math.round(Number(b.salaire) * 100) : null,
       heures: num(b.heures), heures_ref: num(b.heures_ref), repartition: str(b.repartition, 400), cas_modification: str(b.cas_modification, 300),
       poste: str(b.poste, 120), classification: str(b.classification, 120), categorie: C.CATEGORIES[b.categorie] ? b.categorie : '',
-      lieu: str(b.lieu, 200), site_id: num(b.site_id), date_fin: b.date_fin, renouvellements_precedents: num(b.renouvellements_precedents) || 0 });
+      lieu: str(b.lieu, 200), site_id: num(b.site_id), date_fin: b.date_fin, renouvellements_precedents: num(b.renouvellements_precedents) || 0,
+      jours_teletravail: str(b.jours_teletravail, 120), lieu_teletravail: str(b.lieu_teletravail, 160) });
     return d;
   }
   Object.assign(d, {
@@ -30,6 +31,13 @@ function clean(kind, b) {
     lieu: str(b.lieu, 200), site_id: num(b.site_id), mobilite: str(b.mobilite, 200), retraite: str(b.retraite, 200), prevoyance: str(b.prevoyance, 200),
     confidentialite: Boolean(b.confidentialite), exclusivite: Boolean(b.exclusivite),
   });
+  if (kind === 'cdii') Object.assign(d, { duree_annuelle: num(b.duree_annuelle), periodes: str(b.periodes, 600) });
+  if (kind === 'pec') Object.assign(d, { pec_nature: b.pec_nature === 'cdd' ? 'cdd' : 'cdi', date_fin: b.date_fin, prescripteur: b.prescripteur, convention_num: str(b.convention_num, 40), tuteur: str(b.tuteur, 120), actions: str(b.actions, 600) });
+  if (['apprentissage', 'professionnalisation', 'stage'].includes(kind)) Object.assign(d, {
+    date_fin: b.date_fin, organisme: str(b.organisme, 160), uai: str(b.uai, 12), diplome: str(b.diplome, 160), niveau: str(b.niveau, 20), heures_formation: num(b.heures_formation),
+    formation_debut: b.formation_debut || '', formation_fin: b.formation_fin || '', tuteur: str(b.tuteur, 120), tuteur_fonction: str(b.tuteur_fonction, 120), annee: num(b.annee) || 1,
+    bac_pro: Boolean(b.bac_pro), pro_nature: b.pro_nature === 'cdi' ? 'cdi' : 'cdd', ecole: str(b.ecole, 160), formation: str(b.formation, 160), referent: str(b.referent, 120),
+    gratif_horaire: b.gratif_horaire === '' || b.gratif_horaire == null ? null : Number(String(b.gratif_horaire).replace(',', '.')) });
   if (kind === 'cdd') Object.assign(d, { motif: b.motif, motif_precision: str(b.motif_precision, 300), remplace_nom: str(b.remplace_nom, 120), remplace_qualification: str(b.remplace_qualification, 120),
     terme: b.terme, date_fin: b.date_fin, duree_min: str(b.duree_min, 60), renouvelable: Boolean(b.renouvelable) });
   return d;
@@ -38,11 +46,14 @@ function clean(kind, b) {
 function register(app, ctx) {
   const { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks } = ctx;
   const today = () => R.localDate(clock());
-  let smic = null; // SMIC horaire du moteur officiel, chargé une fois
-  const smicHourly = async () => {
-    if (smic === null) { try { smic = (await require('../lib/payroll').keyParameters(`01/${today().slice(5, 7)}/${today().slice(0, 4)}`)).smic_hourly || 0; } catch { smic = 0; } }
-    return smic || null;
+  let params = null; // SMIC horaire et plafond horaire de la Sécurité sociale (moteur officiel), chargés une fois
+  const loadParams = async () => {
+    if (params === null) { try { params = await require('../lib/payroll').keyParameters(`01/${today().slice(5, 7)}/${today().slice(0, 4)}`); } catch { params = {}; } }
+    return params;
   };
+  const smicHourly = async () => (await loadParams()).smic_hourly || null;
+  const hourlyCap = async () => (await loadParams()).hourly_cap || null;
+  const OFFICIEL = ['apprentissage', 'professionnalisation', 'stage'];
   const employeeOf = (req, id) => {
     const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', id, req.user.company_id);
     if (!e) throw new HttpError(404, 'Salarié introuvable');
@@ -59,7 +70,9 @@ function register(app, ctx) {
     let mut = null; try { mut = JSON.parse(company.mutuelle_info || '{}').organisme || null; } catch { /* fiche absente */ }
     return { company, employee: e, mutuelle: mut, signatory: d.signataire || null, ...extra };
   };
-  const titleOf = (c, d, e) => (c.kind === 'avenant' ? `Avenant - ${C.AVENANTS[d.avenant_type].toLowerCase()}` : c.kind === 'cdi' ? 'Contrat de travail (CDI)' : 'Contrat de travail (CDD)') + ` - ${e.first_name} ${e.last_name}`;
+  const titleOf = (c, d, e) => (c.kind === 'avenant' ? `Avenant - ${C.AVENANTS[d.avenant_type].toLowerCase()}`
+    : { cdi: 'Contrat de travail (CDI)', cdd: 'Contrat de travail (CDD)', cdii: 'Contrat de travail intermittent (CDI)', pec: 'Contrat aidé (PEC)',
+      apprentissage: "Contrat d'apprentissage (Cerfa signé)", professionnalisation: 'Contrat de professionnalisation (Cerfa signé)', stage: 'Convention de stage signée' }[c.kind]) + ` - ${e.first_name} ${e.last_name}`;
 
   /** Reporte sur la fiche salarié les contrats signés dont la date d'effet est arrivée. */
   function applyDue(companyId) {
@@ -67,11 +80,15 @@ function register(app, ctx) {
       const d = dataOf(c), set = {};
       const sal = d.salaire_cents, cat = d.categorie;
       if (c.kind !== 'avenant') {
-        Object.assign(set, { contract_type: c.kind.toUpperCase(), start_date: d.date_debut, end_date: c.kind === 'cdd' && d.terme === 'precis' ? d.date_fin : null,
-          cdd_reason: c.kind === 'cdd' ? `${C.MOTIFS[d.motif]}${d.motif === 'remplacement' ? ` : ${d.remplace_nom}` : ''}`.slice(0, 200) : null,
-          job_title: d.poste, weekly_hours: d.heures, base_salary_cents: sal, classification: d.classification || null, cadre: cat === 'cadre' ? 1 : 0 });
+        const fixedTerm = (c.kind === 'cdd' && d.terme === 'precis') || (c.kind === 'pec' && d.pec_nature === 'cdd') || c.kind === 'apprentissage' || c.kind === 'stage' || (c.kind === 'professionnalisation' && d.pro_nature === 'cdd');
+        const type = { cdi: 'CDI', cdii: 'CDI', cdd: 'CDD', pec: d.pec_nature === 'cdd' ? 'CDD' : 'CDI', apprentissage: 'APPRENTISSAGE', stage: 'STAGE', professionnalisation: d.pro_nature === 'cdi' ? 'CDI' : 'CDD' }[c.kind];
+        const reason = { cdd: `${C.MOTIFS[d.motif]}${d.motif === 'remplacement' ? ` : ${d.remplace_nom}` : ''}`, pec: 'Contrat aidé (parcours emploi compétences)', professionnalisation: 'Contrat de professionnalisation' }[c.kind];
+        const monthlyGratif = c.kind === 'stage' && d.gratif_horaire ? Math.round(d.gratif_horaire * (d.heures || 35) * 52 / 12 * 100) : null;
+        Object.assign(set, { contract_type: type, start_date: d.date_debut, end_date: fixedTerm ? d.date_fin : null, cdd_reason: reason ? reason.slice(0, 200) : null,
+          job_title: d.poste, weekly_hours: d.heures || 35, base_salary_cents: c.kind === 'stage' ? monthlyGratif : sal, classification: d.classification || null, cadre: cat === 'cadre' ? 1 : 0 });
         if (d.site_id) set.site_id = d.site_id;
-      } else if (d.avenant_type === 'remuneration') set.base_salary_cents = sal;
+      }
+      else if (d.avenant_type === 'cdi_transfo') { set.contract_type = 'CDI'; set.end_date = null; set.cdd_reason = null; if (sal) set.base_salary_cents = sal; } else if (d.avenant_type === 'remuneration') set.base_salary_cents = sal;
       else if (d.avenant_type === 'duree') { set.weekly_hours = d.heures; if (sal) set.base_salary_cents = sal; }
       else if (d.avenant_type === 'poste') { set.job_title = d.poste; if (d.classification) set.classification = d.classification; if (cat) set.cadre = cat === 'cadre' ? 1 : 0; if (sal) set.base_salary_cents = sal; }
       else if (d.avenant_type === 'lieu') { if (d.site_id) set.site_id = d.site_id; }
@@ -102,7 +119,7 @@ function register(app, ctx) {
       const site = e?.site_id ? q.get('SELECT name, address FROM sites WHERE id = ?', e.site_id) : null;
       const co = q.get('SELECT name, address, idcc FROM companies WHERE id = ?', req.user.company_id);
       const renewals = e ? q.get("SELECT COUNT(*) AS n FROM contracts WHERE employee_id = ? AND kind = 'avenant' AND avenant_type = 'renouvellement' AND status != 'cancelled'", e.id).n : 0;
-      res.json({ categories: C.CATEGORIES, motifs: C.MOTIFS, avenants: C.AVENANTS, essai_cdi: C.ESSAI_CDI, smic_hourly: await smicHourly(), idcc: co.idcc,
+      res.json({ kinds: C.KINDS, prescripteurs: C.PRESCRIPTEURS, categories: C.CATEGORIES, motifs: C.MOTIFS, avenants: C.AVENANTS, essai_cdi: C.ESSAI_CDI, smic_hourly: await smicHourly(), hourly_cap: await hourlyCap(), idcc: co.idcc,
         sites: q.all('SELECT id, name, address FROM sites WHERE company_id = ? ORDER BY name', req.user.company_id),
         employees: q.all('SELECT id, first_name, last_name, contract_type, start_date, end_date FROM employees WHERE company_id = ? AND active = 1 ORDER BY last_name, first_name', req.user.company_id),
         prefill: e ? { poste: e.job_title || '', classification: e.classification || '', categorie: e.cadre ? 'cadre' : 'employe', heures: e.weekly_hours, salaire: e.base_salary_cents != null ? e.base_salary_cents / 100 : '',
@@ -126,32 +143,33 @@ function register(app, ctx) {
         if (c.status === 'draft') alerts.push(`À transmettre au salarié au plus tard le ${lim.split('-').reverse().join('/')} (2 jours ouvrables après l'embauche)`);
       }
       if (c.status === 'sent' && c.effective_date <= t) alerts.push('Pas encore signé par le salarié alors que la date d\'effet est passée');
-      return { ...c, label: c.kind === 'avenant' ? C.AVENANTS[c.avenant_type] : c.kind === 'cdi' ? 'Contrat à durée indéterminée' : 'Contrat à durée déterminée', alerts };
+      return { ...c, label: c.kind === 'avenant' ? C.AVENANTS[c.avenant_type] : C.KINDS[c.kind].label, officiel: Boolean(C.KINDS[c.kind]?.officiel), alerts };
     }));
   });
 
   async function validate(req, kind, body, employee) {
-    if (!['cdi', 'cdd', 'avenant'].includes(kind)) throw bad('Type de contrat inconnu');
+    if (!C.KINDS[kind]) throw bad('Type de contrat inconnu');
     const d = clean(kind, body || {});
     if (kind === 'avenant' && d.avenant_type === 'renouvellement') {
       d.renouvellements_precedents = q.get("SELECT COUNT(*) AS n FROM contracts WHERE employee_id = ? AND kind = 'avenant' AND avenant_type = 'renouvellement' AND status != 'cancelled'", employee.id).n;
     }
     if (kind === 'avenant' && d.avenant_type === 'remuneration' && !d.heures_ref) d.heures_ref = employee.weekly_hours;
-    const r = C.check(kind, d, { smicHourly: await smicHourly(), employee });
+    const r = C.check(kind, d, { smicHourly: await smicHourly(), hourlyCap: await hourlyCap(), employee });
     if (r.errors.length) { const err = bad(r.errors.join(' · ')); err.code = 'CONTRAT_INVALIDE'; err.extra = { errors: r.errors, warnings: r.warnings }; throw err; }
-    return { d, warnings: r.warnings };
+    return { d, warnings: r.warnings, info: r.info || null };
   }
 
   app.post('/api/contrats', auth, role('admin'), async (req, res, next) => {
     try {
       const b = req.body || {};
       const e = employeeOf(req, b.employee_id);
-      const { d, warnings } = await validate(req, b.kind, b.data, e);
+      const v = await validate(req, b.kind, b.data, e);
+      const { d, warnings } = v;
       const eff = b.kind === 'avenant' ? d.date_effet : d.date_debut;
       const r = q.run('INSERT INTO contracts (company_id, employee_id, kind, avenant_type, effective_date, data_enc, created_by) VALUES (?,?,?,?,?,?,?)',
         req.user.company_id, e.id, b.kind, b.kind === 'avenant' ? d.avenant_type : null, eff, encrypt(JSON.stringify(d)), req.user.id);
       audit(req, 'contrat.draft', { id: Number(r.lastInsertRowid), kind: b.kind, employee_id: e.id });
-      res.status(201).json({ id: Number(r.lastInsertRowid), warnings });
+      res.status(201).json({ id: Number(r.lastInsertRowid), warnings, info: v.info });
     } catch (err) { next(err); }
   });
 
@@ -173,7 +191,9 @@ function register(app, ctx) {
   app.get('/api/contrats/:id/preview.pdf', auth, role('admin'), async (req, res, next) => {
     try {
       const c = contractOf(req), d = dataOf(c), e = employeeOf(req, c.employee_id);
-      const buf = await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { draft: true, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '' }));
+      const off = OFFICIEL.includes(c.kind);
+      const info = off ? C.checkOfficiel(c.kind, d, { smicHourly: await smicHourly(), hourlyCap: await hourlyCap(), employee: e, errors: [], warnings: [] }).info : null;
+      const buf = await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { draft: !off, fiche: off, info, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '' }));
       res.set('Content-Type', 'application/pdf').set('Content-Disposition', 'attachment; filename="projet-contrat.pdf"').send(buf);
     } catch (err) { next(err); }
   });
@@ -183,6 +203,7 @@ function register(app, ctx) {
     try {
       const c = contractOf(req);
       if (c.status !== 'draft') throw bad('Contrat déjà envoyé');
+      if (OFFICIEL.includes(c.kind)) throw bad('Ce contrat se signe sur le formulaire officiel : déposez le document signé');
       if (!verifyPassword((req.body || {}).password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
       const d = dataOf(c), e = employeeOf(req, c.employee_id);
       const me = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id || -1);
@@ -193,6 +214,41 @@ function register(app, ctx) {
       q.run("UPDATE documents SET action = 'sign' WHERE id = ?", docId);
       q.run("UPDATE contracts SET status = 'sent', document_id = ?, employer_signed_by = ?, employer_signed_at = ? WHERE id = ?", docId, req.user.id, at, c.id);
       audit(req, 'contrat.employer_sign', { id: c.id, document_id: docId, sha256: sha256(buf) });
+      res.json({ ok: true, document_id: docId });
+    } catch (err) { next(err); }
+  });
+
+  // Dépôt du formulaire officiel signé (Cerfa d'apprentissage ou de professionnalisation, convention de stage)
+  app.post('/api/contrats/:id/officiel', auth, role('admin'), require('express').raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '15mb' }), async (req, res, next) => {
+    try {
+      const c = contractOf(req);
+      if (!OFFICIEL.includes(c.kind)) throw bad('Ce contrat se signe dans ZotRH');
+      if (c.status !== 'draft') throw bad('Document déjà déposé');
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw bad('Fichier attendu : PDF ou photo');
+      let pdf;
+      try { pdf = await require('./mutuelle').toPdf(req.body, req.get('content-type').split(';')[0]); } catch { throw bad('Fichier illisible'); }
+      const d = dataOf(c), e = employeeOf(req, c.employee_id);
+      const docId = storeDocument(req, e.id, 'contrat', c.effective_date.slice(0, 7), titleOf(c, d, e), pdf);
+      q.run("UPDATE contracts SET status = 'signed', document_id = ?, employer_signed_by = ?, employer_signed_at = datetime('now'), signed_at = datetime('now') WHERE id = ?", docId, req.user.id, c.id);
+      applyDue(req.user.company_id);
+      audit(req, 'contrat.officiel', { id: c.id, kind: c.kind, sha256: sha256(pdf) });
+      res.json({ ok: true, document_id: docId });
+    } catch (err) { next(err); }
+  });
+
+  // Attestation de stage, à remettre au stagiaire à la fin du stage
+  app.post('/api/contrats/:id/attestation-stage', auth, role('admin'), async (req, res, next) => {
+    try {
+      const c = contractOf(req);
+      if (c.kind !== 'stage' || c.status !== 'signed') throw bad("L'attestation se fait sur une convention de stage déposée");
+      const d = { ...dataOf(c), heures_effectives: num((req.body || {}).heures_effectives) };
+      if (!(d.heures_effectives > 0)) throw bad('Indiquez la durée effective du stage en heures');
+      const gt = (req.body || {}).gratification_totale;
+      const gratifTotal = gt === '' || gt == null ? null : Math.round(Number(String(gt).replace(',', '.')) * 100);
+      const e = employeeOf(req, c.employee_id), company = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+      const buf = await C.render('stage', d, { company, employee: e, attestation: { company, employee: e, d, gratifTotal, date: today() } });
+      const docId = storeDocument(req, e.id, 'attestation', today().slice(0, 7), `Attestation de stage - ${e.first_name} ${e.last_name}`, buf);
+      audit(req, 'contrat.attestation_stage', { id: c.id });
       res.json({ ok: true, document_id: docId });
     } catch (err) { next(err); }
   });

@@ -318,7 +318,7 @@ async function keyParameters(dateStr) {
   const e = new Engine(rules, { logger: quiet });
   e.setSituation({ date: dateStr });
   const v = (n) => { try { return r2(e.evaluate(n).nodeValue); } catch { return null; } };
-  return { version, date: dateStr, smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale') };
+  return { version, date: dateStr, smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), hourly_cap: v('plafond sécurité sociale . horaire') };
 }
 
 module.exports = { computePayslip, keyParameters, load };

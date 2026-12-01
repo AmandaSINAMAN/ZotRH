@@ -7,6 +7,8 @@ const fr = (d) => (d ? d.slice(0, 10).split('-').reverse().join('/') : '');
 const time = (ts) => new Date(ts).toLocaleTimeString('fr-FR', { timeZone: 'Indian/Reunion', hour: '2-digit', minute: '2-digit' });
 const dateTime = (ts) => new Date(ts).toLocaleString('fr-FR', { timeZone: 'Indian/Reunion', dateStyle: 'short', timeStyle: 'short' });
 const today = () => new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10);
+const R_addDays = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const R_weekStart = (d) => { const dow = new Date(d + 'T12:00:00Z').getUTCDay(); return R_addDays(d, dow === 0 ? -6 : 1 - dow); };
 const hm = (min) => `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`;
 const num = (x) => (x ? String(x).replace('.', ',') : '0');
 const euros = (c) => (c / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
@@ -892,11 +894,18 @@ async function loadComments(v, card, id) {
 }
 
 // ---------------- Mon temps ----------------
+let MT = { key: null, week: null, month: null }; // semaine et mois affichés dans « Mon temps »
 async function viewMyTime(v, employeeId) {
-  const qs = employeeId ? `?employee_id=${employeeId}` : '';
-  const [ts, punches, rcc, att] = await Promise.all([api('GET', '/api/timesheet' + qs), api('GET', '/api/punches' + qs),
-    api('GET', '/api/rcc' + qs), api('GET', `/api/attendance?week=${today()}${employeeId ? `&employee_id=${employeeId}` : ''}`)]);
+  const key = String(employeeId || 'moi');
+  if (MT.key !== key) MT = { key, week: today(), month: today().slice(0, 7) };
+  const qs = employeeId ? `employee_id=${employeeId}&` : '';
+  const mStart = `${MT.month}-01`, mEnd = (() => { const [y, m] = MT.month.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); })();
+  const mTo = mEnd > today() ? today() : mEnd;
+  const [ts, punches, rcc, att] = await Promise.all([api('GET', `/api/timesheet?${qs}from=${mStart}&to=${mTo}`), api('GET', `/api/punches?${qs}from=${mStart}&to=${mTo}`),
+    api('GET', `/api/rcc?${qs}`), api('GET', `/api/attendance?${qs}week=${MT.week}`)]);
   const row = att.rows[0];
+  const monthLabel2 = new Date(mStart + 'T12:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  const tot = (k) => Math.round(ts.weeks.reduce((a, w) => a + (w[k] || 0), 0) * 100) / 100;
   v.innerHTML = `<h1>${employeeId ? `Temps de ${esc(row?.employee.first_name || '')} ${esc(row?.employee.last_name || '')}` : 'Mon temps de travail'}</h1>
     <div class="grid">
       ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
@@ -905,25 +914,44 @@ async function viewMyTime(v, employeeId) {
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
         <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
     </div>
-    ${row ? `<div class="card"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>${attendanceDays(row, false)}
+    ${row ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>
+      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${attendanceDays(row, false)}
       ${row.days.flatMap((d) => d.requests).filter((r) => r.status === 'to_justify').length && !employeeId ? '<p class="small">Des retards ou dépassements attendent votre justification : rendez-vous sur « Badger ».</p>' : ''}</div>` : ''}
     ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<div class="card"><h2>Ajuster le compteur</h2><form id="adj" class="grid">
       <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
       <label>Motif<input name="note" required minlength="3" placeholder="Reprise du solde, régularisation…"></label><div><button type="submit">Enregistrer</button></div></form>
       ${rcc.adjustments.map((a) => `<div class="small">${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}</div>` : ''}
-    <div class="card"><h2>4 dernières semaines</h2><div class="table-wrap"><table>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Historique : ${esc(monthLabel2)}</h2>
+      <span class="row"><input type="month" id="mtmonth" value="${MT.month}" max="${today().slice(0, 7)}" style="width:auto"><button type="button" class="ghost small" id="mtcsv">Exporter le mois (CSV)</button></span></div>
+      <p class="small muted">Total du mois : <strong>${num(tot('hours'))} h</strong>${tot('overtime25') || tot('overtime50') ? ` · heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : ''}${tot('complementary') ? ` · heures complémentaires : ${num(tot('complementary'))} h` : ''}. Semaines rattachées au mois selon leur dimanche.</p>
+      <div class="table-wrap"><table>
       <thead><tr><th>Semaine du</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. complémentaires</th></tr></thead>
       <tbody>${ts.weeks.map((w) => `<tr><td>${fr(w.week)}</td><td class="num">${num(w.hours)}</td><td class="num">${num(w.overtime25)}</td>
         <td class="num">${num(w.overtime50)}</td><td class="num">${num(w.complementary)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun badgeage</td></tr>'}</tbody>
     </table></div>
     ${ts.anomalies.length ? `<h2>À régulariser</h2>${ts.anomalies.map((a) => `<div class="alert medium">${esc(a.issue)}<small>${dateTime(a.ts)}</small></div>`).join('')}
       <p class="small muted">Un oubli de badgeage se régularise auprès de votre responsable ou du service RH.</p>` : ''}</div>
-    <div class="card"><h2>Badgeages (30 jours)</h2><div class="table-wrap"><table>
+    <div class="card"><h2>Badgeages — ${esc(monthLabel2)} (${punches.length})</h2><div class="table-wrap"><table>
       <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
       <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
           : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
     </table></div></div>`;
+  const go = (w) => { MT.week = w; viewMyTime(v, employeeId); };
+  $('#wkprev')?.addEventListener('click', () => go(R_addDays(att.week, -7)));
+  $('#wknext')?.addEventListener('click', () => go(R_addDays(att.week, 7)));
+  $('#wknow')?.addEventListener('click', () => go(today()));
+  $('#mtmonth').addEventListener('change', (ev) => { if (ev.target.value) { MT.month = ev.target.value; viewMyTime(v, employeeId); } });
+  $('#mtcsv').addEventListener('click', () => {
+    const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Semaine du', 'Heures', 'HS 25 %', 'HS 50 %', 'Heures complémentaires'].map(cell).join(';'),
+      ...ts.weeks.map((w) => [fr(w.week), num(w.hours), num(w.overtime25), num(w.overtime50), num(w.complementary)].map(cell).join(';')), '',
+      ['Date et heure', 'Type', 'Site', 'Contrôle'].map(cell).join(';'),
+      ...punches.map((p) => [dateTime(p.ts), p.type === 'in' ? 'Arrivée' : 'Départ', p.site_name || p.place_label || '', p.source === 'correction' ? `corrigé : ${p.note || ''}` : p.in_zone ? 'sur site' : 'hors zone'].map(cell).join(';'))];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = `temps-${MT.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
   if ($('#adj')) onSubmit($('#adj'), async (d) => { await api('POST', '/api/rcc/adjust', { employee_id: Number(employeeId), minutes: Math.round(d.minutes), note: d.note }); toast('Compteur ajusté'); viewMyTime(v, employeeId); });
 }
 
@@ -2151,11 +2179,12 @@ async function viewContrats(v) {
       ${list.map((c) => `<div class="absent"><span><strong>${esc(c.last_name)} ${esc(c.first_name)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
           <small class="muted" style="display:block">effet le ${fr(c.effective_date)} · créé le ${fr(c.created_at)}${c.employer_signed_at ? ` · signé employeur le ${fr(c.employer_signed_at)}` : ''}${c.status === 'sent' ? (c.first_viewed_at ? ' · ouvert par le salarié' : ' · pas encore ouvert par le salarié') : ''}${c.signed_at ? ` · signé salarié le ${fr(c.signed_at)}` : ''}</small>
           ${c.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(a)}</small>`).join('')}</span>
-        <span class="row">${c.status === 'draft' ? `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><button class="small" data-csend="${c.id}">Signer et envoyer</button>` : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>`}
+        <span class="row">${c.status === 'draft' ? (c.officiel ? `<button class="ghost small" data-cprev="${c.id}">Fiche de préparation</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-coff="${c.id}"><span class="btnlike small">Déposer le document signé</span></label>`
+          : `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><button class="small" data-csend="${c.id}">Signer et envoyer</button>`) : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>${c.kind === 'stage' ? `<button class="ghost small" data-catt="${c.id}">Attestation de fin de stage</button>` : ''}`}
           ${c.status !== 'signed' ? `<button class="ghost small" data-cdel="${c.id}">Annuler</button>` : ''}</span></div>`).join('') || '<p class="muted">Aucun contrat rédigé dans ZotRH pour le moment.</p>'}</div>
     <div class="card"><h2>${CT_EDIT ? 'Modifier le projet' : 'Rédiger un contrat ou un avenant'}</h2>
       <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option>${opt.employees.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
-        <label>Document<select id="ckind" ${CT_EDIT ? 'disabled' : ''}><option value="cdi">Contrat à durée indéterminée (CDI)</option><option value="cdd">Contrat à durée déterminée (CDD)</option><option value="avenant">Avenant</option></select></label></div>
+        <label>Document<select id="ckind" ${CT_EDIT ? 'disabled' : ''}>${Object.entries(opt.kinds).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</select></label></div>
       <p class="small muted">Nouvel embauché : créez d'abord sa fiche (RH › Salariés), puis rédigez son contrat ici. Pensez à la déclaration préalable à l'embauche (DPAE) sur net-entreprises avant le premier jour.
         Contrat d'apprentissage : formulaire officiel (Cerfa) transmis à l'OPCO ; convention de stage : fournie par l'établissement. Une fois signés, déposez-les dans le coffre-fort.</p>
       <form id="cform"></form></div>`;
@@ -2180,17 +2209,41 @@ async function viewContrats(v) {
           duree: f('heures', 'Nouvelle durée hebdomadaire (h)', 'type="number" step="0.25" required') + f('repartition', 'Répartition entre les jours (obligatoire à temps partiel)') + f('salaire', 'Nouveau salaire brut mensuel (€)', 'type="number" step="0.01"'),
           poste: f('poste', 'Nouveau poste', 'required') + f('classification', 'Classification (grille de la convention)') + sel('categorie', 'Catégorie', { '': '—', ...o.categories }) + f('salaire', 'Nouveau salaire brut mensuel (€)', 'type="number" step="0.01"'),
           lieu: sel('site_id', 'Site', sites) + f('lieu', 'Nouveau lieu de travail', 'required'),
+          cdi_transfo: f('salaire', 'Nouveau salaire brut mensuel (€, facultatif)', 'type="number" step="0.01"') + '<p class="small muted">Ancienneté conservée depuis le début du CDD, pas de période d\'essai, pas d\'indemnité de fin de contrat.</p>',
+          teletravail: f('jours_teletravail', 'Jours de télétravail', 'placeholder="ex. le mercredi et le vendredi"') + f('lieu_teletravail', 'Lieu', 'placeholder="Domicile"'),
           renouvellement: f('date_fin', 'Nouvelle date de fin', `type="date" required`, '') + `<p class="small muted">Fin actuelle : ${fr(o.prefill.date_fin) || '—'} · renouvellements déjà faits dans ZotRH : ${o.prefill.renouvellements_precedents}. Le renouvellement doit être signé avant le terme.</p>`,
         }[t];
         form.querySelector('[name=site_id]')?.addEventListener('change', (ev) => { const s = o.sites.find((x) => String(x.id) === ev.target.value); if (s) form.lieu.value = `${s.name}${s.address ? `, ${s.address}` : ''}`; });
       };
       form.avenant_type.addEventListener('change', av); av();
+    } else if (o.kinds[k].officiel) {
+      const st = k === 'stage';
+      form.innerHTML = `<div class="alert info">Ce contrat s'établit sur le <strong>${esc(o.kinds[k].officiel)}</strong>. ZotRH vérifie les règles, calcule ${st ? 'la gratification minimale' : 'le salaire minimum légal'} et prépare une fiche avec toutes les informations à reporter. Une fois le document officiel signé, déposez-le ici : il rejoint le coffre-fort et la fiche du salarié est mise à jour.</div>
+        ${ident}<h3>${st ? 'Le stage' : 'Le contrat'}</h3><div class="grid">${f('date_debut', 'Date de début', 'type="date" required')}${f('date_fin', 'Date de fin', 'type="date" required')}${f('poste', st ? 'Missions' : 'Poste', 'required')}
+          ${sel('site_id', 'Site', sites, String(p.site_id ?? ''))}${f('heures', st ? 'Présence (h par semaine)' : 'Heures par semaine (formation comprise)', 'type="number" step="0.25"', p.heures || 35)}
+          ${k === 'professionnalisation' ? sel('pro_nature', 'Nature', { cdd: 'CDD', cdi: 'CDI' }) : ''}</div>
+        ${st ? `<h3>L'école et le tutorat</h3><div class="grid">${f('ecole', 'Établissement d\'enseignement', 'required')}${f('formation', 'Formation suivie')}${f('referent', 'Enseignant référent')}${f('tuteur', 'Tuteur dans l\'entreprise', 'required')}
+            ${f('gratif_horaire', 'Gratification (€ par heure de présence)', `inputmode="decimal" placeholder="minimum ${o.hourly_cap ? (o.hourly_cap * 0.15).toFixed(2).replace('.', ',') : '4,50'} € si plus de 2 mois"`)}</div>`
+          : `<h3>La formation</h3><div class="grid">${f('diplome', k === 'apprentissage' ? 'Diplôme ou titre préparé' : 'Qualification visée', 'required')}${f('niveau', 'Niveau', 'placeholder="ex. 5 (BTS)"')}
+            ${f('organisme', k === 'apprentissage' ? 'Centre de formation (CFA)' : 'Organisme de formation', 'required')}${f('uai', 'N° UAI du CFA')}${f('heures_formation', 'Heures de formation', 'type="number"')}
+            ${f('formation_debut', 'Début de la formation', 'type="date"')}${f('formation_fin', 'Fin de la formation', 'type="date"')}
+            ${f('tuteur', k === 'apprentissage' ? 'Maître d\'apprentissage' : 'Tuteur', 'required')}${f('tuteur_fonction', 'Sa fonction')}</div>
+            <h3>Rémunération</h3><div class="grid">${k === 'apprentissage' ? sel('annee', 'Année d\'exécution', { 1: '1re année', 2: '2e année', 3: '3e année' }, String(p.annee || 1)) : ''}
+            ${f('salaire', 'Salaire brut mensuel (€)', 'type="number" step="0.01" required')}</div>
+            ${k === 'professionnalisation' ? cb('bac_pro', 'Titulaire d\'un bac professionnel ou d\'un titre de niveau 4 ou plus') : ''}`}
+        <p class="small muted" id="cmin"></p>
+        <div id="cwarn"></div><button type="submit">${CT_EDIT ? 'Enregistrer' : 'Vérifier et préparer'}</button>`;
+      form.querySelector('[name=site_id]').addEventListener('change', (ev) => { const s2 = o.sites.find((x) => String(x.id) === ev.target.value); if (s2 && form.lieu) form.lieu.value = s2.name; });
     } else {
       form.innerHTML = `${ident}<h3>Le poste</h3><div class="grid">${f('date_debut', 'Date d\'embauche', 'type="date" required')}${f('poste', 'Poste', 'required')}${f('classification', 'Classification (grille de la convention)', 'placeholder="ex. Employé, palier 3"')}${sel('categorie', 'Catégorie', o.categories)}
           ${sel('site_id', 'Site', sites, String(p.site_id ?? ''))}${f('lieu', 'Lieu de travail')}${f('mobilite', 'Clause de mobilité : zone (facultatif)', 'placeholder="ex. sites de La Réunion"')}</div>
         <label>Principales missions (facultatif)<textarea name="missions" rows="2" maxlength="1500">${esc(p.missions || '')}</textarea></label>
         ${k === 'cdd' ? `<h3>Le CDD</h3><div class="grid">${sel('motif', 'Motif', { '': '— Choisir —', ...o.motifs })}${f('motif_precision', 'Précision du motif', 'placeholder="ex. rentrée de janvier"')}${f('remplace_nom', 'Personne remplacée')}${f('remplace_qualification', 'Sa qualification')}
           ${sel('terme', 'Terme', { precis: 'Date de fin précise', imprecis: 'Terme imprécis (durée minimale)' })}${f('date_fin', 'Date de fin', 'type="date"')}${f('duree_min', 'Durée minimale (terme imprécis)', 'placeholder="ex. 3 mois"')}</div>${cb('renouvelable', 'Renouvelable')}` : ''}
+        ${k === 'cdii' ? `<h3>Le travail intermittent</h3><div class="grid">${f('duree_annuelle', 'Durée annuelle minimale (heures)', 'type="number" required')}${f('periodes', 'Périodes travaillées et répartition des heures', 'required placeholder="ex. de septembre à juin, hors vacances scolaires"')}</div>` : ''}
+        ${k === 'pec' ? `<h3>Le contrat aidé</h3><div class="grid">${sel('pec_nature', 'Nature', { cdd: 'CDD (6 mois minimum)', cdi: 'CDI' })}${f('date_fin', 'Date de fin (CDD)', 'type="date"')}
+          ${sel('prescripteur', 'Prescripteur', { '': '— Choisir —', ...o.prescripteurs })}${f('convention_num', 'N° de la demande d\'aide')}${f('tuteur', 'Tuteur', 'required')}
+          <label style="grid-column:1/-1">Actions d'accompagnement et de formation<input name="actions" value="${esc(p.actions || '')}" maxlength="600"></label></div>` : ''}
         <h3>Temps de travail et rémunération</h3><div class="grid">${f('heures', 'Heures par semaine', 'type="number" step="0.25" required')}${f('repartition', 'Horaires / répartition (obligatoire à temps partiel)')}${f('salaire', 'Salaire brut mensuel (€)', 'type="number" step="0.01" required')}${f('avantages', 'Primes et avantages (facultatif)')}
           ${f('essai', 'Période d\'essai', 'type="number" min="0"')}${sel('essai_unite', 'Unité', { jours: 'jours', semaines: 'semaines', mois: 'mois' }, p.essai_unite || (k === 'cdd' ? 'jours' : 'mois'))}</div>
         ${k === 'cdi' ? cb('essai_renouvelable', 'Période d\'essai renouvelable (si la convention le permet)') : ''}
@@ -2199,7 +2252,7 @@ async function viewContrats(v) {
         ${cb('confidentialite', 'Clause de confidentialité')}${cb('exclusivite', 'Clause d\'exclusivité (temps plein uniquement)')}
         <div id="cwarn"></div><button type="submit">${CT_EDIT ? 'Enregistrer le projet' : 'Créer le projet'}</button>`;
       const hint = () => {
-        if (k === 'cdi') { $('#cessai').textContent = `Durée maximale de l'essai initial : ${o.essai_cdi[form.categorie.value]} mois pour cette catégorie (loi) ; la convention collective peut prévoir moins.`; return; }
+        if (k !== 'cdd') { $('#cessai').textContent = `Durée maximale de l'essai initial : ${o.essai_cdi[form.categorie.value]} mois pour cette catégorie (loi) ; la convention collective peut prévoir moins.`; return; }
         const a = form.date_debut.value, b = form.date_fin.value;
         if (!a || !b) { $('#cessai').textContent = 'CDD : 1 jour d\'essai par semaine de contrat, 2 semaines maximum jusqu\'à 6 mois, 1 mois au-delà.'; return; }
         const days = Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1;
@@ -2219,8 +2272,9 @@ async function viewContrats(v) {
     try {
       const r = CT_EDIT ? await api('PUT', `/api/contrats/${CT_EDIT.id}`, { data }) : await api('POST', '/api/contrats', { employee_id: Number(emp.value), kind: kind.value, data });
       CT_EDIT = null;
+      if (r.info?.pct) toast(`Préparé. Minimum légal : ${r.info.pct} % du SMIC${r.info.min_cents ? `, soit ${euros(r.info.min_cents)}` : ''}`);
       if (r.warnings?.length) alert(`Projet enregistré. Points à vérifier :\n\n- ${r.warnings.join('\n- ')}`);
-      else toast('Projet enregistré : vérifiez l\'aperçu puis signez');
+      else if (!r.info?.pct) toast('Projet enregistré : vérifiez l\'aperçu puis signez');
       viewContrats(v);
     } catch (e) {
       const box = form.querySelector('#cwarn') || form.insertBefore(Object.assign(document.createElement('div'), { id: 'cwarn' }), btn);
@@ -2229,6 +2283,15 @@ async function viewContrats(v) {
     } finally { btn.disabled = false; }
   });
   v.querySelectorAll('[data-cprev]').forEach((b) => b.addEventListener('click', () => download(`/api/contrats/${b.dataset.cprev}/preview.pdf`, 'projet-contrat.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-coff]').forEach((inp) => inp.addEventListener('change', async () => {
+    const file = inp.files[0]; if (!file) return;
+    try { const res = await fetch(`/api/contrats/${inp.dataset.coff}/officiel`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Document signé déposé : fiche du salarié mise à jour à la date de début'); viewContrats(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-catt]').forEach((b) => b.addEventListener('click', async () => {
+    const h = prompt('Durée effective du stage, en heures de présence :'); if (!h) return;
+    const g = prompt('Montant total de la gratification versée, en euros (vide si aucune) :', '');
+    try { const r = await api('POST', `/api/contrats/${b.dataset.catt}/attestation-stage`, { heures_effectives: h, gratification_totale: g }); toast('Attestation déposée dans le coffre-fort du stagiaire'); download(`/api/documents/${r.document_id}/file`, 'attestation-stage.pdf'); } catch (e) { toast(e.message); }
+  }));
   v.querySelectorAll('[data-cdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.cdoc}/file`, 'contrat.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-cedit]').forEach((b) => b.addEventListener('click', async () => { CT_EDIT = await api('GET', `/api/contrats/${b.dataset.cedit}`); viewContrats(v); }));
   v.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', async () => {
