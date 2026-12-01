@@ -2481,6 +2481,14 @@ const VAR_LABELS = {
   aen_cents: 'Avantage en nature (centimes)', advance_cents: 'Acompte déjà versé (centimes)', meal_count: 'Titres-restaurant (nombre)', km: 'Frais kilométriques (km)',
 };
 let PAIE_PERIOD = null;
+/** Numéros de comptes du journal de paie, modifiables. */
+async function comptaAccounts(box) {
+  const a = await api('GET', '/api/compta/comptes');
+  box.innerHTML = `<form id="cptf"><div class="grid">${Object.entries(a).map(([k, x]) => `<label>${esc(x.label)}<input name="${k}" value="${esc(x.account)}" maxlength="12"></label>`).join('')}</div>
+    <button type="submit">Enregistrer</button></form><p class="small muted">Le CSV s'importe dans la plupart des logiciels comptables (journal PAIE, une écriture au dernier jour du mois). Débit = crédit : un écart d'arrondi éventuel est isolé sur son compte.</p>`;
+  onSubmit(box.querySelector('#cptf'), async (d) => { await api('PUT', '/api/compta/comptes', d); toast('Comptes enregistrés'); comptaAccounts(box); });
+}
+
 async function viewPaie(v) {
   const period = PAIE_PERIOD || today().slice(0, 7); // mois de salaire (calendaire)
   PAIE_PERIOD = period;
@@ -2509,6 +2517,12 @@ async function viewPaie(v) {
       ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
     </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
     <div id="pdet"></div>
+    <div class="card"><h2>Documents pour le comptable</h2>
+      <p class="small muted">À partir des bulletins de ${monthLabel(period)}${done.some((r) => r.status !== 'validated') ? ' (brouillons inclus : à utiliser pour contrôle)' : ''}.</p>
+      <div class="row"><button type="button" class="ghost" data-cpt="livre.xlsx" ${done.length ? '' : 'disabled'}>Livre de paie (Excel)</button>
+        <button type="button" class="ghost" data-cpt="cotisations.xlsx" ${done.length ? '' : 'disabled'}>Récapitulatif des cotisations (Excel)</button>
+        <button type="button" class="ghost" data-cpt="ecritures.csv" ${done.length ? '' : 'disabled'}>Écritures comptables (CSV)</button></div>
+      <details id="cptacc"><summary><strong>Numéros de comptes</strong> <small class="muted">plan comptable général par défaut, à valider avec votre expert-comptable</small></summary><div id="cptbox"><p class="muted small">Chargement…</p></div></details></div>
     <div id="pdsn"></div>
     <div class="card"><h2>Veille réglementaire</h2>${veille.error ? `<p class="muted">${esc(veille.error)}</p>` : `
       <div class="grid">
@@ -2542,6 +2556,8 @@ async function viewPaie(v) {
     <p class="notice">Les valeurs de mutuelle et de prévoyance figurent sur vos contrats (ou sur un bulletin actuel). Le taux AT/MP est sur votre compte accidents du travail (net-entreprises).</p></div>`;
   $('#pper').addEventListener('change', (e) => { PAIE_PERIOD = e.target.value; viewPaie(v); });
   dsnCard($('#pdsn'), period, data.payroll_live);
+  v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
+  $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });
   $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
   $('#pval').addEventListener('click', async () => {
     if (!confirm(`Valider les bulletins de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;

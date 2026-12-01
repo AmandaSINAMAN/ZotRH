@@ -1,0 +1,50 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = '4'.repeat(64);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const ExcelJS = require('exceljs');
+const C = require('../src/lib/compta');
+const { computePayslip } = require('../src/lib/payroll');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test('écritures de paie équilibrées, cotisations par organisme', async () => {
+  const company = { headcount: 5, at_rate: 1.2, mutuelle_cents: 6000, mutuelle_employer_pct: 50 };
+  const a = await computePayslip({ period: '2026-11', company, employee: { base_salary_cents: 250000, weekly_hours: 35, contract_type: 'CDI', start_date: '2020-01-01', pas_rate: 3, mutuelle: 'adherent' }, vars: { advance_cents: 20000, km: 50 } });
+  const b = await computePayslip({ period: '2026-11', company: { ...company, km_rate: 0.5 }, employee: { base_salary_cents: 180000, weekly_hours: 35, contract_type: 'CDI', start_date: '2022-01-01', pas_rate: 0 }, vars: { km: 100 } });
+  const slips = [{ slip: a }, { slip: b }];
+  const e = C.entries(slips, C.accountsOf({}), '2026-11');
+  const D = e.lines.reduce((s, l) => s + l.debit, 0), K = e.lines.reduce((s, l) => s + l.credit, 0);
+  assert.ok(Math.abs(D - K) < 0.005, 'débit = crédit');
+  assert.ok(Math.abs(e.gap) < 0.05, `écart d'arrondi faible (${e.gap})`);
+  assert.equal(e.lines.find((l) => l.account === '641100').debit, Math.round((a.brut + b.brut) * 100) / 100);
+  assert.equal(e.lines.find((l) => l.account === '421000').credit, Math.round((a.totals.net_paid + b.totals.net_paid) * 100) / 100);
+  assert.equal(e.lines.find((l) => l.account === '425000').credit, 200);
+  const r = C.recap(slips);
+  const urssaf = r.orgs.find((o) => o.key === 'urssaf'), mut = r.orgs.find((o) => o.key === 'mutuelle');
+  assert.ok(urssaf && mut && mut.total === 60);
+  const allOrgs = r.orgs.filter((o) => o.key !== 'pas').reduce((s, o) => s + o.total, 0);
+  assert.ok(Math.abs(allOrgs - (a.totals.employee + a.totals.employer + b.totals.employee + b.totals.employer)) < 0.05, 'toutes les cotisations ventilées');
+});
+
+test('documents pour le comptable : livre de paie, cotisations, écritures, comptes', async (t) => {
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  assert.equal((await call('GET', '/api/compta/2026-11/livre.xlsx')).status, 404);
+  await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', base_salary: '2000', weekly_hours: 35 });
+  await call('POST', '/api/paie/2026-11/run', {});
+  const livre = await call('GET', '/api/compta/2026-11/livre.xlsx');
+  assert.equal(livre.status, 200);
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(Buffer.from(await livre.arrayBuffer()));
+  assert.ok(wb.getWorksheet('Livre de paie').getRow(5).getCell(2).value === 'Hoarau');
+  assert.equal((await call('GET', '/api/compta/2026-11/cotisations.xlsx')).status, 200);
+  const csv = await (await call('GET', '/api/compta/2026-11/ecritures.csv')).text();
+  assert.match(csv, /"PAIE";"30\/11\/2026";"641100"/);
+  assert.equal((await call('PUT', '/api/compta/comptes', { salaires: 'x y' })).status, 400);
+  await call('PUT', '/api/compta/comptes', { salaires: '6411' });
+  assert.match(await (await call('GET', '/api/compta/2026-11/ecritures.csv')).text(), /"6411"/);
+});

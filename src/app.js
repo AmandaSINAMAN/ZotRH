@@ -40,6 +40,7 @@ const importSalaries = require('./routes/importsalaries');
 const pasImport = require('./routes/pasimport');
 const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
+const compta = require('./routes/compta');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1744,6 +1745,7 @@ function createApp(db, opts = {}) {
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
