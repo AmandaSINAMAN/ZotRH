@@ -9,7 +9,7 @@ const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 
 const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
-  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours'];
+  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours', 'aen_cents', 'advance_cents', 'meal_count', 'km'];
 const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -37,8 +37,10 @@ function register(app, ctx) {
       v.holiday_hours = varRow.holiday_hours || 0;
     }
     // Éléments saisis dans la préparation de la paie : primes et frais professionnels du mois
-    for (const r of q.all("SELECT kind, SUM(value) AS t FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais') GROUP BY kind", e.id, period)) {
-      if (r.kind === 'prime') v.bonus_cents = Math.round(r.t * 100); else v.expenses_cents = Math.round(r.t * 100);
+    const KEY = { prime: ['bonus_cents', 100], frais: ['expenses_cents', 100], avantage: ['aen_cents', 100], acompte: ['advance_cents', 100], repas: ['meal_count', 1], km: ['km', 1] };
+    for (const r of q.all("SELECT kind, SUM(value) AS t FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais','avantage','acompte','repas','km') GROUP BY kind", e.id, period)) {
+      const [k, mult] = KEY[r.kind];
+      v[k] = mult === 100 ? Math.round(r.t * 100) : Math.round(r.t * 100) / 100; // montants en centimes, quantités telles quelles
     }
     if (v.sick_hours) {
       // Convention 1516 : maintien à 100 % après 1 an d'ancienneté (dans la limite des jours indemnisés)
@@ -95,6 +97,9 @@ function register(app, ctx) {
     num('mutuelle_employer_pct', 50, 100) ?? 50, num('prev_employer_pct', 0, 10) ?? 0, num('prev_employee_pct', 0, 10) ?? 0,
     num('prev_employer_pct_t2', 0, 10), num('prev_employee_pct_t2', 0, 10),
     b.payroll_live === undefined ? c.payroll_live : (b.payroll_live ? 1 : 0), c.id);
+    const trv = b.tr_value_euros !== undefined ? (b.tr_value_euros === '' || b.tr_value_euros === null ? null : Math.round(Number(String(b.tr_value_euros).replace(',', '.')) * 100)) : c.tr_value_cents;
+    if (trv != null && !(trv > 0 && trv <= 5000)) throw bad('Valeur du titre-restaurant invalide');
+    q.run('UPDATE companies SET tr_value_cents = ?, tr_employer_pct = ?, km_rate = ? WHERE id = ?', trv, num('tr_employer_pct', 50, 60), num('km_rate', 0, 5), c.id);
     audit(req, 'paie.settings', { payroll_live: b.payroll_live });
     res.json(settingsOut(company(c.id)));
   });
@@ -102,6 +107,7 @@ function register(app, ctx) {
     address: c.address, ape: c.ape, at_rate: c.at_rate, lodeom_bareme: c.lodeom_bareme, mutuelle_euros: c.mutuelle_cents != null ? c.mutuelle_cents / 100 : null,
     mutuelle_employer_pct: c.mutuelle_employer_pct, prev_employer_pct: c.prev_employer_pct, prev_employee_pct: c.prev_employee_pct,
     prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
+    tr_value_euros: c.tr_value_cents != null ? c.tr_value_cents / 100 : null, tr_employer_pct: c.tr_employer_pct, km_rate: c.km_rate,
   });
   app.get('/api/paie/settings', auth, role('admin'), (req, res) => res.json(settingsOut(company(req.user.company_id))));
 

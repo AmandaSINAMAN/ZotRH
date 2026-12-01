@@ -90,6 +90,11 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
   T(`Impôt sur le revenu prélevé à la source - base ${fmt(slip.totals.pas_base)} €, taux ${fmt(slip.totals.pas_rate)} %${slip.totals.pas_neutral ? ' (taux non personnalisé)' : ''}`, cols.label, y);
   R(fmt(slip.totals.pas), cols.pat, y); y -= 12;
   T(`Net imposable : ${fmt(slip.totals.net_taxable)} €`, cols.label, y, { color: grey }); y -= 14;
+  for (const [label, val, sign] of [['Frais professionnels remboursés', slip.totals.expenses, 1], ['Avantage en nature (déjà fourni)', slip.totals.aen_deduction, -1],
+    ['Titres-restaurant (part salariale)', slip.totals.meals, -1], ['Acompte déjà versé', slip.totals.advance, -1]]) {
+    if (!val) continue;
+    T(label, cols.label, y); R(`${sign < 0 ? '-' : ''}${fmt(val)}`, cols.pat, y); y -= 12;
+  }
   box(`NET PAYÉ (virement le ${lastDay}/${String(m0).padStart(2, '0')}/${y0})`, slip.totals.net_paid, true);
   y -= 2;
   T(`Coût total employeur : ${fmt(slip.totals.employer_cost)} €`, cols.label, y, { color: grey });

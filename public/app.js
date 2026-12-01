@@ -1857,7 +1857,7 @@ async function viewPrepaPaie(v, period) {
         <td class="small">${r.items.map((i) => `<span class="pp-item ${i.after_sent ? 'new' : ''}" title="${esc(i.comment || '')}">${esc(i.kind === 'commentaire' ? '💬 commentaire' : i.label)} ${fmt(i)}</span>`).join('') || '<span class="muted">—</span>'}</td>
         <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
-      <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Les primes et frais ajoutés ici sont repris dans les bulletins.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
+      <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Primes, frais, frais kilométriques, avantages en nature, titres-restaurant et acomptes ajoutés ici sont repris dans les bulletins (réglez la valeur du titre-restaurant et le tarif au km dans les paramètres de paie). Une absence se saisit dans Congés et absences ; les heures particulières sont à reporter dans le détail du bulletin.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
     <div class="card"><details><summary><strong>Exports et réglages</strong> <small class="muted">fichier Excel (CSV), Openpaye, CP acquis</small></summary><div id="ppexports"></div></details></div>
     ${d.history.length ? `<div class="card"><h2>Historique</h2><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Statut</th><th>Transmis le</th><th></th></tr></thead><tbody>
       ${d.history.map((h) => `<tr><td>${monthLabel(h.period)}</td><td><span class="pp-status st-${h.status}">${esc(d.statuses[h.status])}</span>${h.version > 1 ? ` <small class="muted">${h.version - 1} rectificatif(s)</small>` : ''}</td><td>${h.sent_at ? dateTime(h.sent_at) : '—'}</td>
@@ -2210,6 +2210,7 @@ const VAR_LABELS = {
   sick_maintain_pct: 'Maintien de salaire maladie (%)', ijss_cents: 'IJSS perçues (centimes)', bonus_cents: 'Prime (centimes)',
   holiday_hours: 'Heures travaillées un jour férié', pas_rate: 'Taux de prélèvement à la source (%)',
   expenses_cents: 'Frais remboursés, non soumis (centimes)', stage_hours: 'Stage : heures de présence du mois',
+  aen_cents: 'Avantage en nature (centimes)', advance_cents: 'Acompte déjà versé (centimes)', meal_count: 'Titres-restaurant (nombre)', km: 'Frais kilométriques (km)',
 };
 let PAIE_PERIOD = null;
 async function viewPaie(v) {
@@ -2256,6 +2257,9 @@ async function viewPaie(v) {
     <div class="card"><h2>Paramètres de paie</h2><form id="psf"><div class="grid">
       <label>Adresse de l'établissement (bulletin)<input name="address" value="${esc(st.address || '')}" data-allow-empty="1"></label>
       <label>Code APE<input name="ape" value="${esc(st.ape || '')}" data-allow-empty="1" placeholder="8559A"></label>
+      <label>Valeur d'un titre-restaurant (€)<input name="tr_value_euros" inputmode="decimal" value="${st.tr_value_euros ?? ''}" data-allow-empty="1" placeholder="ex. 9"></label>
+      <label>Part patronale des titres-restaurant (%)<input type="number" name="tr_employer_pct" min="50" max="60" step="0.1" value="${st.tr_employer_pct ?? ''}" data-allow-empty="1" placeholder="50 à 60"></label>
+      <label>Indemnité kilométrique (€ par km)<input name="km_rate" inputmode="decimal" value="${st.km_rate ?? ''}" data-allow-empty="1" placeholder="selon le barème fiscal, ex. 0,636"></label>
       <label>Taux accidents du travail (%)<input type="number" step="0.01" name="at_rate" value="${st.at_rate ?? ''}" data-allow-empty="1"></label>
       <label>Barème LODEOM<select name="lodeom_bareme">${[['', 'Aucun (réduction générale)'], ['compétitivité', 'Compétitivité'], ['compétitivité renforcée', 'Compétitivité renforcée'], ['innovation et croissance', 'Innovation et croissance']].map(([k, l]) => `<option value="${k}" ${k === (st.lodeom_bareme || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Complémentaire santé : cotisation totale (€/mois)<input name="mutuelle_euros" inputmode="decimal" value="${st.mutuelle_euros ?? ''}" data-allow-empty="1"></label>
@@ -2304,7 +2308,8 @@ async function viewPaie(v) {
       $('#pasgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/pas/import/${p.token}/apply`); toast(`${x.updated} taux mis à jour`); $('#pasres').innerHTML = ''; } catch (e) { toast(e.message); } });
     } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
   });
-  onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
+  onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.');
+    if (d.km_rate) d.km_rate = String(d.km_rate).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
 }
 
 // ---------------- DSN ----------------

@@ -668,6 +668,9 @@ function migrate(db) {
   add('employees', 'punch_anysite', 'INTEGER NOT NULL DEFAULT 0'); // exception : badge librement sur tous les sites (ex. commercial)
   add('employees', 'org_level', 'TEXT'); // organigramme : 'direction', 'responsable', 'referent', 'salarie'
   add('companies', 'org_structures', 'TEXT');
+  add('companies', 'tr_value_cents', 'INTEGER'); // valeur d'un titre-restaurant
+  add('companies', 'tr_employer_pct', 'REAL'); // part patronale des titres-restaurant (50 à 60 %)
+  add('companies', 'km_rate', 'REAL'); // indemnité kilométrique de l'entreprise (€ par km)
   add('companies', 'payroll_mode', "TEXT NOT NULL DEFAULT 'zotrh'"); // paie faite : 'zotrh' (dans ZotRH), 'gestionnaire' (cabinet), 'urssaf' (TTS / TESE) // organigramme : service → structure (ex. Service commercial → Centre de formation d'apprentis), JSON
   add('employees', 'punch_site_override', 'TEXT'); // règle propre au salarié pour un autre site : 'own', 'validate', 'all'
   db.exec("UPDATE employees SET punch_site_override = 'all', punch_anysite = 0 WHERE punch_anysite = 1");
