@@ -682,3 +682,13 @@ th.conf-start, td.conf-start { border-left: 2px solid color-mix(in srgb, var(--b
 .aides { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-bottom: 8px; }
 .aide { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .aide p { margin: 4px 0; flex: 1; }
+
+/* Arrêts de travail */
+.dialog.wide { max-width: 860px; }
+.arr-tasks { display: flex; flex-direction: column; gap: 6px; }
+.arr-task { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.arr-task.done { opacity: .65; }
+.arr-task.late { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, transparent); }
+.arr-task .check { margin: 0; } .arr-task small.bad { color: var(--danger); font-weight: 600; }
+label.check { display: flex; flex-direction: row; gap: 8px; align-items: center; align-self: end; } label.check input { width: auto; margin: 0; }
+.dialog.wide th, .dialog.wide td { white-space: nowrap; }

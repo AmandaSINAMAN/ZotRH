@@ -8,6 +8,8 @@ const { renderBulletin } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
+const arrets = require('./arrets');
+const { IJ_NET_RATE } = require('../lib/arrets');
 
 const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
   'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours', 'aen_cents', 'advance_cents', 'meal_count', 'km'];
@@ -46,8 +48,15 @@ function register(app, ctx) {
       items.push({ code: it.code, label: r.label || it.label, treatment: it.treatment, unit: it.unit, value: r.value, rate_pct: it.rate_pct ?? null, unit_value: it.unit_value ?? null });
     }
     if (items.length) v.items = items;
-    if (v.sick_hours) {
-      // Convention 1516 : maintien à 100 % après 1 an d'ancienneté (dans la limite des jours indemnisés)
+    // Arrêts de travail déclarés : maintien de salaire par taux (règle la plus favorable), IJSS, subrogation
+    const af = arrets.payrollFigures(q, e, c, start, end);
+    if (af.arrets.length) {
+      if (!v.sick_hours) v.sick_hours = r2(af.arrets.reduce((s, x) => s + x.ouvrables, 0) * perDay);
+      v.sick_phases = af.phases; v.ijss_cents = Math.round(af.ij_gross * 100); v.ijss_net_cents = Math.round(af.ij_net * 100);
+      v.ij_days = af.ij_days; if (af.subrogation) v.subrogation = 1;
+      if (af.arrets.every((x) => ['accident_travail', 'maladie_pro', 'accident_trajet'].includes(x.kind))) v.ij_taxable_pct = 50;
+    } else if (v.sick_hours) {
+      // Absence maladie saisie sans arrêt déclaré : maintien à 100 % après 1 an d'ancienneté (convention 1516)
       v.sick_maintain_pct = daysBetween(e.start_date, start) >= 365 ? 100 : 0;
     }
     // Entrée ou sortie en cours de mois : heures non travaillées au prorata des jours ouvrables
@@ -197,7 +206,15 @@ function register(app, ctx) {
         v[k] = n;
       }
       if (b.reset) Object.assign(v, suggestedVars(c, e, period, variablesFor(c.id, period).rows.find((r) => r.employee_id === e.id)));
-      else if (cur) { try { const old = JSON.parse(cur.vars); if (old.items) v.items = old.items; } catch { /* anciennes variables illisibles */ } }
+      else if (cur) {
+        try {
+          const old = JSON.parse(cur.vars);
+          if (old.items) v.items = old.items;
+          // Arrêts de travail : calendrier de maintien et subrogation conservés ; IJSS nettes recalculées si l'on corrige les IJSS
+          for (const k of ['sick_phases', 'subrogation', 'ij_days', 'ijss_net_cents', 'ij_taxable_pct']) if (old[k] !== undefined) v[k] = old[k];
+          if (v.ijss_cents !== undefined && v.ijss_cents !== old.ijss_cents) v.ijss_net_cents = Math.round(v.ijss_cents * (1 - IJ_NET_RATE));
+        } catch { /* anciennes variables illisibles */ }
+      }
       await upsert(c, e, period, v);
       res.json(rowOut(q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period), e));
     } catch (err) { next(err); }

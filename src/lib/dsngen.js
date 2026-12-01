@@ -162,7 +162,8 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
   const indiv = [];
   const agg = { plaf_sal: 0, deplaf_sal: 0, app_exempt: 0, csg: 0, fnal: 0, dialogue: 0, reduction: 0, complement: 0, chomage: 0, ags: 0, formation: 0, stage: 0,
     urssaf: 0, retraite: 0, mutuelle: 0, prevoyance: 0, pas: 0, people: 0 };
-  for (const { employee: e, slip, siret, identity } of items) {
+  let warnedArret = false;
+  for (const { employee: e, slip, siret, identity, arrets } of items) {
     const who = `${e.first_name} ${e.last_name}`;
     let p = findPerson(ref, e);
     if (!p && identity) {
@@ -189,6 +190,15 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
     if (e.classification) c['041'] = e.classification;
     if (d.at_rate != null) c['043'] = amt(d.at_rate);
     for (const k of Object.keys(c).sort()) a(`S21.G00.40.${k}`, c[k]);
+    // Arrêts de travail commencés ou terminés (reprise) dans le mois : bloc « Arrêt de travail »
+    for (const x of arrets || []) {
+      a('S21.G00.60.001', x.motif); a('S21.G00.60.002', ddmmyyyy(x.last_worked)); a('S21.G00.60.003', ddmmyyyy(x.end));
+      a('S21.G00.60.004', x.subrogation ? '01' : '02');
+      if (x.subrogation) { a('S21.G00.60.005', ddmmyyyy(x.start)); a('S21.G00.60.006', ddmmyyyy(x.end)); }
+      if (x.reprise) { a('S21.G00.60.010', ddmmyyyy(x.reprise)); a('S21.G00.60.011', '01'); }
+      if (x.accident_date) a('S21.G00.60.012', ddmmyyyy(x.accident_date));
+      if (!warnedArret) { warnings.push('Bloc « arrêt de travail » ajouté : contrôlez la DSN avec DSN-VAL avant le dépôt.'); warnedArret = true; }
+    }
     for (const [k, v] of p.s70) a(k, v);
     for (const [k, v] of p.s71) a(k, v);
     // Versement

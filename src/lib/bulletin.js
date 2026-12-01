@@ -93,6 +93,7 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
   const detail = slip.totals.expense_lines || [];
   const otherExpenses = Math.round((slip.totals.expenses - detail.reduce((a, l) => a + l.amount, 0)) * 100) / 100;
   for (const l of detail) { T(l.label, cols.label, y); R(fmt(l.amount), cols.pat, y); y -= 12; }
+  if (slip.totals.ijss_net) { T('Indemnités journalières nettes (subrogation)', cols.label, y); R(fmt(slip.totals.ijss_net), cols.pat, y); y -= 12; }
   for (const [label, val, sign] of [['Frais professionnels remboursés', otherExpenses > 0.004 ? otherExpenses : 0, 1], ['Avantage en nature (déjà fourni)', slip.totals.aen_deduction, -1],
     ['Titres-restaurant (part salariale)', slip.totals.meals, -1], ['Acompte déjà versé', slip.totals.advance, -1]]) {
     if (!val) continue;

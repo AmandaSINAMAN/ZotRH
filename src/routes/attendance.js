@@ -353,13 +353,15 @@ function register(app, ctx) {
     const { start, end } = R.payPeriodBounds(period, c.period_end_day);
     if (emp.contract_type === 'STAGE' || emp.start_date > end || (emp.end_date && emp.end_date < start)) return null;
     const leaves = q.all("SELECT * FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND type IN ('SANS_SOLDE','MALADIE') AND end_date >= ? AND start_date <= ?", emp.id, start, end);
-    const days = (type) => leaves.filter((l) => l.type === type)
+    // Accident du travail, maladie professionnelle, accident de trajet, maternité, paternité : assimilés à du travail effectif pour les CP
+    const asWork = ['accident_travail', 'maladie_pro', 'accident_trajet', 'maternite', 'paternite'];
+    const days = (type) => leaves.filter((l) => l.type === type && !(type === 'MALADIE' && asWork.includes(l.arret_kind)))
       .reduce((s, l) => s + R.workingDaysOuvrables(l.start_date < start ? start : l.start_date, l.end_date > end ? end : l.end_date), 0);
     const ss = days('SANS_SOLDE'), mal = days('MALADIE');
     // Convention (ex. 1516, art. 12) : la maladie indemnisée à taux plein compte comme du travail effectif pour les CP
     let fullPaid = 0;
     if (c.cp_sick_full_paid && mal) {
-      const calOverlap = (a, b) => q.all("SELECT start_date, end_date FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND type = 'MALADIE' AND end_date >= ? AND start_date <= ?", emp.id, a, b)
+      const calOverlap = (a, b) => q.all("SELECT start_date, end_date FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND type = 'MALADIE' AND COALESCE(arret_kind, 'maladie') = 'maladie' AND end_date >= ? AND start_date <= ?", emp.id, a, b)
         .reduce((n, l) => n + Math.max(0, daysBetween(l.start_date < a ? a : l.start_date, l.end_date > b ? b : l.end_date) + 1), 0);
       const seniority = daysBetween(emp.start_date, start) / 365.25;
       const remaining = Math.max(0, T.sickFullPayDays(seniority) - calOverlap(R.addDays(start, -365), R.addDays(start, -1)));

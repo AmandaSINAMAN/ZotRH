@@ -1,4 +1,6 @@
 'use strict';
+const { employeeChains } = require('./arrets');
+const { KINDS } = require('../lib/arrets');
 // DSN mensuelle produite par ZotRH : référence, génération, contrôles, historique, comparaison.
 
 const express = require('express');
@@ -79,7 +81,14 @@ function register(app, ctx) {
       WHERE p.company_id = ? AND p.period = ? ${test ? '' : "AND p.status = 'validated'"}`, c.id, period);
     if (!slips.length) throw bad('Aucun bulletin calculé pour ce mois : lancez d\'abord le calcul de la paie');
     const sites = Object.fromEntries(q.all('SELECT id, siret FROM sites WHERE company_id = ?', c.id).map((s) => [s.id, s.siret]));
-    const items = slips.map((s) => ({ employee: s, slip: JSON.parse(s.data), siret: sites[s.site_id] || null, identity: identityOf(s) }));
+    const [py, pm] = period.split('-').map(Number);
+    const pStart = `${period}-01`, pEnd = new Date(Date.UTC(py, pm, 0)).toISOString().slice(0, 10);
+    const arretsOf = (s) => employeeChains(q, q.get('SELECT * FROM employees WHERE id = ?', s.employee_id), c)
+      .map((ch) => ({ ch, reprise: ch.items.map((i) => i.reprise_date).find(Boolean) || null }))
+      .filter(({ ch, reprise }) => (ch.start >= pStart && ch.start <= pEnd) || (reprise && reprise >= pStart && reprise <= pEnd))
+      .map(({ ch, reprise }) => ({ motif: KINDS[ch.root.kind].dsn, start: ch.start, end: ch.end, last_worked: R.addDays(ch.start, -1),
+        subrogation: ch.items.some((i) => i.subrogation), reprise, accident_date: ch.root.accident_date }));
+    const items = slips.map((s) => ({ employee: s, slip: JSON.parse(s.data), siret: sites[s.site_id] || null, identity: identityOf(s), arrets: arretsOf(s) }));
     const me = req.user.employee_id ? q.get('SELECT first_name, last_name, phone_pro FROM employees WHERE id = ?', req.user.employee_id) : null;
     const number = String(Date.now()).slice(-8);
     const r = buildDsn({

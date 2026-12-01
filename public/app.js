@@ -83,6 +83,7 @@ const ROUTES = {
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/arrets': { label: 'Arrêts de travail', section: 'RH', roles: ['admin', 'manager'], view: viewArrets },
   '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
@@ -222,6 +223,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/arrets': '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/><path d="M12 9v5M9.5 11.5h5"/>',
   '#/materiel': '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
   '#/contrats': '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
   '#/registre': '<path d="M5 19V5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12"/><path d="M9 7h6"/>',
@@ -1534,13 +1536,14 @@ async function viewLeaves(v) {
       <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>${accr[0] ? ` (dont ${num(accr[0].days)} j acquis en ${monthLabel(accr[0].period)}, ajoutés automatiquement)` : ''}. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).
       ${rcc?.overtime_mode === 'rcc' ? `<br>Compteur repos compensateur : <strong>${hhmm(Math.max(0, rcc.balance_minutes - rcc.pending_minutes))}</strong> disponibles pour une récupération.` : ''}</p>
       <form id="lf" class="grid">
-        <label>Type<select name="type">${Object.entries(LEAVE_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        <label>Type<select name="type">${Object.entries(LEAVE_TYPES).filter(([k]) => k !== 'MALADIE').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
         <label>Du<input type="date" name="start_date" required min="${today()}"></label>
         <label>Au (inclus)<input type="date" name="end_date" required min="${today()}"></label>
         <label id="hrs" hidden>Heures de récupération (vide = heures planifiées)<input type="number" name="hours" step="0.25" min="0.25"></label>
         <label>Commentaire<input name="comment" maxlength="300"></label>
         <div><button type="submit">Envoyer la demande</button></div>
-      </form></div>` : ''}
+      </form></div>
+    <div class="card" id="myarr"></div>` : ''}
     <div class="card row" style="justify-content:space-between"><span><strong>Qui est absent ?</strong> <span class="small muted">Les absences de l'équipe s'affichent dans l'agenda du Planning (vue Mois), en bandeaux sur les jours concernés.</span></span>
       <button type="button" class="ghost" id="toagenda">Voir l'agenda de l'équipe</button></div>
     ${!mgr ? `<div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
@@ -1548,6 +1551,7 @@ async function viewLeaves(v) {
       <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : num(l.days)}</td>
         <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
     </table></div></div>` : ''}`;
+  if ($('#myarr')) myArretsCard($('#myarr'), () => viewLeaves(v));
   $('#toagenda').addEventListener('click', () => { PLAN_MODE = 'mois'; CAL_MONTH = today().slice(0, 7); location.hash = '#/planning'; });
   if ($('#lf')) $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
   if ($('#lf')) onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
@@ -1557,6 +1561,183 @@ async function viewLeaves(v) {
   v.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', `/api/leaves/${b.dataset.c}/cancel`); router(); } catch (e) { toast(e.message); }
   }));
+}
+
+// ---------------- Arrêts de travail ----------------
+const ARRET_SECU = { carence: 'Carence Sécurité sociale', ij: 'IJSS' };
+/** Envoi d'un avis d'arrêt (PDF ou photo) pour un arrêt. */
+async function uploadArretDoc(id, file) {
+  const headers = { 'Content-Type': file.type || 'application/pdf' };
+  if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee') headers['X-ZotRH-View'] = 'perso';
+  const r = await fetch(`/api/arrets/${id}/document`, { method: 'POST', headers, body: file });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Envoi de l'avis impossible");
+}
+const arretFileOk = (f) => !f || (['application/pdf', 'image/png', 'image/jpeg'].includes(f.type) && f.size <= 10 * 1024 * 1024);
+
+/** Carte du salarié : déclarer son arrêt avec la photo ou le PDF de l'avis, voir ses arrêts. */
+async function myArretsCard(box, reload) {
+  const r = await api('GET', '/api/arrets').catch(() => ({ arrets: [], kinds: {} }));
+  const K = r.kinds || {};
+  box.innerHTML = `<h2>Arrêt de travail</h2>
+    <details ${r.arrets.length ? '' : ''}><summary><strong>Déclarer un arrêt de travail</strong> <small class="muted">envoyez votre avis d'arrêt (volet employeur) sous 48 heures</small></summary>
+    <form id="maf" class="grid">
+      <label>Nature<select name="kind">${Object.entries(K).filter(([k]) => ['maladie', 'accident_travail', 'accident_trajet', 'maladie_pro'].includes(k)).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <label>Prolongation d'un arrêt ?<select name="parent_id"><option value="">Non, nouvel arrêt</option>${r.arrets.filter((a) => !a.parent_id).map((a) => `<option value="${a.id}">Oui, de l'arrêt du ${fr(a.start_date)}</option>`).join('')}</select></label>
+      <label>Du<input type="date" name="start_date" required></label>
+      <label>Au (inclus)<input type="date" name="end_date" required></label>
+      <label style="grid-column:1/-1">Avis d'arrêt (photo ou PDF)<input type="file" name="file" accept="application/pdf,image/png,image/jpeg"></label>
+      <div><button type="submit">Envoyer</button></div>
+    </form>
+    <p class="small muted">Le service RH reçoit votre déclaration et la valide. Envoyez aussi les volets 1 et 2 à votre caisse d'assurance maladie (CGSS), sauf si votre médecin l'a fait en ligne.</p></details>
+    ${r.arrets.length ? `<div class="table-wrap"><table><thead><tr><th>Arrêt</th><th>Période</th><th>Statut</th><th>Avis</th></tr></thead><tbody>
+      ${r.arrets.map((a) => `<tr><td>${esc(a.kind_label)}${a.prolongation ? ' <span class="pill">prolongation</span>' : ''}</td><td>${fr(a.start_date)} → ${fr(a.end_date)}</td>
+        <td>${a.status === 'pending' ? '<span class="pill warn">en attente de validation</span>' : '<span class="pill ok">enregistré</span>'}</td>
+        <td>${a.document_id ? '<span class="pill ok">reçu</span>' : `<label class="ghost small linkbtn">Joindre<input type="file" hidden accept="application/pdf,image/png,image/jpeg" data-madoc="${a.id}"></label>`}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  const f = box.querySelector('#maf');
+  f.parent_id.addEventListener('change', () => { f.kind.disabled = Boolean(f.parent_id.value); });
+  onSubmit(f, async (d) => {
+    const file = f.file.files[0];
+    if (!arretFileOk(file)) throw new Error('Avis : PDF, PNG ou JPEG de 10 Mo maximum');
+    const body = { kind: d.kind, start_date: d.start_date, end_date: d.end_date };
+    if (d.parent_id) body.parent_id = Number(d.parent_id);
+    const x = await api('POST', '/api/arrets', body);
+    if (file) await uploadArretDoc(x.id, file);
+    toast('Arrêt envoyé au service RH'); reload();
+  });
+  box.querySelectorAll('[data-madoc]').forEach((i) => i.addEventListener('change', async () => {
+    const file = i.files[0]; if (!file) return;
+    try { if (!arretFileOk(file)) throw new Error('PDF, PNG ou JPEG de 10 Mo maximum'); await uploadArretDoc(i.dataset.madoc, file); toast('Avis envoyé'); reload(); } catch (e) { toast(e.message); }
+  }));
+}
+
+let ARRET_FILTER = 'current';
+async function viewArrets(v) {
+  const admin = ME.user.role === 'admin';
+  const [r, emps] = await Promise.all([api('GET', '/api/arrets'), api('GET', '/api/employees')]);
+  const K = r.kinds, t = today();
+  const list = r.arrets.filter((a) => ARRET_FILTER === 'all' || (ARRET_FILTER === 'current' ? a.status === 'pending' || a.end_date >= addDaysStr(t, -45) || a.todo : a.status === 'pending'));
+  const current = r.arrets.filter((a) => a.status === 'confirmed' && a.start_date <= t && a.end_date >= t);
+  const late = r.arrets.reduce((s, a) => s + (a.late || 0), 0);
+  const s = r.settings || {};
+  const empOpts = emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  v.innerHTML = `<h1>Arrêts de travail</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">Salariés en arrêt aujourd'hui</div><div class="kpi">${current.length}</div><div class="small muted">${current.map((a) => esc(a.employee)).join(', ') || '—'}</div></div>
+      <div class="card"><div class="muted small">À valider</div><div class="kpi" style="color:${r.arrets.some((a) => a.status === 'pending') ? 'var(--danger)' : 'var(--ok)'}">${r.arrets.filter((a) => a.status === 'pending').length}</div><div class="small muted">déclarés par les salariés</div></div>
+      <div class="card"><div class="muted small">Démarches en retard</div><div class="kpi" style="color:${late ? 'var(--danger)' : 'var(--ok)'}">${late}</div><div class="small muted">signalement DSN, déclaration d'accident, visite de reprise…</div></div>
+    </div>
+    ${admin ? `<div class="card"><details ${r.arrets.length ? '' : 'open'}><summary><strong>Enregistrer un arrêt</strong> <small class="muted">ou une prolongation</small></summary>
+      <form id="arf"><div class="grid">
+        <label>Salarié<select name="employee_id" required><option value="">— Choisir —</option>${empOpts}</select></label>
+        <label>Nature<select name="kind">${Object.entries(K).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Prolongation<select name="parent_id"><option value="">Non, nouvel arrêt</option></select></label>
+        <label>Du (1er jour d'arrêt)<input type="date" name="start_date" required></label>
+        <label>Au (inclus)<input type="date" name="end_date" required></label>
+        <label id="aracc" hidden>Date de l'accident<input type="date" name="accident_date"></label>
+        <label>Avis reçu le<input type="date" name="received_date" value="${t}"></label>
+        <label class="check"><input type="checkbox" name="subrogation" ${s.subrogation ? 'checked' : ''}> Subrogation (l'entreprise perçoit les IJSS)</label>
+        <label style="grid-column:1/-1">Avis d'arrêt (facultatif)<input type="file" name="file" accept="application/pdf,image/png,image/jpeg"></label>
+      </div><button type="submit">Enregistrer</button></form></details></div>` : ''}
+    <div class="card"><div class="row" style="justify-content:space-between">
+      <div class="row">${[['current', 'En cours et récents'], ['pending', 'À valider'], ['all', 'Tous']].map(([k, l]) => `<button type="button" class="small ${ARRET_FILTER === k ? '' : 'ghost'}" data-af="${k}">${l}</button>`).join('')}</div></div>
+      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Nature</th><th>Période</th><th class="num">Jours</th><th>Maintien</th><th>Démarches</th><th></th></tr></thead><tbody>
+      ${list.map((a) => `<tr><td>${esc(a.employee)}</td><td>${esc(a.kind_label)}${a.prolongation ? ' <span class="pill">prolongation</span>' : ''}</td>
+        <td>${fr(a.start_date)} → ${fr(a.end_date)}${a.reprise_date ? `<small class="muted" style="display:block">reprise le ${fr(a.reprise_date)}</small>` : ''}</td><td class="num">${a.days}</td>
+        <td>${a.status === 'pending' ? '<span class="pill warn">à valider</span>' : a.eligible ? `<span class="small">${esc(a.rule || '')}</span>` : '<span class="small muted">pas de maintien</span>'}${a.subrogation ? ' <span class="pill">subrogation</span>' : ''}</td>
+        <td>${a.late ? `<span class="pill bad">${a.late} en retard</span>` : a.todo ? `<span class="pill warn">${a.todo} à faire</span>` : a.status === 'confirmed' ? '<span class="pill ok">à jour</span>' : '—'}</td>
+        <td><button type="button" class="ghost small" data-ad="${a.id}">Ouvrir</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun arrêt pour ce filtre.</td></tr>'}</tbody></table></div>
+      <p class="notice">ZotRH calcule la carence, les indemnités journalières (estimation à remplacer par le montant réel de la CGSS) et le maintien de salaire, et les reporte sur le bulletin. Le signalement en DSN et la déclaration d'accident se font sur net-entreprises.fr.</p></div>
+    ${admin ? `<div class="card"><details><summary><strong>Règle de maintien de salaire</strong> <small class="muted">${s.mode === 'ccn1516' ? 'convention 1516' : s.mode === 'custom' ? 'règle de l\'entreprise' : 'Code du travail'}</small></summary>
+      <form id="asf"><div class="grid">
+        <label>Règle<select name="mode"><option value="legal" ${s.mode === 'legal' ? 'selected' : ''}>Code du travail uniquement</option><option value="ccn1516" ${s.mode === 'ccn1516' ? 'selected' : ''}>Convention 1516 (organismes de formation), art. 12</option><option value="custom" ${s.mode === 'custom' ? 'selected' : ''}>Autre convention ou accord (à saisir)</option></select></label>
+        <label>Jours de carence employeur (maladie)<input type="number" name="carence_days" min="0" max="30" value="${s.carence_days ?? ''}" data-allow-empty="1" placeholder="0"></label>
+        <label>Ancienneté minimale (mois)<input type="number" name="min_months" min="0" max="120" value="${s.min_months ?? 12}"></label>
+        <label class="check"><input type="checkbox" name="subrogation" ${s.subrogation ? 'checked' : ''}> Subrogation par défaut</label>
+      </div>
+      <div id="asph" ${s.mode === 'custom' ? '' : 'hidden'}><p class="small">Périodes de maintien (sur 12 mois glissants) :</p><div class="grid">
+        ${[0, 1, 2].map((i) => `<label>Période ${i + 1} : jours<input type="number" name="d${i}" min="0" max="365" value="${s.phases?.[i]?.days ?? ''}" data-allow-empty="1"></label><label>à (%)<input type="number" name="p${i}" min="0" max="100" step="0.01" value="${s.phases?.[i]?.pct ?? ''}" data-allow-empty="1"></label>`).join('')}</div></div>
+      <button type="submit">Enregistrer</button></form>
+      <p class="small muted">ZotRH compare toujours avec le Code du travail (1 an d'ancienneté, 7 jours de carence sauf accident du travail, 30 jours à 90 % puis 30 jours à 66,66 %, plus 10 jours par tranche de 5 ans) et applique la règle la plus favorable au salarié. Convention 1516 : jours à 100 % selon l'ancienneté (30 à 90 jours). <strong>Vérifiez le nombre de jours de carence prévu par votre convention</strong> et ajustez-le ici.</p></details></div>` : ''}`;
+  v.querySelectorAll('[data-af]').forEach((b) => b.addEventListener('click', () => { ARRET_FILTER = b.dataset.af; viewArrets(v); }));
+  v.querySelectorAll('[data-ad]').forEach((b) => b.addEventListener('click', () => arretDialog(Number(b.dataset.ad), () => viewArrets(v))));
+  const f = $('#arf');
+  if (f) {
+    const parents = () => {
+      const empId = Number(f.employee_id.value);
+      f.parent_id.innerHTML = '<option value="">Non, nouvel arrêt</option>' + r.arrets.filter((a) => a.employee_id === empId && !a.parent_id && a.status !== 'cancelled').map((a) => `<option value="${a.id}">Oui, de l'arrêt du ${fr(a.start_date)} (${esc(a.kind_label)})</option>`).join('');
+    };
+    f.employee_id.addEventListener('change', parents);
+    const acc = () => { $('#aracc').hidden = !['accident_travail', 'accident_trajet'].includes(f.kind.value) || Boolean(f.parent_id.value); };
+    f.kind.addEventListener('change', acc); f.parent_id.addEventListener('change', () => { f.kind.disabled = Boolean(f.parent_id.value); acc(); });
+    onSubmit(f, async (d) => {
+      const file = f.file.files[0];
+      if (!arretFileOk(file)) throw new Error('Avis : PDF, PNG ou JPEG de 10 Mo maximum');
+      const body = { employee_id: Number(d.employee_id), kind: d.kind, start_date: d.start_date, end_date: d.end_date, received_date: d.received_date, subrogation: d.subrogation };
+      if (d.parent_id) body.parent_id = Number(d.parent_id);
+      if (d.accident_date) body.accident_date = d.accident_date;
+      const x = await api('POST', '/api/arrets', body);
+      if (file) await uploadArretDoc(x.id, file);
+      toast('Arrêt enregistré'); arretDialog(x.id, () => viewArrets(v));
+    });
+  }
+  const sf = $('#asf');
+  if (sf) {
+    sf.mode.addEventListener('change', () => { $('#asph').hidden = sf.mode.value !== 'custom'; });
+    onSubmit(sf, async (d) => {
+      const phases = [0, 1, 2].map((i) => ({ days: d[`d${i}`], pct: d[`p${i}`] })).filter((p) => p.days);
+      await api('PUT', '/api/arrets-settings', { mode: d.mode, carence_days: d.carence_days, min_months: d.min_months, subrogation: d.subrogation, phases });
+      toast('Règle enregistrée'); viewArrets(v);
+    });
+  }
+}
+
+/** Détail d'un arrêt : calcul jour par jour, effet sur la paie, démarches, reprise. */
+async function arretDialog(id, reload) {
+  const a = await api('GET', `/api/arrets/${id}`);
+  const admin = ME.user.role === 'admin';
+  const box = document.createElement('div'); box.className = 'overlay';
+  const seg = (x) => `<tr><td>${fr(x.start)} → ${fr(x.end)}</td><td class="num">${x.days}</td><td>${x.secu === 'carence' ? '<span class="pill warn">carence</span>' : `IJSS${x.ijRate && x.ijRate !== 0.5 && x.ijRate !== 1 ? ` (${Math.round(x.ijRate * 100)} %)` : ''}`}</td><td>${x.pct ? `<strong>${num(x.pct)} %</strong>` : '<span class="muted">non maintenu</span>'}</td></tr>`;
+  const FLAG = { avis: 'received_date', dsn: 'dsn_signaled_at', dat: 'at_declared_at', reprise: 'reprise_visit_date', reprise_dsn: 'reprise_signaled_at', prev: 'prevoyance_at' };
+  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${esc(a.employee)} — ${esc(a.kind_label)}</h2><button type="button" class="ghost small" id="adx">Fermer</button></div>
+    <p>${a.prolongation ? '<span class="pill">prolongation</span> ' : ''}Du <strong>${fr(a.start_date)}</strong> au <strong>${fr(a.end_date)}</strong> (${a.days} jours)${a.chain && a.chain.count > 1 ? ` · arrêt complet du ${fr(a.chain.start)} au ${fr(a.chain.end)} (${a.chain.days} jours, ${a.chain.count} avis)` : ''}
+      ${a.status === 'pending' ? '<br><span class="pill warn">déclaré par le salarié, à valider</span>' : ''}${a.document_id ? ' <span class="pill ok">avis reçu (coffre-fort › Arrêts de travail)</span>' : ' <span class="pill warn">avis non reçu</span>'}</p>
+    ${a.status === 'confirmed' ? `<h3>Calcul</h3>
+    <p class="small">${a.eligible ? `Maintien de salaire selon <strong>${esc(a.rule)}</strong> (règle la plus favorable)` : `Pas de maintien de salaire par l'employeur${a.seniority_years < 1 ? " (moins d'un an d'ancienneté)" : ''}`} · ancienneté ${a.seniority_years} an(s)${a.used_before ? ` · ${a.used_before} jour(s) déjà indemnisé(s) sur les 12 mois précédents` : ''}</p>
+    <div class="table-wrap"><table><thead><tr><th>Période</th><th class="num">Jours</th><th>Sécurité sociale</th><th>Employeur</th></tr></thead><tbody>${(a.segments || []).map(seg).join('')}</tbody></table></div>
+    <p class="small">IJSS : <strong>${a.ij.daily != null ? `${num(a.ij.daily.toFixed(2))} € brut par jour${a.ij.daily80 ? ` (puis ${num(a.ij.daily80.toFixed(2))} € après 28 jours)` : ''}` : 'montant inconnu'}</strong>
+      ${a.ij.estimated ? `<span class="pill warn">estimation</span> <small class="muted">${esc(a.ij.note || '')}${a.ij.source ? `, d'après ${esc(a.ij.source)}` : ''}</small>` : '<span class="pill ok">montant réel</span>'}</p>
+    ${(a.months || []).length ? `<h3>Sur les bulletins</h3><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Heures maintenues</th><th class="num">IJSS brutes</th><th class="num">IJSS nettes</th></tr></thead><tbody>
+      ${a.months.map((m) => `<tr><td>${monthLabel(m.period)}</td><td>${m.phases.map((p) => `${num(p.hours)} h à ${num(p.pct)} %`).join(', ') || '—'}</td><td class="num">${m.ij_days} j · ${euros(Math.round(m.ij_gross * 100))}</td><td class="num">${euros(Math.round(m.ij_net * 100))}${m.subrogation ? ' <small class="muted">versées par vous</small>' : ''}</td></tr>`).join('')}</tbody></table></div>
+      <p class="small muted">${a.subrogation ? "Subrogation : vous versez le salaire maintenu et recevez les IJSS de la CGSS ; le bulletin déduit les IJSS brutes et ajoute les IJSS nettes." : "Sans subrogation : la CGSS verse les IJSS au salarié, le bulletin ne porte que le complément employeur."} Dans Bulletins de paie, utilisez « Recalculer depuis le temps » pour reprendre l'arrêt.</p>` : ''}
+    ${a.checklist ? `<h3>Démarches</h3><div class="arr-tasks">${a.checklist.map((x) => `<div class="arr-task ${x.done ? 'done' : ''} ${x.late ? 'late' : ''}">
+      ${x.info ? '<span class="pill">info</span>' : admin && FLAG[x.key] ? `<label class="check"><input type="checkbox" data-flag="${FLAG[x.key]}" ${x.done ? 'checked' : ''}> </label>` : x.done ? '✓' : '•'}
+      <span>${esc(x.text)}${x.due && !x.done ? ` <small class="${x.late ? 'bad' : 'muted'}">— avant le ${fr(x.due)}${x.late ? ' (en retard)' : ''}</small>` : ''}</span></div>`).join('')}</div>
+      <p class="small"><a href="https://www.net-entreprises.fr" target="_blank" rel="noopener">net-entreprises.fr</a> : signalement d'arrêt en DSN, déclaration d'accident du travail.</p>` : ''}` : ''}
+    ${admin ? `<h3>Mettre à jour</h3><form id="aduf"><div class="grid">
+      <label>Fin de l'arrêt<input type="date" name="end_date" value="${a.end_date}"></label>
+      <label>Reprise anticipée le<input type="date" name="reprise_date" value="${a.reprise_date || ''}" data-allow-empty="1"></label>
+      <label>IJSS réelles (€ brut / jour)<input name="ijss_daily" inputmode="decimal" value="${a.ij && !a.ij.estimated && a.ij.daily != null ? num(a.ij.daily) : ''}" data-allow-empty="1" placeholder="relevé CGSS / ameli"></label>
+      <label class="check"><input type="checkbox" name="subrogation" ${a.subrogation ? 'checked' : ''}> Subrogation</label>
+      <label style="grid-column:1/-1">Avis d'arrêt<input type="file" name="file" accept="application/pdf,image/png,image/jpeg"></label>
+    </div><div class="row"><button type="submit">Enregistrer</button>${a.status === 'pending' ? '<button type="button" id="adok">Valider l\'arrêt</button>' : ''}<button type="button" class="ghost" id="addel">Annuler cet arrêt${a.prolongations.length ? ' et ses prolongations' : ''}</button></div></form>` : ''}</div>`;
+  document.body.appendChild(box);
+  const close = () => { box.remove(); reload(); };
+  box.querySelector('#adx').addEventListener('click', close);
+  box.querySelectorAll('[data-flag]').forEach((c) => c.addEventListener('change', async () => {
+    try { await api('PUT', `/api/arrets/${id}`, { [c.dataset.flag]: c.checked ? today() : null }); box.remove(); arretDialog(id, reload); } catch (e) { toast(e.message); }
+  }));
+  const uf = box.querySelector('#aduf');
+  if (uf) {
+    onSubmit(uf, async (d) => {
+      const file = uf.file.files[0];
+      if (!arretFileOk(file)) throw new Error('Avis : PDF, PNG ou JPEG de 10 Mo maximum');
+      await api('PUT', `/api/arrets/${id}`, { end_date: d.end_date, reprise_date: d.reprise_date || null, ijss_daily: d.ijss_daily ?? '', subrogation: d.subrogation });
+      if (file) await uploadArretDoc(id, file);
+      toast('Arrêt mis à jour'); box.remove(); arretDialog(id, reload);
+    });
+    box.querySelector('#adok')?.addEventListener('click', async () => { try { await api('POST', `/api/arrets/${id}/confirm`); toast('Arrêt validé'); box.remove(); arretDialog(id, reload); } catch (e) { toast(e.message); } });
+    box.querySelector('#addel').addEventListener('click', async () => { if (!confirm("Annuler cet arrêt ? L'absence sera retirée du planning et de la paie.")) return; try { await api('DELETE', `/api/arrets/${id}`); toast('Arrêt annulé'); close(); } catch (e) { toast(e.message); } });
+  }
 }
 
 // ---------------- Tableau de bord RH ----------------

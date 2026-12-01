@@ -64,13 +64,42 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   // Éléments de brut calculés par ZotRH (absences, maintien de salaire, prime, férié travaillé)
   const gross = [{ label: 'Salaire de base', base: monthlyHours, rate: r2(hourly * 10000) / 10000, amount: r2(base), unit: 'h' }];
   const unpaid = Number(vars.absence_hours_unpaid || 0), sick = Number(vars.sick_hours || 0);
+  let subrogationGross = 0;
+  let subrogationNet = 0; // IJSS nettes reçues par l'employeur de la CGSS (subrogation), reversées au salarié avec le salaire
   const entryExit = Number(vars.entry_exit_hours || 0);
   if (entryExit) gross.push({ label: 'Absences entrée / sortie', base: entryExit, rate: r2(hourly * 10000) / 10000, amount: -r2(entryExit * hourly), unit: 'h' });
   if (unpaid) gross.push({ label: 'Absence non rémunérée', base: unpaid, rate: r2(hourly * 10000) / 10000, amount: -r2(unpaid * hourly), unit: 'h' });
   if (sick) {
     gross.push({ label: 'Absence maladie', base: sick, rate: r2(hourly * 10000) / 10000, amount: -r2(sick * hourly), unit: 'h' });
     const pct = Number(vars.sick_maintain_pct ?? 0);
-    if (pct) {
+    if (Array.isArray(vars.sick_phases)) {
+      // Arrêt de travail déclaré : maintien par taux (carence et jours non indemnisés exclus), IJSS déduites
+      const ijGross = (vars.ijss_cents || 0) / 100, ijNet = vars.ijss_net_cents != null ? vars.ijss_net_cents / 100 : r2(ijGross * (1 - 0.067));
+      let maintained = 0;
+      const phaseLines = [];
+      for (const ph of vars.sick_phases) {
+        const amount = r2(Number(ph.hours) * hourly * Number(ph.pct) / 100);
+        if (!amount) continue;
+        maintained += amount;
+        phaseLines.push({ label: `Maintien de salaire (${String(ph.pct).replace('.', ',')} %)`, base: Number(ph.hours), rate: r2(hourly * Number(ph.pct) / 100 * 10000) / 10000, amount, unit: 'h' });
+      }
+      maintained = r2(maintained);
+      const ijDays = vars.ij_days ? ` (${vars.ij_days} j)` : '';
+      if (vars.subrogation) {
+        // Subrogation : l'employeur verse le salaire maintenu et reçoit les IJSS de la CPAM
+        gross.push(...phaseLines);
+        const ded = Math.min(ijGross, maintained);
+        if (ded) gross.push({ label: `Indemnités journalières de Sécurité sociale brutes${ijDays}`, amount: -r2(ded) });
+        subrogationGross = r2(ded);
+        subrogationNet = maintained ? r2(ijNet * (ijGross ? ded / ijGross : 0)) : 0;
+        if (ijGross > maintained) warnings.push("Subrogation : les IJSS dépassent le salaire maintenu ; vérifiez le maintien ou reversez l'excédent au salarié.");
+      } else if (maintained) {
+        // Sans subrogation : la CPAM paie les IJSS au salarié, l'employeur verse le complément
+        const compl = Math.max(0, r2(maintained - ijGross));
+        gross.push({ label: `Complément employeur (maintien ${vars.sick_phases.map((p) => `${String(p.pct).replace('.', ',')} %`).join(' puis ')}${ijGross ? ', IJSS déduites' : ''})`, amount: compl });
+      }
+      if (vars.sick_phases.length && !vars.ijss_cents) warnings.push("Arrêt de travail : montant des IJSS inconnu, maintien calculé sans les déduire (renseignez-le dans l'arrêt).");
+    } else if (pct) {
       // Maintien de salaire conventionnel, sous déduction des indemnités journalières de la Sécurité sociale
       const ijss = (vars.ijss_cents || 0) / 100;
       const maintain = Math.max(0, r2(sick * hourly * pct / 100 - ijss));
@@ -211,7 +240,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   // Net imposable = net à payer + CSG/CRDS non déductible + part patronale de la complémentaire santé
   // (la prévoyance patronale obligatoire n'est pas imposable)
   const csgNonDed = v('salarié . cotisations . CSG-CRDS . sur revenus imposables non déductible') + (apprenticeCsgFree ? 0 : r2(prevE * 0.029));
-  const netTaxable = r2(netBefore + csgNonDed + v('salarié . cotisations . prévoyances . santé . employeur'));
+  // IJSS versées par subrogation : imposables (après CSG déductible de 3,8 %), pour moitié en accident du travail
+  const ijTaxable = subrogationGross ? r2(subrogationGross * 0.962 * Number(vars.ij_taxable_pct ?? 100) / 100) : 0;
+  const netTaxable = r2(netBefore + csgNonDed + v('salarié . cotisations . prévoyances . santé . employeur') + ijTaxable);
   // Salaire d'apprenti exonéré d'impôt sur le revenu dans la limite du SMIC : base du prélèvement réduite
   const pasBase = employee.contract_type === 'APPRENTISSAGE' ? Math.max(0, r2(netTaxable - v('SMIC'))) : netTaxable;
   const pasRate = employee.pas_rate != null && employee.pas_rate !== '' ? Number(employee.pas_rate) : null;
@@ -238,7 +269,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const meals = r2(mealCount * ((company.tr_value_cents || 0) / 100) * (1 - (company.tr_employer_pct ?? 50) / 100));
   if (mealCount && !company.tr_value_cents) warnings.push('Titres-restaurant saisis sans valeur du titre : renseignez-la dans les paramètres de paie.');
   const aenTotal = r2(aen + itemAen);
-  const netPaid = r2(netBefore - pas + expenses - aenTotal - advance - meals);
+  const netPaid = r2(netBefore - pas + expenses - aenTotal - advance - meals + subrogationNet);
   const netSocial = r2(v('salarié . rémunération . montant net social') - prevS);
 
   if (Math.abs(totalEmployee - r2(brut - netBefore)) > 0.05) warnings.push(`Contrôle : écart de ${r2(totalEmployee - (brut - netBefore))} € entre cotisations salariales et brut − net.`);
@@ -247,7 +278,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, expense_lines: expenseLines, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },

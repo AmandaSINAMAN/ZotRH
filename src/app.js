@@ -39,6 +39,7 @@ const etablissements = require('./routes/etablissements');
 const importSalaries = require('./routes/importsalaries');
 const pasImport = require('./routes/pasimport');
 const sortie = require('./routes/sortie');
+const arrets = require('./routes/arrets');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1736,6 +1737,7 @@ function createApp(db, opts = {}) {
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   discussions.register(app, { q, auth, audit, bad, HttpError, clock });
@@ -1776,6 +1778,9 @@ function createApp(db, opts = {}) {
     if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
     const cut = vs.cutoffAlert(c);
     if (cut) push('high', cut, 'Paie › Préparation de la paie');
+    const pendingArrets = arr.pendingCount(c.id);
+    if (pendingArrets) push('high', `${pendingArrets} arrêt(s) de travail déclaré(s) par des salariés à valider`, 'RH › Arrêts de travail');
+    for (const t of arr.lateTasks(c)) push('high', `Arrêt de travail : démarche en retard`, `${t.name} — ${t.text}`, t.employee_id);
     const pendingPosts = q.get("SELECT COUNT(*) AS n FROM posts WHERE company_id = ? AND status = 'pending'", c.id).n;
     if (pendingPosts) push('medium', `${pendingPosts} annonce(s) de salarié à valider`, 'Communauté › Annonces');
     if (!sites.length) push('medium', 'Aucun site paramétré', 'Ajoutez vos sites pour activer le contrôle de zone au badgeage.');

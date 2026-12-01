@@ -436,6 +436,33 @@ CREATE TABLE IF NOT EXISTS var_checks (
   checked_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (company_id, employee_id, period)
 );
+CREATE TABLE IF NOT EXISTS sick_leaves (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  parent_id INTEGER REFERENCES sick_leaves(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  accident_date TEXT,
+  received_date TEXT,
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  subrogation INTEGER NOT NULL DEFAULT 0,
+  ijss_daily_cents INTEGER,
+  ijss_est TEXT,
+  reprise_date TEXT,
+  reprise_visit_date TEXT,
+  dsn_signaled_at TEXT,
+  reprise_signaled_at TEXT,
+  at_declared_at TEXT,
+  prevoyance_at TEXT,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  leave_request_id INTEGER,
+  note TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sick_leaves_emp ON sick_leaves(employee_id, start_date);
 CREATE TABLE IF NOT EXISTS exits (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -678,6 +705,8 @@ function migrate(db) {
   add('employees', 'punch_anysite', 'INTEGER NOT NULL DEFAULT 0'); // exception : badge librement sur tous les sites (ex. commercial)
   add('employees', 'org_level', 'TEXT'); // organigramme : 'direction', 'responsable', 'referent', 'salarie'
   add('companies', 'org_structures', 'TEXT');
+  add('companies', 'sick_rules', 'TEXT'); // arrêts de travail : règle de maintien de salaire, subrogation (JSON)
+  add('leave_requests', 'arret_kind', 'TEXT'); // absence créée par un arrêt de travail : nature de l'arrêt
   add('companies', 'aides_info', 'TEXT'); // aides et droits : fiches masquées et fiches ajoutées par l'entreprise (JSON)
   add('companies', 'pay_items', 'TEXT'); // éléments de paie activés, réglages et éléments créés par l'entreprise (JSON)
   add('companies', 'tr_value_cents', 'INTEGER'); // valeur d'un titre-restaurant
