@@ -5,6 +5,8 @@
 // viennent de ce moteur, mis à jour par l'Urssaf. ZotRH y ajoute ce qu'il ne couvre pas :
 // prévoyance conventionnelle, absences, maintien de salaire, prélèvement à la source au taux transmis.
 
+const CP = require('./conges');
+
 let loaded = null;
 /** Charge le moteur officiel (module ES) une seule fois. */
 async function load() {
@@ -65,6 +67,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const gross = [{ label: 'Salaire de base', base: monthlyHours, rate: r2(hourly * 10000) / 10000, amount: r2(base), unit: 'h' }];
   const unpaid = Number(vars.absence_hours_unpaid || 0), sick = Number(vars.sick_hours || 0);
   let subrogationGross = 0;
+  let cpInfo = null; // congés payés pris dans le mois : méthode retenue
   let subrogationNet = 0; // IJSS nettes reçues par l'employeur de la CGSS (subrogation), reversées au salarié avec le salaire
   const entryExit = Number(vars.entry_exit_hours || 0);
   if (entryExit) gross.push({ label: 'Absences entrée / sortie', base: entryExit, rate: r2(hourly * 10000) / 10000, amount: -r2(entryExit * hourly), unit: 'h' });
@@ -106,6 +109,17 @@ async function computePayslip({ period, company, employee, vars = {} }) {
       gross.push({ label: `Maintien de salaire (${pct} %)${ijss ? ', IJSS déduites' : ''}`, amount: maintain });
       if (!vars.ijss_cents) warnings.push('Arrêt maladie : indemnités journalières (IJSS) non saisies, maintien calculé sans les déduire.');
     }
+  }
+  // Congés payés pris : absence au taux horaire, puis indemnité la plus favorable (maintien ou dixième)
+  const cpDays = Number(vars.cp_days || 0);
+  if (cpDays > 0) {
+    const ref = vars.cp_ref || {};
+    const ind = CP.indemnity({ cpDays, hourly, weekly, refGross: ref.gross ?? null, refDays: ref.days || 0 });
+    gross.push({ label: `Absence congés payés (${String(cpDays).replace('.', ',')} j)`, base: ind.hours, rate: r2(hourly * 10000) / 10000, amount: -ind.maintien, unit: 'h' });
+    gross.push({ label: `Indemnité de congés payés (${ind.method === 'dixieme' ? 'règle du dixième' : 'maintien de salaire'})`, base: ind.hours, amount: ind.amount, unit: 'h' });
+    cpInfo = { days: cpDays, ...ind, ref_label: ref.label || null, ref_complete: Boolean(ref.complete) };
+    if (ref.gross == null || !ref.days) warnings.push('Congés payés : base de la période de référence inconnue, seul le maintien de salaire est appliqué (renseignez la reprise dans la fiche du salarié).');
+    else if (!ref.complete) warnings.push(`Congés payés : période de référence incomplète (${ref.months || 0} mois de bulletins), comparaison avec le dixième à vérifier.`);
   }
   const prime = (vars.bonus_cents || 0) / 100;
   if (prime) gross.push({ label: 'Prime', amount: r2(prime) });
@@ -278,7 +292,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, conges: cpInfo, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },

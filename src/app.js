@@ -394,7 +394,7 @@ function createApp(db, opts = {}) {
     const { iban_enc, dsn_identity_enc, registre_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
-    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; }
+    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; delete out.cp_ref_gross_cents; }
     return out;
   }
 
@@ -407,7 +407,7 @@ function createApp(db, opts = {}) {
   const EMP_FIELDS = ['first_name', 'last_name', 'job_title', 'department', 'site_id', 'contract_type',
     'cdd_reason', 'start_date', 'end_date', 'weekly_hours', 'bic', 'medical_visit_date', 'mutuelle',
     'mutuelle_proof', 'sst_trained', 'leave_balance_days', 'active', 'matricule', 'ebulletin_optout',
-    'manager_id', 'phone_pro', 'email_pro', 'contact_visibility', 'cadre', 'pas_rate', 'classification', 'base_salary_cents'];
+    'manager_id', 'phone_pro', 'email_pro', 'contact_visibility', 'cadre', 'pas_rate', 'classification', 'base_salary_cents', 'cp_ref_start', 'cp_ref_days', 'cp_ref_gross_cents'];
 
   function validateEmployee(b, current = {}) {
     const e = { ...current };
@@ -425,6 +425,11 @@ function createApp(db, opts = {}) {
     if (b.base_salary !== undefined) e.base_salary_cents = b.base_salary === '' || b.base_salary === null ? null : Math.round(Number(b.base_salary) * 100);
     if (e.base_salary_cents != null && !(e.base_salary_cents >= 0 && e.base_salary_cents <= 10000000)) throw bad('Salaire de base invalide');
     if (e.pas_rate != null && e.pas_rate !== '' && !(Number(e.pas_rate) >= 0 && Number(e.pas_rate) <= 43)) throw bad('Taux de prélèvement à la source invalide');
+    // Reprise des congés payés : brut et jours acquis de la dernière période de référence (bulletins du cabinet)
+    if (b.cp_ref_gross !== undefined) e.cp_ref_gross_cents = b.cp_ref_gross === '' || b.cp_ref_gross === null ? null : Math.round(Number(String(b.cp_ref_gross).replace(',', '.')) * 100);
+    if (e.cp_ref_gross_cents != null && !(e.cp_ref_gross_cents >= 0 && e.cp_ref_gross_cents <= 100000000)) throw bad('Brut de la période de référence invalide');
+    if (e.cp_ref_start && !/^\d{4}-\d{2}-01$/.test(e.cp_ref_start)) throw bad('Début de la période de référence : 1er jour du mois');
+    if (e.cp_ref_days != null && e.cp_ref_days !== '' && !(Number(e.cp_ref_days) >= 0 && Number(e.cp_ref_days) <= 60)) throw bad('Jours de congés acquis invalides');
     if (e.contact_visibility && !['all', 'app', 'none'].includes(e.contact_visibility)) throw bad('Visibilité des coordonnées inconnue');
     if (e.email_pro && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.email_pro)) throw bad('E-mail professionnel invalide');
     if (b.iban !== undefined) {
@@ -490,6 +495,8 @@ function createApp(db, opts = {}) {
     'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
+    q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,
+      e.cp_ref_days === '' || e.cp_ref_days == null ? null : Number(e.cp_ref_days), cur.id);
     audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
   });

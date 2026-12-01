@@ -707,6 +707,9 @@ function migrate(db) {
   add('companies', 'org_structures', 'TEXT');
   add('companies', 'sick_rules', 'TEXT'); // arrêts de travail : règle de maintien de salaire, subrogation (JSON)
   add('leave_requests', 'arret_kind', 'TEXT'); // absence créée par un arrêt de travail : nature de l'arrêt
+  add('employees', 'cp_ref_start', 'TEXT'); // reprise congés payés : début de la période de référence (ex. 2025-06-01)
+  add('employees', 'cp_ref_gross_cents', 'INTEGER'); // brut de cette période (bulletins du cabinet)
+  add('employees', 'cp_ref_days', 'REAL'); // jours de congés acquis sur cette période
   add('companies', 'contacts_info', 'TEXT'); // contacts utiles : services masqués et contacts de l'entreprise (JSON, chiffré)
   add('companies', 'aides_info', 'TEXT'); // aides et droits : fiches masquées et fiches ajoutées par l'entreprise (JSON)
   add('companies', 'pay_items', 'TEXT'); // éléments de paie activés, réglages et éléments créés par l'entreprise (JSON)

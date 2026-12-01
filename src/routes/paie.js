@@ -8,10 +8,11 @@ const { renderBulletin } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
+const CP = require('../lib/conges');
 const arrets = require('./arrets');
 const { IJ_NET_RATE } = require('../lib/arrets');
 
-const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
+const VARS = ['cp_days', 'overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
   'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours', 'aen_cents', 'advance_cents', 'meal_count', 'km'];
 const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
@@ -24,6 +25,21 @@ function register(app, ctx) {
     const [y, m] = period.split('-').map(Number);
     return { start: `${period}-01`, end: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) };
   };
+
+  /** Brut et jours acquis de la période de référence des congés pris en « period ». */
+  function cpReference(e, period) {
+    const ref = CP.refPeriod(period);
+    const label = `du ${ref.start.split('-').reverse().join('/')} au ${ref.end.split('-').reverse().join('/')}`;
+    if (e.cp_ref_start === ref.start && e.cp_ref_gross_cents != null) {
+      return { gross: e.cp_ref_gross_cents / 100, days: Number(e.cp_ref_days || 0), complete: true, months: 12, label, source: 'reprise' };
+    }
+    const slips = q.all('SELECT data FROM payslips WHERE employee_id = ? AND period BETWEEN ? AND ?', e.id, ref.firstPeriod, ref.lastPeriod)
+      .map((p) => { try { return JSON.parse(p.data).brut || 0; } catch { return 0; } });
+    const days = q.get('SELECT COALESCE(SUM(days), 0) AS d FROM leave_accruals WHERE employee_id = ? AND period BETWEEN ? AND ?', e.id, ref.firstPeriod, ref.lastPeriod).d;
+    const expected = e.start_date > ref.start ? Math.max(1, (Number(ref.lastPeriod.slice(0, 4)) - Number(e.start_date.slice(0, 4))) * 12 + Number(ref.lastPeriod.slice(5)) - Number(e.start_date.slice(5, 7)) + 1) : 12;
+    if (!slips.length) return { gross: null, days: 0, complete: false, months: 0, label };
+    return { gross: Math.round(slips.reduce((a, x) => a + x, 0) * 100) / 100, days, complete: slips.length >= expected, months: slips.length, label, source: 'zotrh' };
+  }
 
   /** Variables proposées par ZotRH pour un salarié, à partir du temps, des absences et du contrat. */
   function suggestedVars(c, e, period, varRow) {
@@ -48,6 +64,8 @@ function register(app, ctx) {
       items.push({ code: it.code, label: r.label || it.label, treatment: it.treatment, unit: it.unit, value: r.value, rate_pct: it.rate_pct ?? null, unit_value: it.unit_value ?? null });
     }
     if (items.length) v.items = items;
+    // Congés payés pris : base de la dernière période de référence close (bulletins ZotRH, sinon reprise de la fiche)
+    if (varRow && varRow.cp_days) { v.cp_days = varRow.cp_days; v.cp_ref = cpReference(e, period); }
     // Arrêts de travail déclarés : maintien de salaire par taux (règle la plus favorable), IJSS, subrogation
     const af = arrets.payrollFigures(q, e, c, start, end);
     if (af.arrets.length) {
@@ -211,7 +229,7 @@ function register(app, ctx) {
           const old = JSON.parse(cur.vars);
           if (old.items) v.items = old.items;
           // Arrêts de travail : calendrier de maintien et subrogation conservés ; IJSS nettes recalculées si l'on corrige les IJSS
-          for (const k of ['sick_phases', 'subrogation', 'ij_days', 'ijss_net_cents', 'ij_taxable_pct']) if (old[k] !== undefined) v[k] = old[k];
+          for (const k of ['sick_phases', 'subrogation', 'ij_days', 'ijss_net_cents', 'ij_taxable_pct', 'cp_ref']) if (old[k] !== undefined) v[k] = old[k];
           if (v.ijss_cents !== undefined && v.ijss_cents !== old.ijss_cents) v.ijss_net_cents = Math.round(v.ijss_cents * (1 - IJ_NET_RATE));
         } catch { /* anciennes variables illisibles */ }
       }
