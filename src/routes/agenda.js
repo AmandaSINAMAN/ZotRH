@@ -135,12 +135,40 @@ function register(app, ctx) {
   });
 
   // ---------- Partage du planning avec des collègues ----------
+  const sharedWith = (e) => { try { return JSON.parse(e.planning_share_with || '[]'); } catch { return []; } };
   app.put('/api/me/planning-share', auth, (req, res) => {
-    const share = (req.body || {}).share;
-    if (!SHARES.includes(share)) throw bad('Choix de partage inconnu');
+    const b = req.body || {};
     if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
-    q.run('UPDATE employees SET planning_share = ? WHERE id = ?', share, req.user.employee_id);
-    res.json({ share });
+    const me = q.get('SELECT * FROM employees WHERE id = ?', req.user.employee_id);
+    const share = b.share === undefined ? me.planning_share : b.share;
+    if (!SHARES.includes(share)) throw bad('Choix de partage inconnu');
+    let people = sharedWith(me);
+    if (Array.isArray(b.people)) {
+      // Seulement des collègues actifs de la même entreprise
+      people = [...new Set(b.people.map(Number))].filter((id) => id !== me.id && q.get('SELECT 1 FROM employees WHERE id = ? AND company_id = ? AND active = 1', id, req.user.company_id)).slice(0, 50);
+    }
+    q.run('UPDATE employees SET planning_share = ?, planning_share_with = ? WHERE id = ?', share, JSON.stringify(people), me.id);
+    audit(req, 'planning.share', { share, people: people.length });
+    res.json({ share, people });
+  });
+
+  /** Mes réglages de partage, avec les noms des personnes choisies. */
+  app.get('/api/me/planning-share', auth, (req, res) => {
+    const me = req.user.employee_id && q.get('SELECT * FROM employees WHERE id = ?', req.user.employee_id);
+    if (!me) throw bad('Aucun salarié associé à ce compte');
+    const ids = sharedWith(me);
+    res.json({ share: me.planning_share, people: ids.map((id) => q.get('SELECT id, first_name, last_name, job_title FROM employees WHERE id = ? AND company_id = ? AND active = 1', id, req.user.company_id)).filter(Boolean) });
+  });
+
+  /** Recherche d'un collègue par nom, prénom ou adresse e-mail exacte (les adresses ne sont jamais listées). */
+  app.get('/api/colleagues/search', auth, (req, res) => {
+    const text = String(req.query.q || '').trim().toLowerCase();
+    if (text.length < 2) return res.json([]);
+    const rows = text.includes('@')
+      ? q.all('SELECT e.id, e.first_name, e.last_name, e.job_title FROM users u JOIN employees e ON e.id = u.employee_id WHERE u.company_id = ? AND e.active = 1 AND (lower(u.email) = ? OR lower(e.email_pro) = ?)', req.user.company_id, text, text)
+      : q.all(`SELECT id, first_name, last_name, job_title FROM employees WHERE company_id = ? AND active = 1
+          AND (lower(first_name || ' ' || last_name) LIKE ? OR lower(last_name || ' ' || first_name) LIKE ?) ORDER BY last_name LIMIT 10`, req.user.company_id, `%${text}%`, `%${text}%`);
+    res.json(rows.filter((e) => e.id !== req.user.employee_id));
   });
 
   app.put('/api/shifts/:id/private', auth, (req, res) => {
@@ -157,11 +185,12 @@ function register(app, ctx) {
     const d = /^\d{4}-\d{2}-\d{2}$/.test(req.query.week || '') ? req.query.week : R.localDate(clock());
     const dow = new Date(d + 'T00:00:00Z').getUTCDay();
     const start = R.addDays(d, dow === 0 ? -6 : 1 - dow), end = R.addDays(start, 6);
-    const people = q.all(`SELECT id, first_name, last_name, job_title, department, manager_id, planning_share FROM employees
-      WHERE company_id = ? AND active = 1 AND planning_share != 'none' AND id IS NOT ?`, req.user.company_id, me?.id ?? null)
+    const people = q.all(`SELECT id, first_name, last_name, job_title, department, manager_id, planning_share, planning_share_with FROM employees
+      WHERE company_id = ? AND active = 1 AND (planning_share != 'none' OR planning_share_with LIKE '%' || ? || '%') AND id IS NOT ?`, req.user.company_id, String(me?.id ?? '-'), me?.id ?? null)
       .filter((e) => e.planning_share === 'company'
         || (e.planning_share === 'department' && me && e.department && e.department === me.department)
-        || (e.planning_share === 'manager' && me && e.manager_id === me.id));
+        || (e.planning_share === 'manager' && me && e.manager_id === me.id)
+        || (me && sharedWith(e).includes(me.id)));
     res.json({
       week: start,
       rows: people.map((e) => ({

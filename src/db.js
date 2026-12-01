@@ -515,6 +515,8 @@ function migrate(db) {
     SELECT id, company_id, role, employee_id FROM users`);
   // Agenda : partage du planning et créneaux privés
   add('employees', 'planning_share', "TEXT NOT NULL DEFAULT 'none'"); // 'none', 'manager', 'department', 'company'
+  add('employees', 'planning_share_with', 'TEXT');
+  add('invitations', 'separate', 'INTEGER NOT NULL DEFAULT 0'); // 1 : crée le compte personnel d'un administrateur (comptes séparés) // collègues précis avec qui le planning est partagé (JSON : identifiants)
   add('shifts', 'private', 'INTEGER NOT NULL DEFAULT 0');
   // DSN : référence (partie stable de la dernière DSN déposée, chiffrée : NIR, IBAN des organismes)
   add('companies', 'dsn_reference_enc', 'TEXT');

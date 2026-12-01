@@ -357,9 +357,11 @@ function createApp(db, opts = {}) {
   }
 
   app.get('/api/employees', auth, role('admin', 'manager'), (req, res) => {
-    const rows = q.all(`SELECT e.*, s.name AS site_name, u.email, u.role AS user_role
-      FROM employees e LEFT JOIN sites s ON s.id = e.site_id LEFT JOIN users u ON u.employee_id = e.id
-      WHERE e.company_id = ? ORDER BY e.active DESC, e.last_name`, req.user.company_id);
+    // L'adresse de connexion (souvent personnelle) n'est jamais transmise : seulement l'existence d'un accès
+    const rows = q.all(`SELECT e.*, s.name AS site_name, EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id) AS has_account,
+        EXISTS (SELECT 1 FROM invitations i WHERE i.employee_id = e.id AND i.used_at IS NULL AND i.expires_at > ?) AS invited
+      FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      WHERE e.company_id = ? ORDER BY e.active DESC, e.last_name`, new Date().toISOString(), req.user.company_id);
     res.json(rows.map((e) => publicEmployee(e, req.user.role === 'admin')));
   });
 
@@ -418,16 +420,29 @@ function createApp(db, opts = {}) {
     const e = ownEmployee(req, req.params.id);
     const email = String((req.body || {}).email || '').trim().toLowerCase(), r = (req.body || {}).role || 'employee';
     if (!['admin', 'manager', 'employee'].includes(r)) throw bad('Rôle inconnu');
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
+    // E-mail facultatif : sans lui, le salarié choisit son adresse en créant son compte, et personne ne la voit
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
     if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un accès');
-    if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad('Adresse déjà utilisée par un autre compte');
+    if (email && q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad('Adresse déjà utilisée par un autre compte');
     q.run('DELETE FROM invitations WHERE employee_id = ? AND used_at IS NULL', e.id);
     const t = token();
     q.run('INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by) VALUES (?,?,?,?,?,?,?)',
       req.user.company_id, e.id, sha256(Buffer.from(t)), email, r, new Date(Date.now() + INVITE_DAYS * 86400000).toISOString(), req.user.id);
     audit(req, 'invitation.create', { employee_id: e.id, role: r });
     const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: INVITE_DAYS, email, first_name: e.first_name });
+    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: INVITE_DAYS, email: email || null, first_name: e.first_name });
+  });
+
+  // Comptes séparés : l'administrateur (compte pro) crée son compte salarié personnel, avec une adresse que personne ne verra
+  app.post('/api/me/separate', auth, role('admin', 'manager'), (req, res) => {
+    if (!req.user.employee_id) throw bad('Votre compte n\'est rattaché à aucune fiche salarié');
+    q.run('DELETE FROM invitations WHERE employee_id = ? AND used_at IS NULL', req.user.employee_id);
+    const t = token();
+    q.run("INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by, separate) VALUES (?,?,?,'','employee',?,?,1)",
+      req.user.company_id, req.user.employee_id, sha256(Buffer.from(t)), new Date(Date.now() + 2 * 86400000).toISOString(), req.user.id);
+    audit(req, 'account.separate_start', { employee_id: req.user.employee_id });
+    const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: 2 });
   });
   const invitationOf = (t) => {
     const i = q.get(`SELECT i.*, e.first_name, e.last_name, c.name AS company FROM invitations i JOIN employees e ON e.id = i.employee_id JOIN companies c ON c.id = i.company_id
@@ -437,17 +452,31 @@ function createApp(db, opts = {}) {
   };
   app.get('/api/invitations/:token', (req, res) => {
     const i = invitationOf(req.params.token);
-    res.json({ first_name: i.first_name, last_name: i.last_name, company: i.company, email: i.email });
+    res.json({ first_name: i.first_name, last_name: i.last_name, company: i.company, email: i.email || null, separate: Boolean(i.separate) });
   });
   app.post('/api/invitations/:token', (req, res) => {
     const i = invitationOf(req.params.token);
     const { password } = req.body || {};
+    const email = i.email || String((req.body || {}).email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
     if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
-    if (q.get('SELECT 1 FROM users WHERE employee_id = ? OR lower(email) = ?', i.employee_id, i.email)) throw bad('Un accès existe déjà : connectez-vous');
-    const nu = q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)', i.company_id, i.employee_id, i.email, hashPassword(password), i.role);
+    if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad(i.separate ? 'Cette adresse sert déjà à un compte : choisissez votre adresse personnelle' : 'Un accès existe déjà avec cette adresse : connectez-vous');
+    db.exec('BEGIN');
+    try {
+      if (i.separate) {
+        // Le compte administrateur n'est plus rattaché à la fiche salarié : il devient un compte purement professionnel
+        q.run("UPDATE users SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", i.employee_id);
+        q.run("UPDATE memberships SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", i.employee_id);
+      } else if (q.get('SELECT 1 FROM users WHERE employee_id = ?', i.employee_id)) throw bad('Un accès existe déjà : connectez-vous');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    let nu;
+    try {
+      nu = q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)', i.company_id, i.employee_id, email, hashPassword(password), i.role);
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
     q.run('INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?,?,?)', nu.lastInsertRowid, i.company_id, i.role, i.employee_id);
     q.run("UPDATE invitations SET used_at = datetime('now') WHERE id = ?", i.id);
-    q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', i.company_id, nu.lastInsertRowid, 'invitation.accept', JSON.stringify({ employee_id: i.employee_id }));
+    q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', i.company_id, nu.lastInsertRowid, i.separate ? 'account.separate_done' : 'invitation.accept', JSON.stringify({ employee_id: i.employee_id }));
+    db.exec('COMMIT');
     startSession(res, nu.lastInsertRowid);
     res.status(201).json({ ok: true });
   });

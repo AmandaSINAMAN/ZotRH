@@ -63,11 +63,11 @@ function onSubmit(form, fn) {
 // ---------------- Navigation ----------------
 // Rubriques du menu : un salarié garde un menu simple ; RH et responsables ont des menus déroulants.
 const ROUTES = {
-  '#/badger': { label: 'Badger', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
-  '#/temps': { label: 'Mon temps', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
-  '#/conges': { label: 'Congés et absences', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewLeaves },
-  '#/coffre': { label: 'Coffre-fort', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewVault },
-  '#/mutuelle': { label: 'Ma mutuelle', section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
+  '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
+  '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
+  '#/conges': { label: 'Congés et absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, badge: 'nb-comm' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
@@ -86,7 +86,10 @@ const ROUTES = {
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
 const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
-const sectionOf = (r) => (typeof r.section === 'function' ? r.section(ME.user.role) : r.section);
+// Un administrateur ou responsable qui est aussi salarié bascule entre « Administration » et « Mon espace salarié »
+let VIEW = (() => { try { return localStorage.getItem('zotrh-view') || 'admin'; } catch { return 'admin'; } })();
+let NAV_ROLE = null; // rôle utilisé pour composer le menu (celui du compte, ou « salarié » en vue Mon espace)
+const sectionOf = (r) => (typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section);
 
 async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
@@ -94,11 +97,28 @@ async function router() {
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
   const VIEWER = ['#/groupe', '#/equipe', '#/affichage', '#/organigramme'];
-  const def = viewerOnly ? '#/groupe' : ME.user.role === 'employee' ? '#/badger' : '#/tableau';
+  const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
+  // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
+  if (dual && ROUTES[location.hash]) {
+    const r = ROUTES[location.hash];
+    if (VIEW === 'admin' && r.perso) VIEW = 'perso';
+    else if (VIEW === 'perso' && !r.roles.includes('employee')) VIEW = 'admin';
+  }
+  NAV_ROLE = dual && VIEW === 'perso' ? 'employee' : ME.user.role;
+  const inView = (r) => !dual || (VIEW === 'perso' ? r.roles.includes('employee') && r.section !== 'Groupe' : !r.perso);
+  const def = viewerOnly ? '#/groupe' : NAV_ROLE === 'employee' ? '#/badger' : '#/tableau';
   const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
+  try { localStorage.setItem('zotrh-view', VIEW); } catch { /* stockage indisponible */ }
   $('#topbar').hidden = false;
+  const vb = $('#viewbtn');
+  vb.hidden = !dual;
+  if (dual) {
+    vb.className = `viewbtn ${VIEW}`;
+    vb.innerHTML = VIEW === 'perso' ? '<span>Mon espace salarié</span><small>⇄ Administration</small>' : `<span>${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</span><small>⇄ Mon espace salarié</small>`;
+    vb.onclick = () => { VIEW = VIEW === 'perso' ? 'admin' : 'perso'; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } location.hash = VIEW === 'perso' ? '#/badger' : '#/tableau'; };
+  }
   // Sélecteur de société (compte ayant accès à plusieurs sociétés)
   const cs = $('#cosel');
   cs.hidden = (ME.companies || []).length < 2;
@@ -106,7 +126,7 @@ async function router() {
     cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
-  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false), ROUTES[hash].parent || hash);
+  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false && inView(r)), ROUTES[hash].parent || hash);
   api('GET', '/api/affichage').then((x) => setBadge('nb-comm', x.to_ack)).catch(() => {});
   if (ME.user.role !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
@@ -173,7 +193,7 @@ function setBadge(id, n) {
   const b = $('#' + id); if (b) { b.textContent = n || ''; b.hidden = !n; }
   document.querySelectorAll('[data-secbadge]').forEach((x) => {
     const tot = x.dataset.secbadge.split(',').reduce((a, i) => a + (Number($('#' + i)?.textContent) || 0), 0);
-    x.textContent = tot; x.hidden = !tot;
+    x.textContent = tot || ''; x.hidden = !tot;
   });
 }
 
@@ -218,14 +238,15 @@ async function viewInvitation() {
   catch (e) { v.innerHTML = `<div class="card auth-single"><h1>Lien invalide</h1><p>${esc(e.message)}</p><p><a href="#/connexion" id="tologin">Se connecter</a></p></div>`; $('#tologin').addEventListener('click', () => { INVITE_TOKEN = null; }); return; }
   v.innerHTML = `<div class="card auth-single"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
     <h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>
-    <form id="ivacc"><label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>
+    ${inv.separate ? '<p class="alert info small">Vous créez votre <strong>compte personnel de salarié(e)</strong>. Utilisez votre adresse personnelle : elle ne sera visible de personne. Votre compte actuel restera votre compte professionnel d\'administration.</p>' : ''}
+    <form id="ivacc">${inv.email ? `<label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>` : '<label>Votre adresse e-mail de connexion <small class="muted">(personne d\'autre ne la verra)</small><input type="email" name="email" required autocomplete="email"></label>'}
       <label>Choisissez votre mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
       <label>Confirmez-le<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
       <button type="submit">Créer mon espace</button></form>
     <p class="small muted">Votre mot de passe n'est connu que de vous. Votre employeur ne peut pas le voir.</p></div>`;
   onSubmit($('#ivacc'), async (d) => {
     if (d.password !== d.password2) throw new Error('Les deux mots de passe sont différents');
-    await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password });
+    await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password, email: d.email });
     INVITE_TOKEN = null; ME = null; location.hash = ''; router();
   });
 }
@@ -440,7 +461,7 @@ const addDaysStr = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDat
 const LEVEL = { error: 'high', warning: 'medium', info: 'info' };
 
 async function viewPlanning(v) {
-  const mgr = ME.user.role !== 'employee';
+  const mgr = (NAV_ROLE || ME.user.role) !== 'employee'; // en vue « Mon espace salarié » : planning personnel
   const [data, sites] = await Promise.all([api('GET', `/api/shifts?week=${PLAN_WEEK || today()}`), mgr ? api('GET', '/api/sites') : []]);
   PLAN_WEEK = data.week;
   const end = addDaysStr(data.week, 6);
@@ -603,6 +624,29 @@ async function sharedPlannings(box, week) {
     ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${esc(r.employee.first_name)} ${esc(r.employee.last_name)}</strong>
       <span class="small">${r.shifts.map((s) => `${DAYS[(new Date(s.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${s.start_time}–${s.end_time}${s.label ? ` <span class="muted">${esc(s.label)}</span>` : ''}`).join(' · ') || '<span class="muted">aucun créneau</span>'}</span></div>`).join('')}` : ''}</div>`;
   $('#pshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/me/planning-share', { share: e.target.value }); ME.employee.planning_share = e.target.value; toast('Partage enregistré'); } catch (err) { toast(err.message); } });
+  // Partage avec des personnes précises (recherche par nom, prénom ou e-mail)
+  const holder = document.createElement('div');
+  box.querySelector('.card p.small.muted').before(holder);
+  const conf = await api('GET', '/api/me/planning-share');
+  let people = conf.people;
+  const draw = () => {
+    holder.innerHTML = `<div class="pshare-people"><label style="margin:0">Partager aussi avec des personnes précises<span class="row" style="flex-wrap:nowrap"><input id="psq" placeholder="Nom, prénom ou adresse e-mail" autocomplete="off" style="flex:1"></span></label>
+      <div id="psres" class="row small"></div>
+      <div class="row">${people.map((x) => `<span class="pill chip">${esc(x.first_name)} ${esc(x.last_name)} <button type="button" class="linkbtn" data-psdel="${x.id}" aria-label="Retirer ${esc(x.first_name)}">✕</button></span>`).join('') || '<span class="small muted">Aucune personne ajoutée.</span>'}</div></div>`;
+    const save = async () => { try { const r = await api('PUT', '/api/me/planning-share', { people: people.map((x) => x.id) }); toast(r.people.length ? `Planning partagé avec ${r.people.length} personne(s)` : 'Partage individuel retiré'); draw(); } catch (e) { toast(e.message); } };
+    holder.querySelectorAll('[data-psdel]').forEach((b) => b.addEventListener('click', () => { people = people.filter((x) => String(x.id) !== b.dataset.psdel); save(); }));
+    let timer;
+    $('#psq').addEventListener('input', (ev) => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const list = (await api('GET', `/api/colleagues/search?q=${encodeURIComponent(ev.target.value)}`)).filter((x) => !people.some((p) => p.id === x.id));
+        $('#psres').innerHTML = list.map((x) => `<button type="button" class="ghost small" data-psadd="${x.id}">+ ${esc(x.first_name)} ${esc(x.last_name)}${x.job_title ? ` · ${esc(x.job_title)}` : ''}</button>`).join('')
+          || (ev.target.value.trim().length >= 2 ? '<span class="muted">Personne trouvée. Pour une adresse e-mail, tapez-la en entier.</span>' : '');
+        $('#psres').querySelectorAll('[data-psadd]').forEach((b) => b.addEventListener('click', () => { people.push(list.find((x) => String(x.id) === b.dataset.psadd)); save(); }));
+      }, 250);
+    });
+  };
+  draw();
 }
 
 function shiftForm(v, data, sites, s) {
@@ -667,7 +711,7 @@ const monthLabel = (p) => (p ? new Date(p + '-01T00:00:00Z').toLocaleDateString(
 
 let KINDS = {};
 async function viewVault(v) {
-  const admin = ME.user.role === 'admin';
+  const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
   KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
@@ -833,7 +877,7 @@ const POST_KINDS = { info: 'Information', reunion: 'Réunion', evenement: 'Évé
 const nl2br = (t) => esc(t).replace(/\n/g, '<br>');
 
 async function viewTeam(v) {
-  const mgr = ME.user.role !== 'employee';
+  const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
   const [posts, sites] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : []]);
   v.innerHTML = `${commTabs('fil')}
     ${mgr ? `<div class="card"><h2>Nouvelle publication</h2><form id="pf2"><div class="grid">
@@ -1056,7 +1100,7 @@ const STATUS = { pending: '<span class="pill warn">en attente</span>', approved:
   refused: '<span class="pill bad">refusé</span>', cancelled: '<span class="pill">annulé</span>' };
 
 async function viewLeaves(v) {
-  const mgr = ME.user.role !== 'employee';
+  const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
   const [leaves, me, absents, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'), api('GET', '/api/absences/team'),
     ME.employee ? api('GET', '/api/rcc') : null, api('GET', '/api/my-accruals')]);
   ME = me;
@@ -1210,8 +1254,8 @@ function employeeForm(e, sites, emps = []) {
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
   ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
-  ${e && !e.email ? `<h2>Créer son espace salarié</h2>
-    <form id="ivf" class="grid"><label>E-mail du salarié<input type="email" name="email" required></label>
+  ${e && !e.has_account ? `<h2>Créer son espace salarié</h2>${e.invited ? '<p class="small muted">Une invitation est en attente (valable 7 jours). Vous pouvez en créer une nouvelle : l\'ancienne ne fonctionnera plus.</p>' : ''}
+    <form id="ivf" class="grid"><label>E-mail du salarié <small class="muted">(facultatif : sinon il choisira lui-même son adresse, que personne ne verra)</small><input type="email" name="email"></label>
     <label>Rôle<select name="role"><option value="employee">Salarié (espace personnel)</option><option value="manager">Responsable d'équipe</option><option value="admin">Administrateur RH</option></select></label>
     <div><button type="submit">Créer le lien d'invitation</button></div></form><div id="ivres"></div>
     <details class="small"><summary>Ou définir un mot de passe provisoire</summary><form id="af" class="grid">
@@ -1233,9 +1277,9 @@ function employeeForm(e, sites, emps = []) {
   if ($('#ivf')) onSubmit($('#ivf'), async (d) => {
     const r = await api('POST', `/api/employees/${e.id}/invite`, d);
     const msg = `Bonjour ${r.first_name}, voici le lien pour créer votre espace ZotRH (valable ${r.expires_days} jours) : ${r.url}`;
-    $('#ivres').innerHTML = `<div class="alert info"><strong>Lien d'invitation créé</strong> pour ${esc(r.email)}, valable ${r.expires_days} jours. Le salarié choisira lui-même son mot de passe.
+    $('#ivres').innerHTML = `<div class="alert info"><strong>Lien d'invitation créé</strong>${r.email ? ` pour ${esc(r.email)}` : ''}, valable ${r.expires_days} jours. Le salarié choisira lui-même ${r.email ? '' : 'son adresse de connexion et '}son mot de passe.
       <div class="calurl"><input readonly value="${esc(r.url)}" id="ivurl"><button type="button" id="ivcopy">Copier</button></div>
-      <div class="row small"><a href="mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">Envoyer par e-mail</a>
+      <div class="row small"><a href="mailto:${encodeURIComponent(r.email || '')}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">Envoyer par e-mail</a>
       <a href="sms:?&body=${encodeURIComponent(msg)}">Envoyer par SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div></div>`;
     $('#ivcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { $('#ivurl').select(); } });
   });
@@ -1777,6 +1821,9 @@ async function viewSettings(v) {
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card" id="exc"></div>
+    ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
+      <p class="small">Votre compte sert aujourd'hui à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong>. Vous pouvez les séparer : ce compte devient votre compte <strong>professionnel</strong> d'administration, et vous créez un compte <strong>personnel</strong> de salarié(e) avec votre adresse personnelle, que personne ne verra.</p>
+      <button type="button" class="ghost" id="sepbtn">Créer mon compte salarié personnel</button><div id="sepres"></div></div>` : ''}
     <div class="card"><h2>Entreprise</h2><form id="cf"><div class="grid">
       <label>Raison sociale<input name="name" value="${esc(c.name)}" required></label>
       <label>SIRET du siège<input name="siret" value="${esc(c.siret)}"></label>
@@ -1823,6 +1870,14 @@ async function viewSettings(v) {
   });
   onSubmit($('#tf'), async (d) => { await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router(); });
   timeExceptions($('#exc'));
+  $('#sepbtn')?.addEventListener('click', async () => {
+    try {
+      const r = await api('POST', '/api/me/separate');
+      $('#sepres').innerHTML = `<div class="alert info small">Ouvrez ce lien <strong>dans une fenêtre de navigation privée</strong> (ou sur votre téléphone), valable ${r.expires_days} jours. Choisissez votre adresse personnelle et un mot de passe : ce compte-ci deviendra alors purement administratif.
+        <div class="calurl"><input readonly value="${esc(r.url)}" id="sepurl"><button type="button" id="sepcopy">Copier</button></div></div>`;
+      $('#sepcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { $('#sepurl').select(); } });
+    } catch (e) { toast(e.message); }
+  });
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
   const findAddr = async () => {
     const text = $('#saddr').value.trim();
