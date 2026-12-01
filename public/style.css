@@ -662,3 +662,12 @@ tbody tr:hover td { background: color-mix(in srgb, var(--bordeaux-soft) 35%, tra
 .lvl-responsable { background: var(--bordeaux); } .lvl-referent { background: var(--noir); } .lvl-salarie { background: var(--bleu); } .lvl-direction { background: var(--foret); }
 .og-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 12px; font-size: .8rem; }
 .og-legend i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; margin-right: 5px; vertical-align: -2px; }
+.efs { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 4px; margin: 0 0 14px; }
+.efs legend { font-weight: 700; padding: 0 6px; } .efs legend small { font-weight: 500; color: var(--muted); margin-left: 6px; }
+.efs.pro { border-color: color-mix(in srgb, var(--bleu) 35%, var(--line)); }
+.efs.pro legend { color: var(--bleu); }
+.efs.conf { border-color: color-mix(in srgb, var(--bordeaux) 30%, var(--line)); background: color-mix(in srgb, var(--bordeaux-soft) 30%, transparent); }
+.efs.conf legend { color: var(--bordeaux); }
+thead tr.grp th { font-size: .68rem; padding: 6px 8px; border-bottom: 0; color: var(--bleu); }
+thead tr.grp th.conf { color: var(--bordeaux); background: color-mix(in srgb, var(--bordeaux-soft) 40%, transparent); border-radius: 8px 8px 0 0; }
+th.conf-start, td.conf-start { border-left: 2px solid color-mix(in srgb, var(--bordeaux) 25%, transparent); }

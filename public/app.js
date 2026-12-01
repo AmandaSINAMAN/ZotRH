@@ -1590,15 +1590,18 @@ async function viewEmployees(v) {
   v.innerHTML = `<h1>Salariés</h1>
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
+      <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
       <div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
+      <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
+        <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
           <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
+        <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
@@ -1609,6 +1612,7 @@ async function viewEmployees(v) {
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
+  $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
   $('#impbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = `<div class="card"><h2>Importer des salariés depuis Excel</h2>
@@ -1669,51 +1673,44 @@ function employeeForm(e, sites, emps = []) {
   const x = e || { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter', active: 1, contact_visibility: 'all' };
   const f = $('#form');
   f.innerHTML = `<div class="card"><h2>${e ? 'Modifier' : 'Nouveau salarié'}</h2><form id="ef">
-    <div class="grid">
+    <fieldset class="efs"><legend>Identité et poste</legend><div class="grid">
       <label>Prénom<input name="first_name" required value="${esc(x.first_name)}"></label>
       <label>Nom<input name="last_name" required value="${esc(x.last_name)}"></label>
       <label>Matricule de paie<input name="matricule" value="${esc(x.matricule)}" placeholder="ex. 000020"></label>
       <label>Intitulé de poste<input name="job_title" value="${esc(x.job_title)}"></label>
       <label>Service<input name="department" value="${esc(x.department)}"></label>
       <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((s) => `<option value="${s.id}" ${s.id === x.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+      <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
+    </div></fieldset>
+    <fieldset class="efs"><legend>Contrat et temps de travail</legend><div class="grid">
       <label>Contrat<select name="contract_type">${Object.entries(CONTRACTS).map(([k, l]) => `<option value="${k}" ${k === x.contract_type ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Motif du CDD<input name="cdd_reason" value="${esc(x.cdd_reason)}" placeholder="Remplacement de…, accroissement temporaire…"></label>
       <label>Date d'entrée<input type="date" name="start_date" required value="${esc(x.start_date)}"></label>
       <label>Date de fin (CDD, apprentissage, stage)<input type="date" name="end_date" value="${esc(x.end_date)}" data-allow-empty="1"></label>
       <label>Heures hebdomadaires<input type="number" step="0.5" name="weekly_hours" value="${esc(x.weekly_hours)}"></label>
+      <label>Classification (convention)<input name="classification" value="${esc(x.classification)}" placeholder="ex. E1, D1…" data-allow-empty="1"></label>
+    </div><div class="row small"><label><input type="checkbox" name="cadre" ${x.cadre ? 'checked' : ''} style="width:auto"> Statut cadre</label></div></fieldset>
+    <fieldset class="efs pro"><legend>Coordonnées professionnelles <small>visibles des collègues (annuaire, organigramme)</small></legend><div class="grid">
+      <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
+      <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
+    </div></fieldset>
+    <fieldset class="efs conf"><legend>Rémunération et banque <small>confidentiel : administrateur uniquement</small></legend><div class="grid">
+      <label>Salaire de base brut mensuel (€) — gratification pour un stagiaire<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
+      <label>Taux de prélèvement à la source (%)<input type="number" step="0.1" min="0" max="43" name="pas_rate" value="${x.pas_rate ?? ''}" data-allow-empty="1" placeholder="vide = taux neutre"></label>
+      <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
+      <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
+    </div><div class="row small"><label><input type="checkbox" name="ebulletin_optout" ${x.ebulletin_optout ? 'checked' : ''} style="width:auto"> Refuse le bulletin électronique (remise papier)</label></div></fieldset>
+    <fieldset class="efs conf"><legend>Santé, mutuelle et congés <small>confidentiel : administrateur uniquement</small></legend><div class="grid">
       <label>Visite médicale (date)<input type="date" name="medical_visit_date" value="${esc(x.medical_visit_date)}" data-allow-empty="1"></label>
       <label>Mutuelle<select name="mutuelle">${['a_traiter', 'adherent', 'dispense'].map((m) => `<option value="${m}" ${m === x.mutuelle ? 'selected' : ''}>${{ a_traiter: 'À traiter', adherent: 'Adhérent', dispense: 'Dispense' }[m]}</option>`).join('')}</select></label>
       <label>Solde CP (j ouvrables)<input type="number" step="0.5" name="leave_balance_days" value="${esc(x.leave_balance_days ?? 0)}"></label>
-      <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
-      <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
-      <label>Salaire de base brut mensuel (€) — gratification pour un stagiaire<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
-      <label>Classification (convention)<input name="classification" value="${esc(x.classification)}" placeholder="ex. E1, D1…" data-allow-empty="1"></label>
-      <label>Taux de prélèvement à la source (%)<input type="number" step="0.1" min="0" max="43" name="pas_rate" value="${x.pas_rate ?? ''}" data-allow-empty="1" placeholder="vide = taux neutre"></label>
-      <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
-      <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
-      <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
-
-    </div>
-    <div class="row small">
-      <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
-      <label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label>
-      <label><input type="checkbox" name="cadre" ${x.cadre ? 'checked' : ''} style="width:auto"> Statut cadre</label>
-      <label><input type="checkbox" name="ebulletin_optout" ${x.ebulletin_optout ? 'checked' : ''} style="width:auto"> Refuse le bulletin électronique (remise papier)</label>
-      ${e ? `<label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label>` : ''}
-      ${e ? `<label title="Par exemple la fiche créée pour un administrateur qui n'est pas salarié de la structure"><input type="checkbox" name="hors_effectif" ${x.hors_effectif ? 'checked' : ''} style="width:auto"> Hors effectif (masqué de l'organigramme, de l'annuaire et du planning)</label>` : ''}
-    </div>
+    </div><div class="row small"><label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label><label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label></div></fieldset>
+    ${e ? `<fieldset class="efs"><legend>Statut</legend><div class="row small"><label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label><label title="Par exemple la fiche créée pour un administrateur qui n'est pas salarié de la structure"><input type="checkbox" name="hors_effectif" ${x.hors_effectif ? 'checked' : ''} style="width:auto"> Hors effectif (masqué de l'organigramme, de l'annuaire et du planning)</label></div></fieldset>` : ''}
+    <p class="small muted">Les informations personnelles (n° de sécurité sociale, date de naissance, adresse, contacts personnels) sont dans « Identité pour la DSN » et le dossier de Suivi RH : chiffrées et réservées au service RH, jamais visibles des collègues.</p>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
   ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
-  ${e && !e.has_account ? `<h2>Créer son espace salarié</h2>${e.invited ? '<p class="small muted">Une invitation est en attente (valable 7 jours). Vous pouvez en créer une nouvelle : l\'ancienne ne fonctionnera plus.</p>' : ''}
-    <form id="ivf" class="grid"><label>E-mail du salarié <small class="muted">(facultatif : sinon il choisira lui-même son adresse, que personne ne verra)</small><input type="email" name="email"></label>
-    <label>Rôle<select name="role"><option value="employee">Salarié (espace personnel)</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select></label>
-    <div><button type="submit">Créer le lien d'invitation</button></div></form><div id="ivres"></div>
-    <details class="small"><summary>Ou définir un mot de passe provisoire</summary><form id="af" class="grid">
-    <label>E-mail<input type="email" name="email" required></label>
-    <label>Mot de passe provisoire<input name="password" minlength="10" required></label>
-    <label>Rôle<select name="role"><option value="employee">Salarié</option><option value="manager">Responsable</option><option value="admin" data-admin-opt>Administrateur RH</option></select></label>
-    <div><button type="submit">Créer l'accès</button></div></form></details>` : ''}</div>`;
+  ${e ? `<p class="small muted">${e.has_account ? 'Espace salarié créé.' : e.invited ? 'Invitation envoyée, en attente.' : 'Pas encore d\'espace salarié : invitez la personne quand votre espace sera prêt, avec le bouton « Accès des salariés ».'}</p>` : ''}</div>`;
   f.scrollIntoView({ behavior: 'smooth' });
   $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
   onSubmit($('#ef'), async (d) => {
@@ -1736,6 +1733,34 @@ function employeeForm(e, sites, emps = []) {
       <a href="sms:?&body=${encodeURIComponent(msg)}">Envoyer par SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div></div>`;
     $('#ivcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { $('#ivurl').select(); } });
   });
+}
+
+/** Accès des salariés : invitations envoyées quand l'administrateur le décide, séparément de la création des fiches. */
+function accessPanel(box, emps) {
+  const list = emps.filter((e) => e.active && !e.hors_effectif);
+  const state = (e) => (e.has_account ? '<span class="pill ok">espace créé</span>' : e.invited ? '<span class="pill warn">invitation en attente</span>' : '<span class="pill">pas encore invité(e)</span>');
+  box.innerHTML = `<div class="card"><h2>Accès des salariés</h2>
+    <p class="small">Créer une fiche n'envoie rien au salarié. Quand votre espace est prêt (sites, règles, documents), créez ici son lien d'invitation et transmettez-le par e-mail, SMS ou WhatsApp. Le lien est valable 7 jours ; le salarié y choisit son mot de passe${''} et son adresse de connexion, que personne ne verra.</p>
+    <p class="small muted">${list.filter((e) => e.has_account).length} espace(s) créé(s) · ${list.filter((e) => e.invited && !e.has_account).length} invitation(s) en attente · ${list.filter((e) => !e.invited && !e.has_account).length} pas encore invité(s)</p>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Espace salarié</th><th>Inviter</th></tr></thead><tbody>
+    ${list.map((e) => `<tr><td><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong><small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${state(e)}</td>
+      <td style="white-space:normal">${e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (facultatif)" style="width:200px;margin:0">
+        <select name="role" style="width:auto;margin:0"><option value="employee">Salarié</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select>
+        <button type="submit" class="small">${e.invited ? 'Nouveau lien' : 'Créer le lien'}</button></form><div class="acres"></div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
+    <button type="button" class="ghost" id="accx">Fermer</button></div>`;
+  box.scrollIntoView({ behavior: 'smooth' });
+  box.querySelector('#accx').addEventListener('click', () => { box.innerHTML = ''; });
+  api('GET', '/api/admins').then((a) => { if (!a.can_grant || a.admins.filter((x) => !x.owner).length >= a.max) box.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()); }).catch(() => box.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()));
+  box.querySelectorAll('.acf').forEach((f) => onSubmit(f, async (d) => {
+    const r = await api('POST', `/api/employees/${f.dataset.id}/invite`, d);
+    const msg = `Bonjour ${r.first_name}, voici le lien pour créer votre espace ZotRH (valable ${r.expires_days} jours) : ${r.url}`;
+    const out = f.nextElementSibling;
+    out.innerHTML = `<div class="calurl"><input readonly value="${esc(r.url)}"><button type="button" class="small">Copier</button></div>
+      <div class="row small"><a href="mailto:${encodeURIComponent(r.email || '')}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">E-mail</a>
+      <a href="sms:?&body=${encodeURIComponent(msg)}">SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div>`;
+    out.querySelector('button').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { out.querySelector('input').select(); } });
+    toast('Lien d\'invitation créé');
+  }));
 }
 
 // Identité DSN d'un salarié (nouvel embauché absent de la DSN de référence)
