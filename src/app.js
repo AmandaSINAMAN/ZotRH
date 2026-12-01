@@ -29,6 +29,7 @@ const chat = require('./routes/chat');
 const mutuelle = require('./routes/mutuelle');
 const affichage = require('./routes/affichage');
 const contrats = require('./routes/contrats');
+const registre = require('./routes/registre');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -288,7 +289,7 @@ function createApp(db, opts = {}) {
 
   // ---------- Salariés ----------
   function publicEmployee(e, withBank) {
-    const { iban_enc, dsn_identity_enc, ...rest } = e; // eslint-disable-line no-unused-vars
+    const { iban_enc, dsn_identity_enc, registre_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
     if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; }
@@ -1395,6 +1396,7 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
+  registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });

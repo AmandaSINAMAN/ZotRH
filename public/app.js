@@ -72,6 +72,7 @@ const ROUTES = {
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
+  '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/variables': { label: 'Variables de paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie },
@@ -2078,5 +2079,48 @@ async function viewContrats(v) {
     document.body.appendChild(box);
     box.querySelector('#cx').addEventListener('click', () => box.remove());
     onSubmit(box.querySelector('#csg'), async (d) => { await api('POST', `/api/contrats/${b.dataset.csend}/send`, d); box.remove(); toast('Envoyé au salarié pour signature'); viewContrats(v); });
+  }));
+}
+
+/* ---------- Registre unique du personnel ---------- */
+async function viewRegistre(v) {
+  const r = await api('GET', '/api/registre');
+  const row = (x, stage) => `<tr><td class="num">${x.ordre}</td><td><strong>${esc(x.nom)}</strong>${x.nom_usage ? ` (${esc(x.nom_usage)})` : ''} ${esc(x.prenoms)}
+        ${x.missing.length ? `<small class="warn-t" style="display:block;white-space:normal">À compléter : ${esc(x.missing.join(', '))}</small>` : ''}${x.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(a)}</small>`).join('')}
+        <button class="ghost small" data-reg="${x.id}" data-name="${esc(x.prenoms)} ${esc(x.nom)}" data-stage="${stage ? 1 : ''}" style="margin-top:4px">Compléter</button></td><td>${esc(x.nationalite) || '—'}</td><td>${fr(x.naissance) || '—'}</td><td>${esc(x.sexe) || '—'}</td>
+      <td>${esc(x.emploi)}${!stage && x.qualification ? `<small class="muted" style="display:block">${esc(x.qualification)}</small>` : ''}</td><td>${fr(x.entree)}</td><td>${fr(x.sortie) || '—'}</td>
+      <td>${stage ? `${esc(x.tuteur) || '—'}<small class="muted" style="display:block">${esc(x.lieu)}</small>` : `${esc(x.contrat)}${x.titre ? `<small class="muted" style="display:block">${esc(x.titre)}${x.titre_expire ? `, fin ${fr(x.titre_expire)}` : ''}</small>` : ''}`}</td>
+</tr>`;
+  v.innerHTML = `<h1>Registre unique du personnel</h1>
+    <div class="card"><p class="small">Tenu automatiquement à partir des fiches : chaque embauche est inscrite dans l'ordre chronologique, les stagiaires dans une partie distincte. Les salariés partis restent inscrits 5 ans après leur départ.
+      Le registre doit pouvoir être présenté à l'inspection du travail et aux représentants du personnel.</p>
+      <div class="row">${r.missing ? `<span class="pill bad">${r.missing} inscription(s) à compléter</span>` : '<span class="pill ok">registre complet</span>'}
+        <button type="button" id="regpdf">Télécharger (PDF)</button><a href="/api/registre?format=csv" class="btnlike ghost">Exporter (CSV)</a></div></div>
+    <div class="card"><h2>Salariés (${r.salaries.length})</h2><div class="table-wrap"><table><thead><tr><th class="num">N°</th><th>Nom et prénoms</th><th>Nationalité</th><th>Naissance</th><th>Sexe</th><th>Emploi et qualification</th><th>Entrée</th><th>Sortie</th><th>Contrat, titre de travail</th></tr></thead>
+      <tbody>${r.salaries.map((x) => row(x, false)).join('')}</tbody></table></div></div>
+    <div class="card"><h2>Stagiaires (${r.stagiaires.length})</h2>${r.stagiaires.length ? `<div class="table-wrap"><table><thead><tr><th class="num">N°</th><th>Nom et prénoms</th><th>Nationalité</th><th>Naissance</th><th>Sexe</th><th>Missions</th><th>Début</th><th>Fin</th><th>Tuteur, lieu</th></tr></thead>
+      <tbody>${r.stagiaires.map((x) => row(x, true)).join('')}</tbody></table></div>` : '<p class="muted small">Aucun stagiaire inscrit.</p>'}</div>`;
+  $('#regpdf').addEventListener('click', () => download('/api/registre?format=pdf', 'registre-du-personnel.pdf').catch((e) => toast(e.message)));
+  v.querySelectorAll('[data-reg]').forEach((b) => b.addEventListener('click', async () => {
+    const d = await api('GET', `/api/employees/${b.dataset.reg}/registre`);
+    const x = [...r.salaries, ...r.stagiaires].find((y) => String(y.id) === b.dataset.reg);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Registre : ${esc(b.dataset.name)}</h2><form id="regf" class="grid">
+      <label>Nationalité<select name="zone">${Object.entries(r.zones).map(([k, l]) => `<option value="${k}" ${d.zone === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="" ${d.zone ? '' : 'selected'}>— Non renseignée —</option></select></label>
+      <label>Précision (pays)<input name="nationalite" value="${esc(d.nationalite || '')}" maxlength="60" placeholder="ex. Malgache"></label>
+      <label>Sexe<select name="sexe"><option value="">—</option>${['Femme', 'Homme'].map((s) => `<option ${(d.sexe || x.sexe) === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label>Date de naissance<input type="date" name="birth_date" value="${esc(x.naissance || '')}"></label>
+      <label class="regt">Titre de travail (type)<input name="titre_type" value="${esc(d.titre_type || '')}" placeholder="ex. carte de séjour pluriannuelle"></label>
+      <label class="regt">Numéro<input name="titre_numero" value="${esc(d.titre_numero || '')}" maxlength="40"></label>
+      <label class="regt">Expire le<input type="date" name="titre_expire" value="${esc(d.titre_expire || '')}"></label>
+      ${b.dataset.stage ? `<label>Tuteur du stage<input name="tuteur" value="${esc(d.tuteur || '')}" maxlength="120"></label>` : `<label>Mis à disposition par (intérim, groupement)<input name="mise_a_disposition" value="${esc(d.mise_a_disposition || '')}" maxlength="120"></label>`}
+      <p class="small muted" style="grid-column:1/-1">Emploi, qualification, dates et contrat viennent de la fiche du salarié et de ses contrats. Ces informations sont chiffrées.</p>
+      <div class="row" style="grid-column:1/-1"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cx">Fermer</button></div></form></div>`;
+    document.body.appendChild(box);
+    const f = box.querySelector('#regf');
+    const toggle = () => box.querySelectorAll('.regt').forEach((l) => { l.hidden = f.zone.value !== 'AUTRE'; });
+    f.zone.addEventListener('change', toggle); toggle();
+    box.querySelector('#cx').addEventListener('click', () => box.remove());
+    onSubmit(f, async (data) => { await api('PUT', `/api/employees/${b.dataset.reg}/registre`, data); box.remove(); toast('Registre mis à jour'); viewRegistre(v); });
   }));
 }

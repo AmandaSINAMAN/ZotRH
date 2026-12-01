@@ -508,6 +508,7 @@ function migrate(db) {
   add('companies', 'mutuelle_info', 'TEXT'); // fiche de la mutuelle d'entreprise (JSON)
   add('companies', 'affichage_info', 'TEXT'); // coordonnées à afficher (inspection, médecine…), JSON
   add('employees', 'dsn_identity_enc', 'TEXT'); // identité DSN saisie dans ZotRH (NIR, naissance, adresse), chiffrée
+  add('employees', 'registre_enc', 'TEXT'); // registre du personnel : nationalité, sexe, titre de travail, tuteur (chiffré)
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
