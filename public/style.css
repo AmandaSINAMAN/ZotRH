@@ -300,3 +300,4 @@ td.row > * + * { margin-left: 6px; }
 .exc-item input { width: auto; margin: 0; }
 .ok-t { color: var(--ok); font-weight: 600; } .sugg { margin: 2px 4px 2px 0; }
 .themebtn { padding: 6px 10px; font-size: 1rem; }
+.mpiece { display: block; padding: 6px 0; } .mpiece input { margin-top: 4px; }

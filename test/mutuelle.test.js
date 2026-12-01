@@ -45,7 +45,9 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
   let r = await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', garanties: 'Hospitalisation 100 %', formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+25 € par mois à votre charge' }], site_url: 'http://x' });
   assert.equal(r.status, 400, 'https obligatoire');
-  r = await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', garanties: 'Hospitalisation 100 %', formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+25 € par mois à votre charge' }] });
+  r = await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', garanties: 'Hospitalisation 100 %', formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+25 € par mois à votre charge' }],
+    options: [{ label: 'Option Plus', cost: '12 €' }], champs: ['nir', 'adresse', 'situation'], regime_start: '2026-08-01', regles: 'Changement au 1er janvier, demande avant le 31 octobre.',
+    pieces: [{ label: "Pièce d'identité", when: 'toujours' }, { label: 'Livret de famille', when: 'enfants' }, { label: 'Mandat SEPA', when: 'option' }] });
   assert.equal(r.status, 200);
   const notice = await PDFDocument.create(); notice.addPage();
   assert.equal((await admin('PUT', '/api/mutuelle/notice?title=Notice%202027', Buffer.from(await notice.save()), 'application/pdf')).status, 201);
@@ -58,6 +60,8 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   assert.equal(m.default_effective, '2026-11-23', 'embauche récente : affiliation dès l\'embauche');
   assert.equal(m.cases.find((c) => c.key === 'cdd_court').unavailable, null);
   assert.ok(m.cases.find((c) => c.key === 'cdd_long').unavailable);
+  assert.match(m.cases.find((c) => c.key === 'evin').unavailable, /présents avant la mise en place/);
+  assert.equal(m.prefill.email, 'lea@d.re');
   assert.equal((await lea('GET', '/api/mutuelle/notice')).status, 200);
 
   // Dispense « couvert par la mutuelle du conjoint » : justificatif obligatoire
@@ -89,13 +93,44 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   assert.equal((await admin('GET', '/api/mutuelle/count')).data.to_transmit, 0);
 
   // Changement d'avis : adhésion avec la formule famille et un enfant
-  r = await lea('POST', '/api/mutuelle/requests', { kind: 'affiliation', formula: 'Famille', beneficiaries: [{ relation: 'enfant', first_name: 'Noa', last_name: 'Hoarau', birth_date: '2019-04-02' }] });
-  assert.equal(r.status, 201);
-  assert.equal((await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'motdepasse123', consent: true })).status, 200);
+  const aff = { kind: 'affiliation', formula: 'Famille', option: 'Option Plus', beneficiaries: [{ relation: 'enfant', first_name: 'Noa', last_name: 'Hoarau', birth_date: '2019-04-02' }],
+    infos: { nir: '2 95 01 97 411 001', adresse: '3 rue Fictive', cp: '97400', ville: 'Saint-Denis', situation: 'Célibataire' } };
+  assert.match((await lea('POST', '/api/mutuelle/requests', { ...aff, infos: { ...aff.infos, nir: '' } })).data.error, /sécurité sociale/);
+  assert.match((await lea('POST', '/api/mutuelle/requests', { ...aff, option: 'Inconnue' })).data.error, /Option inconnue/);
+  r = await lea('POST', '/api/mutuelle/requests', aff);
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.deepEqual(r.data.pieces.map((p) => [p.label, p.required]), [["Pièce d'identité", true], ['Livret de famille', true], ['Mandat SEPA', true]]);
+  assert.equal((await lea('PUT', `/api/mutuelle/requests/${r.data.id}/pieces/0`, png, 'image/png')).status, 200);
+  const signed = await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'motdepasse123', consent: true });
+  assert.equal(signed.status, 200);
+  assert.deepEqual(signed.data.missing, ['Livret de famille', 'Mandat SEPA'], 'pièces manquantes signalées sans bloquer');
+  const dossier = await admin('GET', `/api/mutuelle/requests/${r.data.id}/dossier.pdf`);
+  const merged = await PDFDocument.load(dossier.data);
+  assert.ok(merged.getPageCount() >= 2, 'demande + pièce réunies');
+  // Attestation d'affiliation et lettre de résiliation de la mutuelle personnelle
+  assert.equal((await lea('POST', '/api/mutuelle/attestation')).status, 200);
+  assert.equal((await lea('POST', '/api/mutuelle/resiliation', { organisme: 'Ancienne Mutuelle', contrat: 'X1', motif: 'collective', date_effet: '2026-12-01' })).status, 200);
+  const titles = (await lea('GET', '/api/documents')).data.map((x) => x.title);
+  assert.ok(titles.includes("Attestation d'affiliation à la mutuelle d'entreprise") && titles.includes('Lettre de résiliation de ma mutuelle personnelle'));
   assert.equal(db.prepare('SELECT mutuelle FROM employees WHERE id = ?').get(L.id).mutuelle, 'adherent');
   a = (await admin('GET', '/api/mutuelle/admin')).data;
   assert.deepEqual(a.to_transmit[0].beneficiaries.map((b) => b.first_name), ['Noa']);
   const stored = db.prepare('SELECT details_enc FROM mutuelle_requests WHERE id = ?').get(r.data.id).details_enc;
   assert.ok(!stored.includes('Noa'), 'ayants droit chiffrés');
   assert.match((await lea('POST', '/api/mutuelle/requests', { kind: 'affiliation' })).data.error, /en cours|déjà affilié/);
+  assert.match((await admin('GET', '/api/mutuelle/admin')).data.rows.find((x) => x.id === L.id).alerts.join(), /Pièces manquantes/);
+
+  // Bibliothèque de documents : accusé de réception, document réservé à l'administrateur
+  const doc = await PDFDocument.create(); doc.addPage();
+  const pdfb = Buffer.from(await doc.save());
+  const info = (await admin('POST', "/api/mutuelle/documents?type=information&title=Lettre%20d'information&ack=1", pdfb, 'application/pdf')).data;
+  await admin('POST', '/api/mutuelle/documents?type=contrat&visible=0', pdfb, 'application/pdf');
+  let m2 = (await lea('GET', '/api/mutuelle')).data;
+  assert.deepEqual(m2.info.documents.map((x) => x.type), ['notice', 'information'], 'contrat non visible des salariés');
+  assert.equal((await lea('POST', `/api/mutuelle/documents/${info.id}/ack`)).status, 200);
+  m2 = (await lea('GET', '/api/mutuelle')).data;
+  assert.ok(m2.info.documents.find((x) => x.id === info.id).acked_at);
+  assert.equal((await lea('GET', `/api/mutuelle/documents/${info.id}/acks`)).status, 403);
+  const ad = (await admin('GET', '/api/mutuelle/admin')).data;
+  assert.equal(ad.documents.length, 3);
 });

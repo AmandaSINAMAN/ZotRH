@@ -1780,84 +1780,132 @@ router();
 /* ---------- Mutuelle ---------- */
 const MUT_STATUS = { adherent: '<span class="pill ok">affilié(e)</span>', dispense: '<span class="pill warn">dispensé(e)</span>', a_traiter: '<span class="pill bad">réponse attendue</span>' };
 const MUT_REQ = { draft: 'brouillon', submitted: 'signée, en cours de transmission', transmitted: 'transmise à la mutuelle' };
+const costs = (l) => l.map((f) => `<li>${esc(f.label)}${f.cost ? ` <small class="muted">${esc(f.cost)}</small>` : ''}</li>`).join('');
 
 function mutuelleInfoCard(i) {
   return `<div class="card"><h2>La mutuelle de l'entreprise</h2>
-    ${i.organisme ? `<p><strong>${esc(i.organisme)}</strong>${i.contrat ? ` <small class="muted">contrat n° ${esc(i.contrat)}</small>` : ''}</p>` : '<p class="muted">Le service RH n\'a pas encore renseigné la fiche de la mutuelle.</p>'}
+    ${i.organisme ? `<p><strong>${esc(i.organisme)}</strong>${i.contrat ? ` <small class="muted">contrat n° ${esc(i.contrat)}</small>` : ''}</p>` : `<p class="muted">Le service RH n'a pas encore renseigné la fiche de la mutuelle.${ME.user.role === 'admin' ? ' <a href="#/mutuelle-rh">La renseigner (RH › Mutuelle)</a>' : ''}</p>`}
     ${i.cotisation_cents != null ? `<div class="grid mut-kpi"><div><div class="muted small">Cotisation mensuelle</div><strong>${euros(i.cotisation_cents)}</strong></div>
       <div><div class="muted small">Payée par l'employeur (${num(i.employer_pct)} %)</div><strong>${euros(i.employer_share_cents)}</strong></div>
       <div><div class="muted small">Votre part, retenue sur le bulletin</div><strong>${euros(i.employee_share_cents)}</strong></div></div>` : ''}
+    ${i.formulas.length ? `<h3>Couvertures</h3><ul>${costs(i.formulas)}</ul>` : ''}
+    ${i.options.length ? `<h3>Options facultatives <small class="muted">(à votre charge)</small></h3><ul>${costs(i.options)}</ul>` : ''}
     ${i.garanties ? `<h3>Garanties</h3><p class="prewrap">${esc(i.garanties)}</p>` : ''}
-    ${i.formulas.length ? `<h3>Formules</h3><ul>${i.formulas.map((f) => `<li>${esc(f.label)}${f.cost ? ` <small class="muted">${esc(f.cost)}</small>` : ''}</li>`).join('')}</ul>` : ''}
-    <div class="row">${i.notice ? `<button class="ghost" id="mnotice">Notice d'information (PDF)</button>` : ''}
-      ${i.site_url ? `<a href="${esc(i.site_url)}" target="_blank" rel="noopener">Espace adhérent</a>` : ''}
+    <div class="row">${i.site_url ? `<a href="${esc(i.site_url)}" target="_blank" rel="noopener">Espace adhérent</a>` : ''}
       ${i.contact_phone ? `<span class="small">📞 ${esc(i.contact_phone)}</span>` : ''}${i.contact_email ? `<span class="small">✉ ${esc(i.contact_email)}</span>` : ''}</div></div>`;
+}
+
+function mutuelleDocsCard(d, admin, extra = '') {
+  if (!d.length && !admin) return '';
+  return `<div class="card"><h2>Documents de la mutuelle</h2>${d.map((x) => `<div class="absent"><span><strong>${esc(x.title)}</strong> <small class="muted">${esc(x.type_label)} · ${fr(x.uploaded_at)}${admin && !x.visible ? ' · réservé au service RH' : ''}</small>
+      ${x.ack_required ? (x.acked_at ? `<span class="pill ok">reçu le ${fr(x.acked_at)}</span>` : '<span class="pill bad">accusé de réception demandé</span>') : ''}
+      ${admin && x.ack_required ? `<button type="button" class="linkbtn" data-macks="${x.id}">${x.ack_count}/${x.ack_total} accusé(s) de réception</button>` : ''}</span>
+    <span class="row"><button class="ghost small" data-mfile="${x.id}">Lire</button>${x.ack_required && !x.acked_at ? `<button class="small" data-mack="${x.id}">J'en accuse réception</button>` : ''}
+      ${admin ? `<label class="ghost-file"><input type="file" accept="application/pdf" hidden data-mrep="${x.id}" data-type="${x.type}" data-title="${esc(x.title)}" data-ack="${x.ack_required ? 1 : 0}" data-vis="${x.visible ? 1 : 0}"><span class="btnlike ghost small">Nouvelle version</span></label><button class="ghost small" data-march="${x.id}">Retirer</button>` : ''}</span></div>`).join('') || '<p class="muted small">Aucun document déposé.</p>'}${extra}</div>`;
+}
+
+function bindMutuelleDocs(v, reload) {
+  v.querySelectorAll('[data-mfile]').forEach((b) => b.addEventListener('click', () => download(`/api/mutuelle/documents/${b.dataset.mfile}`, 'mutuelle.pdf').catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-mack]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/mutuelle/documents/${b.dataset.mack}/ack`); toast('Accusé de réception enregistré'); reload(); } catch (e) { toast(e.message); } }));
 }
 
 async function viewMutuelle(v) {
   const m = await api('GET', '/api/mutuelle');
-  const pending = m.requests.find((r) => r.status === 'submitted');
+  const i = m.info, pending = m.requests.find((r) => r.status === 'submitted');
   v.innerHTML = `<h1>Ma mutuelle</h1>
-    ${mutuelleInfoCard(m.info)}
     <div class="card"><h2>Ma situation : ${MUT_STATUS[m.status]}</h2>
       ${m.requests.filter((r) => r.status !== 'draft').map((r) => `<div class="absent"><span><strong>${r.kind === 'affiliation' ? 'Demande d\'affiliation' : 'Demande de dispense'}</strong>
           <small class="muted">signée le ${fr(r.submitted_at)} · ${MUT_REQ[r.status]}${r.proof_valid_until ? ` · valable jusqu'au ${fr(r.proof_valid_until)}` : ''}</small></span>
-          <span class="row">${r.document_id ? `<button class="ghost small" data-mdoc="${r.document_id}">Demande</button>` : ''}${r.proof_document_id ? `<button class="ghost small" data-mdoc="${r.proof_document_id}">Justificatif</button>` : ''}</span></div>`).join('')
-        || '<p class="muted small">Aucune demande pour le moment.</p>'}
-      ${m.status === 'a_traiter' ? '<div class="alert medium">La mutuelle d\'entreprise est obligatoire, sauf cas de dispense prévus par la loi. Choisissez ci-dessous : adhérer, ou demander une dispense avec votre justificatif.</div>' : ''}</div>
-    ${pending ? '<div class="card"><p>Votre demande est signée. Le service RH la transmet à la mutuelle : vous n\'avez plus rien à faire.</p></div>' : `<div class="card"><h2>${m.status === 'adherent' ? 'Ma situation change' : m.status === 'dispense' ? 'Je change d\'avis' : 'Ma réponse'}</h2>
-      <div class="tabs">${m.status !== 'adherent' ? '<button type="button" data-mk="affiliation">J\'adhère</button>' : ''}<button type="button" class="${m.status !== 'adherent' ? 'ghost' : ''}" data-mk="dispense">Je demande une dispense</button></div>
-      <form id="mf"></form></div>`}`;
-  $('#mnotice')?.addEventListener('click', () => download('/api/mutuelle/notice', 'notice-mutuelle.pdf').catch((e) => toast(e.message)));
-  v.querySelectorAll('[data-mdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.mdoc}/file`, 'mutuelle.pdf').catch((e) => toast(e.message))));
-  if (pending) return;
-  const form = $('#mf');
+          <span class="row">${r.document_id ? `<button class="ghost small" data-mdoss="${r.id}">Dossier complet (PDF)</button>` : ''}</span></div>`).join('') || '<p class="muted small">Aucune demande pour le moment.</p>'}
+      ${m.status === 'a_traiter' ? `<div class="alert medium">La mutuelle d'entreprise est obligatoire, sauf cas de dispense prévus par la loi${i.regime_start ? ` (mise en place le ${fr(i.regime_start)})` : ''}. Choisissez ci-dessous : adhérer, ou demander une dispense avec votre justificatif.</div>` : ''}</div>
+    ${mutuelleInfoCard(i)}
+    ${mutuelleDocsCard(i.documents, false)}
+    <div class="card"><h2>Mes démarches</h2>
+      <div class="tabs">${!pending && m.status !== 'adherent' ? '<button type="button" data-mk="affiliation">J\'adhère</button>' : ''}${!pending ? `<button type="button" class="ghost" data-mk="dispense">${m.status === 'adherent' ? 'Ma situation change : dispense' : 'Je demande une dispense'}</button>` : ''}
+        ${m.status === 'adherent' ? '<button type="button" class="ghost" data-mk="resiliation">Résilier ma mutuelle personnelle</button><button type="button" class="ghost" id="mattest">Attestation d\'affiliation</button>' : ''}</div>
+      ${pending ? '<p>Votre demande est signée : le service RH la transmet à la mutuelle.</p>' : ''}
+      <form id="mf"></form></div>`;
+  bindMutuelleDocs(v, () => viewMutuelle(v));
+  v.querySelectorAll('[data-mdoss]').forEach((b) => b.addEventListener('click', () => download(`/api/mutuelle/requests/${b.dataset.mdoss}/dossier.pdf`, 'mutuelle.pdf').catch((e) => toast(e.message))));
+  $('#mattest')?.addEventListener('click', async () => { try { const r = await api('POST', '/api/mutuelle/attestation'); toast('Attestation déposée dans votre coffre-fort'); download(`/api/documents/${r.document_id}/file`, 'attestation-mutuelle.pdf'); } catch (e) { toast(e.message); } });
+  const form = $('#mf'), p = m.prefill;
+  const opt = (arr, cur, empty) => `${empty ? `<option value="">${empty}</option>` : ''}${arr.map((x) => `<option ${cur === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}`;
   const show = (kind) => {
     v.querySelectorAll('[data-mk]').forEach((b) => b.classList.toggle('ghost', b.dataset.mk !== kind));
     form.dataset.kind = kind;
-    form.innerHTML = kind === 'affiliation' ? `
-      ${m.status === 'dispense' ? '<p class="small">Vous étiez dispensé(e) : vous pouvez adhérer à tout moment. Votre dispense prendra fin.</p>' : ''}
-      <div class="grid"><label>Date d'effet<input type="date" name="effective_date" value="${m.default_effective}" required></label>
-        ${m.info.formulas.length ? `<label>Formule<select name="formula">${m.info.formulas.map((f) => `<option>${esc(f.label)}</option>`).join('')}</select></label>` : ''}</div>
-      <h3>Ayants droit à couvrir <small class="muted">(facultatif, selon la formule)</small></h3><div id="mben"></div>
-      <button type="button" class="ghost small" id="maddb">+ Ajouter un ayant droit</button>
-      <label>Commentaire<input name="comment" maxlength="500"></label>
-      <button type="submit">Continuer vers la signature</button>`
-      : `${m.status === 'adherent' ? '<p class="small">En cours de contrat, une dispense n\'est possible que si votre situation change (par exemple : complémentaire santé solidaire, couverture par la mutuelle obligatoire de votre conjoint).</p>' : ''}
+    if (kind === 'affiliation') {
+      const ch = (k) => i.champs.includes(k);
+      form.innerHTML = `${m.status === 'dispense' ? '<p class="small">Vous étiez dispensé(e) : vous pouvez adhérer à tout moment. Votre dispense prendra fin.</p>' : ''}
+        <div class="grid"><label>Date d'effet<input type="date" name="effective_date" value="${m.default_effective}" required></label>
+          ${i.formulas.length ? `<label>Couverture<select name="formula">${i.formulas.map((f) => `<option value="${esc(f.label)}">${esc(f.label)}${f.cost ? ` (${esc(f.cost)})` : ''}</option>`).join('')}</select></label>` : ''}
+          ${i.options.length ? `<label>Option facultative à ma charge<select name="option"><option value="">Aucune</option>${i.options.map((f) => `<option value="${esc(f.label)}">${esc(f.label)}${f.cost ? ` (${esc(f.cost)})` : ''}</option>`).join('')}</select></label>` : ''}</div>
+        <h3>Mes informations pour la mutuelle</h3><div class="grid">
+          <label>Nom de naissance<input data-i="birth_name" value="${esc(p.birth_name)}"></label><label>Date de naissance<input type="date" data-i="birth_date" value="${esc(p.birth_date)}"></label>
+          ${ch('nir') ? `<label>N° de sécurité sociale<input data-i="nir" value="${esc(p.nir)}" required inputmode="numeric" placeholder="2 95 01 97 411 001 23"></label>` : ''}
+          ${ch('adresse') ? `<label>Adresse<input data-i="adresse" value="${esc(p.adresse)}" required></label><label>Code postal<input data-i="cp" value="${esc(p.cp)}" required></label><label>Ville<input data-i="ville" value="${esc(p.ville)}" required></label>` : ''}
+          ${ch('telephone') ? `<label>Téléphone<input data-i="telephone" value="${esc(p.telephone)}"></label>` : ''}${ch('email') ? `<label>E-mail<input type="email" data-i="email" value="${esc(p.email)}"></label>` : ''}
+          ${ch('situation') ? `<label>Situation familiale<select data-i="situation" required>${opt(m.situations, '', '—')}</select></label>` : ''}
+          ${ch('csp') ? `<label>Catégorie socioprofessionnelle<select data-i="csp" required>${opt(m.csp, '', '—')}</select></label>` : ''}
+          ${ch('enfants') ? '<label>Enfants à charge<input type="number" min="0" max="20" data-i="enfants"></label>' : ''}</div>
+        <h3>Ayants droit à couvrir <small class="muted">(cotisation à votre charge, selon la couverture)</small></h3><div id="mben"></div>
+        <button type="button" class="ghost small" id="maddb">+ Ajouter un ayant droit</button>
+        ${m.pieces.length ? `<h3>Pièces à joindre</h3><p class="small muted">PDF ou photo. Vous pourrez aussi les remettre plus tard au service RH.</p>${m.pieces.map((pc) => `<label class="mpiece">${esc(pc.label)} <small class="muted">${esc(pc.when_label)}</small><input type="file" accept="application/pdf,image/jpeg,image/png" data-piece="${pc.index}"></label>`).join('')}` : ''}
+        ${i.regles ? `<p class="small muted prewrap">${esc(i.regles)}</p>` : ''}
+        <label>Commentaire<input name="comment" maxlength="500"></label>
+        <button type="submit">Continuer vers la signature</button>`;
+      $('#maddb').addEventListener('click', () => $('#mben').insertAdjacentHTML('beforeend', `<div class="grid mbrow"><label>Lien<select data-b="relation">${Object.entries(m.relations).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Nom<input data-b="last_name" required maxlength="60"></label><label>Prénom<input data-b="first_name" required maxlength="60"></label><label>Né(e) le<input type="date" data-b="birth_date"></label>
+        <label>Profession (CSP)<select data-b="csp">${opt(m.csp, '', '—')}</select></label><label>N° de sécurité sociale<input data-b="nir" inputmode="numeric"></label></div>`));
+    } else if (kind === 'dispense') {
+      form.innerHTML = `${m.status === 'adherent' ? '<p class="small">En cours de contrat, une dispense n\'est possible que si votre situation change (par exemple : complémentaire santé solidaire, couverture par la mutuelle obligatoire de votre conjoint).</p>' : ''}
       <fieldset class="mcases"><legend>Mon cas</legend>${m.cases.map((c) => `<label class="mcase ${c.unavailable ? 'off' : ''}"><input type="radio" name="dispense_case" value="${c.key}" ${c.unavailable ? 'disabled' : ''} required>
         <span>${esc(c.label)}<small class="muted">${esc(c.ref)}${c.proof ? ' · justificatif obligatoire' : ' · sans justificatif'}${c.annual ? ' · à renouveler chaque année' : ''}${c.unavailable ? `<br>${esc(c.unavailable)}` : ''}</small></span></label>`).join('')}</fieldset>
       <div class="grid"><label id="muntil" hidden><span></span><input type="date" name="coverage_until"></label>
         <label>Organisme qui vous couvre déjà (facultatif)<input name="organisme_autre" maxlength="120"></label>
         <label id="mproof" hidden>Justificatif (PDF ou photo)<input type="file" name="proof" accept="application/pdf,image/jpeg,image/png"></label></div>
       <label>Commentaire<input name="comment" maxlength="500"></label>
-      <p class="small muted">En demandant une dispense, vous renoncez à la participation de l'employeur. Vous pourrez adhérer à tout moment.</p>
+      <p class="small muted">En demandant une dispense, vous renoncez aux remboursements du régime, à la part patronale, à la portabilité en cas de chômage et au maintien des garanties de la loi Evin. Vous pourrez adhérer à tout moment.</p>
       <button type="submit">Continuer vers la signature</button>`;
-    if (kind === 'affiliation') {
-      $('#maddb').addEventListener('click', () => $('#mben').insertAdjacentHTML('beforeend', `<div class="grid mbrow"><label>Lien<select data-b="relation">${Object.entries(m.relations).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
-        <label>Prénom<input data-b="first_name" required maxlength="60"></label><label>Nom<input data-b="last_name" required maxlength="60"></label><label>Né(e) le<input type="date" data-b="birth_date"></label></div>`));
-    } else {
       form.querySelectorAll('[name=dispense_case]').forEach((r) => r.addEventListener('change', () => {
         const c = m.cases.find((x) => x.key === r.value);
         $('#muntil').hidden = !c.until; $('#muntil span').textContent = c.until || ''; form.coverage_until.required = Boolean(c.until);
         $('#mproof').hidden = !c.proof; form.proof.required = c.proof;
       }));
+    } else {
+      form.innerHTML = `<p class="small">ZotRH prépare la lettre de résiliation de votre mutuelle personnelle : l'adhésion à une mutuelle collective obligatoire permet de la résilier à tout moment. Joignez-y l'attestation d'affiliation (bouton ci-dessus).</p>
+        <div class="grid"><label>Ma mutuelle personnelle<input name="organisme" required maxlength="120"></label><label>Son adresse<input name="adresse_organisme" maxlength="200"></label>
+          <label>N° de contrat<input name="contrat" maxlength="60"></label><label>Date de fin souhaitée<input type="date" name="date_effet" value="${today()}"></label>
+          <label>Motif<select name="motif"><option value="collective">Adhésion à la mutuelle collective obligatoire</option><option value="chatel">Résiliation après un an d'adhésion</option><option value="echeance">Échéance annuelle</option></select></label></div>
+        <button type="submit">Préparer ma lettre</button>`;
     }
   };
   v.querySelectorAll('[data-mk]').forEach((b) => b.addEventListener('click', () => show(b.dataset.mk)));
-  show(m.status === 'adherent' ? 'dispense' : 'affiliation');
+  if (!pending && m.status !== 'adherent') show('affiliation');
+  else if (!pending) show('dispense');
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      const kind = form.dataset.kind, body = { kind };
-      for (const el of form.elements) if (el.name && el.type !== 'file' && el.value && !(el.type === 'radio' && !el.checked)) body[el.name] = el.value;
-      if (kind === 'affiliation') body.beneficiaries = [...form.querySelectorAll('.mbrow')].map((row) => Object.fromEntries([...row.querySelectorAll('[data-b]')].map((x) => [x.dataset.b, x.value])));
-      const r = await api('POST', '/api/mutuelle/requests', body);
-      const file = form.proof?.files?.[0];
-      if (r.needs_proof && file) {
-        const res = await fetch(`/api/mutuelle/requests/${r.id}/proof`, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
-        if (!res.ok) { const e = await res.json(); await api('DELETE', `/api/mutuelle/requests/${r.id}`); throw new Error(e.error); }
+      const kind = form.dataset.kind;
+      if (kind === 'resiliation') {
+        const r = await api('POST', '/api/mutuelle/resiliation', Object.fromEntries([...form.elements].filter((x) => x.name).map((x) => [x.name, x.value])));
+        toast('Lettre déposée dans votre coffre-fort : signez-la et envoyez-la en recommandé');
+        await download(`/api/documents/${r.document_id}/file`, 'resiliation-mutuelle.pdf');
+        return;
       }
+      const body = { kind };
+      for (const el of form.elements) if (el.name && el.type !== 'file' && el.value && !(el.type === 'radio' && !el.checked)) body[el.name] = el.value;
+      if (kind === 'affiliation') {
+        body.infos = Object.fromEntries([...form.querySelectorAll('[data-i]')].map((x) => [x.dataset.i, x.value]));
+        body.beneficiaries = [...form.querySelectorAll('.mbrow')].map((row) => Object.fromEntries([...row.querySelectorAll('[data-b]')].map((x) => [x.dataset.b, x.value])));
+      }
+      const r = await api('POST', '/api/mutuelle/requests', body);
+      const put = async (url, file) => { const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file }); if (!res.ok) throw new Error((await res.json()).error); };
+      try {
+        const proof = form.proof?.files?.[0];
+        if (r.needs_proof && proof) await put(`/api/mutuelle/requests/${r.id}/proof`, proof);
+        for (const inp of form.querySelectorAll('[data-piece]')) if (inp.files[0]) await put(`/api/mutuelle/requests/${r.id}/pieces/${inp.dataset.piece}`, inp.files[0]);
+      } catch (e) { await api('DELETE', `/api/mutuelle/requests/${r.id}`); throw e; }
       mutuelleSign(v, r.id, kind);
     } catch (e) { toast(e.message); } finally { btn.disabled = false; }
   });
@@ -1874,49 +1922,87 @@ function mutuelleSign(v, id, kind) {
   document.body.appendChild(box);
   box.querySelector('#mcx').addEventListener('click', async () => { box.remove(); await api('DELETE', `/api/mutuelle/requests/${id}`).catch(() => {}); });
   onSubmit(box.querySelector('#msg'), async (d) => {
-    await api('POST', `/api/mutuelle/requests/${id}/sign`, d);
-    box.remove(); toast('Demande signée : le service RH est prévenu. Une copie est dans votre coffre-fort.'); viewMutuelle(v);
+    const r = await api('POST', `/api/mutuelle/requests/${id}/sign`, d);
+    box.remove();
+    if (r.missing?.length) alert(`Demande signée. Pièces encore à remettre au service RH :\n\n- ${r.missing.join('\n- ')}`);
+    else toast('Demande signée : le service RH est prévenu. Une copie est dans votre coffre-fort.');
+    viewMutuelle(v);
   });
 }
 
 async function viewMutuelleRh(v) {
   const a = await api('GET', '/api/mutuelle/admin');
-  const s = a.settings, f = s.formulas || [];
+  const s = a.settings, f = s.formulas || [], o = s.options || [], pc = s.pieces || [];
   setBadge('nb-mut', a.to_transmit.length);
+  const rows = (n, arr, name, ph) => [...Array(n).keys()].map((k) => `<div class="grid"><label>${name} ${k + 1}<input data-${name === 'Couverture' ? 'fl' : 'ol'}="${k}" value="${esc(arr[k]?.label || '')}" maxlength="80" placeholder="${ph[k] || ''}"></label><label>Coût ou précision<input data-${name === 'Couverture' ? 'fc' : 'oc'}="${k}" value="${esc(arr[k]?.cost || '')}" maxlength="80"></label></div>`).join('');
   v.innerHTML = `<h1>Mutuelle</h1>
     <div class="card"><h2>À transmettre à la mutuelle (${a.to_transmit.length})</h2>
-      ${a.to_transmit.map((r) => `<div class="absent"><span><strong>${esc(r.last_name)} ${esc(r.first_name)}</strong> — ${r.kind === 'affiliation' ? `affiliation au ${fr(r.effective_date)}${r.formula ? `, formule ${esc(r.formula)}` : ''}` : `dispense : ${esc(r.case_label)}`}
-          <small class="muted">signée le ${fr(r.submitted_at)}${r.beneficiaries.length ? ` · ayants droit : ${r.beneficiaries.map((b) => `${esc(b.first_name)} ${esc(b.last_name)}${b.birth_date ? ` (${fr(b.birth_date)})` : ''}`).join(', ')}` : ''}${r.organisme_autre ? ` · couvert par ${esc(r.organisme_autre)}` : ''}${r.coverage_until ? ` · jusqu'au ${fr(r.coverage_until)}` : ''}${r.comment ? ` · « ${esc(r.comment)} »` : ''}</small></span>
-        <span class="row"><button class="ghost small" data-mdoc="${r.document_id}">Demande signée</button>${r.proof_document_id ? `<button class="ghost small" data-mdoc="${r.proof_document_id}">Justificatif</button>` : ''}<button class="small" data-mtx="${r.id}">Marquer transmis</button></span></div>`).join('') || '<p class="muted">Rien à transmettre.</p>'}
-      ${a.to_transmit.length && s.transmission_email ? `<p class="small">Envoyez les documents à <a href="mailto:${esc(s.transmission_email)}">${esc(s.transmission_email)}</a> (ou déposez-les sur l'espace entreprise de la mutuelle), puis cliquez sur « Marquer transmis ».</p>` : ''}</div>
-    <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th><th>À faire</th></tr></thead><tbody>
-      ${a.rows.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
-        <td><small>${e.request ? `${e.request.kind === 'dispense' ? esc(e.request.case_label) : 'Demande d\'affiliation'} · ${MUT_REQ[e.request.status]}${e.request.valid_until ? ` · jusqu'au ${fr(e.request.valid_until)}` : ''}` : '—'}</small></td>
-        <td>${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal;min-width:180px">⚠ ${esc(x)}</small>`).join('')}</td></tr>`).join('')}</tbody></table></div>
-      <p class="notice">Une dispense n'est valable qu'avec une demande écrite du salarié et, selon le cas, un justificatif. ZotRH signale les justificatifs à renouveler chaque année et les dispenses arrivées à échéance.</p></div>
+      ${a.to_transmit.map((r) => `<div class="absent"><span><strong>${esc(r.last_name)} ${esc(r.first_name)}</strong> — ${r.kind === 'affiliation' ? `affiliation au ${fr(r.effective_date)}${r.formula ? `, ${esc(r.formula)}` : ''}${r.option ? `, option ${esc(r.option)}` : ''}` : `dispense : ${esc(r.case_label)}`}
+          <small class="muted">signée le ${fr(r.submitted_at)}${r.beneficiaries.length ? ` · ayants droit : ${r.beneficiaries.map((b) => `${esc(b.first_name)} ${esc(b.last_name)}`).join(', ')}` : ''}${r.organisme_autre ? ` · couvert par ${esc(r.organisme_autre)}` : ''}${r.kind === 'affiliation' ? ` · ${r.pieces_count} pièce(s) jointe(s)` : ''}${r.comment ? ` · « ${esc(r.comment)} »` : ''}</small>
+          ${r.missing.length ? `<small class="warn-t" style="display:block;white-space:normal">⚠ Pièces manquantes : ${esc(r.missing.join(', '))}</small>` : ''}</span>
+        <span class="row"><button class="ghost small" data-mdoss="${r.id}">Dossier complet (PDF)</button><button class="small" data-mtx="${r.id}">Marquer transmis</button></span></div>`).join('') || '<p class="muted">Rien à transmettre.</p>'}
+      ${a.to_transmit.length && s.transmission_email ? `<p class="small">Envoyez chaque dossier complet à <a href="mailto:${esc(s.transmission_email)}">${esc(s.transmission_email)}</a> (ou sur l'espace entreprise de la mutuelle), puis cliquez sur « Marquer transmis ».</p>` : ''}</div>
+    <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th></tr></thead><tbody>
+      ${a.rows.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(x)}</small>`).join('')}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
+        <td><small>${e.request ? `${e.request.kind === 'dispense' ? esc(e.request.case_label) : 'Demande d\'affiliation'} · ${MUT_REQ[e.request.status]}${e.request.valid_until ? ` · jusqu'au ${fr(e.request.valid_until)}` : ''}` : '—'}</small></td></tr>`).join('')}</tbody></table></div></div>
+    ${mutuelleDocsCard(a.documents, true, `
+      <form id="mdocf" class="grid" style="margin-top:12px"><label>Type<select name="type">${Object.entries(a.doc_types).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+        <label>Titre<input name="title" maxlength="150" placeholder="ex. Tableau des garanties 2026"></label><label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
+        <label class="row small"><input type="checkbox" name="visible" checked style="width:auto"> Visible des salariés</label>
+        <label class="row small"><input type="checkbox" name="ack" style="width:auto"> Demander un accusé de réception</label><div><button type="submit">Déposer</button></div></form>
+      <p class="small muted">Ex. : notice d'information et tableau des garanties (visibles), lettre d'information (accusé de réception demandé à chaque salarié), DUE, contrat collectif et devoir de conseil (réservés au service RH ou visibles selon votre choix).</p>`)}
     <div class="card"><h2>Fiche de la mutuelle</h2>
       <form id="msf"><div class="grid"><label>Organisme<input name="organisme" value="${esc(s.organisme || '')}" maxlength="120"></label><label>N° de contrat<input name="contrat" value="${esc(s.contrat || '')}" maxlength="60"></label>
+        <label>Mise en place le<input type="date" name="regime_start" value="${esc(s.regime_start || '')}"></label>
+        <label>Mise en place par<select name="regime_acte"><option value="due" ${s.regime_acte === 'due' ? 'selected' : ''}>Décision unilatérale de l'employeur (DUE)</option><option value="accord" ${s.regime_acte === 'accord' ? 'selected' : ''}>Accord collectif ou référendum</option></select></label>
         <label>Téléphone<input name="contact_phone" value="${esc(s.contact_phone || '')}" maxlength="40"></label><label>E-mail (salariés)<input name="contact_email" value="${esc(s.contact_email || '')}" maxlength="120"></label>
         <label>Espace adhérent (https://…)<input name="site_url" value="${esc(s.site_url || '')}" maxlength="300"></label><label>E-mail de transmission des dossiers<input name="transmission_email" value="${esc(s.transmission_email || '')}" maxlength="120"></label></div>
-        <label>Garanties (résumé affiché aux salariés)<textarea name="garanties" rows="4" maxlength="3000">${esc(s.garanties || '')}</textarea></label>
-        <h3>Formules</h3>${[0, 1, 2].map((i) => `<div class="grid"><label>Formule ${i + 1}<input data-fl="${i}" value="${esc(f[i]?.label || '')}" maxlength="80" placeholder="${['Salarié seul', 'Duo', 'Famille'][i]}"></label><label>Coût ou précision<input data-fc="${i}" value="${esc(f[i]?.cost || '')}" maxlength="80" placeholder="ex. +25 € par mois à votre charge"></label></div>`).join('')}
-        <h3>Dispenses prévues par l'acte de mise en place <small class="muted">(décision unilatérale ou accord)</small></h3>
+        <label>Garanties (résumé affiché aux salariés)<textarea name="garanties" rows="5" maxlength="4000">${esc(s.garanties || '')}</textarea></label>
+        <h3>Couvertures</h3>${rows(4, f, 'Couverture', ['Salarié seul', 'Duo : salarié + conjoint', 'Duo : salarié + un enfant', 'Famille'])}
+        <h3>Options facultatives <small class="muted">(un seul choix, à la charge du salarié)</small></h3>${rows(3, o, 'Option', [])}
+        <label>Règles de changement de niveau<textarea name="regles" rows="2" maxlength="1500" placeholder="ex. Engagement de 12 mois ; changement au 1er janvier, demande avant le 31 octobre.">${esc(s.regles || '')}</textarea></label>
+        <h3>Informations demandées par la mutuelle</h3><div class="row">${Object.entries(a.champs_labels).map(([k, l]) => `<label class="row small"><input type="checkbox" data-champ="${k}" ${s.champs.includes(k) ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}</div>
+        <h3>Pièces à joindre à l'adhésion</h3>${[...Array(7).keys()].map((k) => `<div class="grid"><label>Pièce ${k + 1}<input data-pl="${k}" value="${esc(pc[k]?.label || '')}" maxlength="120" placeholder="${["Pièce d'identité", 'Attestation de sécurité sociale (moins de 3 mois)', 'Relevé d\'identité bancaire', 'Livret de famille', 'Certificat de scolarité (18-26 ans)', 'Mandat SEPA', 'Justificatif du lien avec le conjoint'][k]}"></label>
+          <label>Demandée<select data-pw="${k}">${Object.entries(a.piece_when).map(([w, l]) => `<option value="${w}" ${(pc[k]?.when || 'toujours') === w ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>`).join('')}
+        <h3>Dispenses prévues par l'acte de mise en place</h3>
         ${a.acte_cases.map((c) => `<label class="row small"><input type="checkbox" data-acte="${c.key}" ${s.dispenses_acte.includes(c.key) ? 'checked' : ''} style="width:auto"> ${esc(c.label)}</label>`).join('')}
-        <p class="small muted">Les autres cas (C2S, contrat individuel en cours, mutuelle du conjoint, plusieurs employeurs, CDD de 3 mois maximum) sont ouverts de droit.</p>
+        <p class="small muted">Les autres cas (loi Evin si mise en place par DUE, C2S, contrat individuel en cours, couverture collective du conjoint, plusieurs employeurs, CDD de 3 mois maximum) sont ouverts de droit.</p>
         <button type="submit">Enregistrer la fiche</button></form>
-      <div class="absent" style="margin-top:12px"><span><strong>Notice d'information</strong> ${a.info.notice ? `: ${esc(a.info.notice.title)}, déposée le ${fr(a.info.notice.uploaded_at)}` : ': aucune'}</span>
-        <label class="ghost-file"><input type="file" id="mnf" accept="application/pdf" hidden><span class="btnlike">${a.info.notice ? 'Remplacer' : 'Déposer la notice (PDF)'}</span></label></div>
       <p class="small muted">La cotisation et la part employeur se règlent dans Paie › Bulletins de paie › Paramètres de paie${a.info.cotisation_cents != null ? ` (actuellement ${euros(a.info.cotisation_cents)}, dont ${num(a.info.employer_pct)} % employeur)` : ''}.</p></div>`;
-  v.querySelectorAll('[data-mdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.mdoc}/file`, 'mutuelle.pdf').catch((e) => toast(e.message))));
+  bindMutuelleDocs(v, () => viewMutuelleRh(v));
+  v.querySelectorAll('[data-mdoss]').forEach((b) => b.addEventListener('click', () => download(`/api/mutuelle/requests/${b.dataset.mdoss}/dossier.pdf`, 'mutuelle.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mtx]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/mutuelle/requests/${b.dataset.mtx}/transmitted`); toast('Marqué transmis'); viewMutuelleRh(v); }));
-  onSubmit($('#msf'), async (d) => {
-    d.formulas = [0, 1, 2].map((i) => ({ label: $(`[data-fl="${i}"]`).value, cost: $(`[data-fc="${i}"]`).value })).filter((x) => x.label.trim());
-    d.dispenses_acte = [...v.querySelectorAll('[data-acte]')].filter((x) => x.checked).map((x) => x.dataset.acte);
-    await api('PUT', '/api/mutuelle/settings', d); toast('Fiche enregistrée'); viewMutuelleRh(v);
+  const upload = async (file, params) => {
+    const res = await fetch(`/api/mutuelle/documents?${new URLSearchParams(params)}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
+    if (!res.ok) throw new Error((await res.json()).error);
+    toast('Document déposé'); viewMutuelleRh(v);
+  };
+  $('#mdocf').addEventListener('submit', (ev) => {
+    ev.preventDefault(); const el = ev.target.elements;
+    upload(el.file.files[0], { type: el.type.value, title: el.title.value, visible: el.visible.checked ? '1' : '0', ack: el.ack.checked ? '1' : '0' }).catch((e) => toast(e.message));
   });
-  $('#mnf').addEventListener('change', async (ev) => {
-    const file = ev.target.files[0]; if (!file) return;
-    try { const res = await fetch(`/api/mutuelle/notice?title=${encodeURIComponent(file.name.replace(/\.pdf$/i, ''))}`, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Notice déposée'); viewMutuelleRh(v); } catch (e) { toast(e.message); }
+  v.querySelectorAll('[data-mrep]').forEach((inp) => inp.addEventListener('change', () => {
+    const file = inp.files[0]; if (!file) return;
+    upload(file, { type: inp.dataset.type, title: inp.dataset.title, visible: inp.dataset.vis, ack: inp.dataset.ack, replace: inp.dataset.mrep }).catch((e) => toast(e.message));
+  }));
+  v.querySelectorAll('[data-march]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Retirer ce document ? Les accusés de réception restent conservés.')) return;
+    await api('DELETE', `/api/mutuelle/documents/${b.dataset.march}`); viewMutuelleRh(v);
+  }));
+  v.querySelectorAll('[data-macks]').forEach((b) => b.addEventListener('click', async () => {
+    const l = await api('GET', `/api/mutuelle/documents/${b.dataset.macks}/acks`);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Accusés de réception</h2>${l.map((x) => `<div class="absent"><span>${esc(x.name)}</span>${x.at ? `<span class="pill ok">${dateTime(x.at)}</span>` : '<span class="pill bad">pas encore</span>'}</div>`).join('')}<button type="button" class="ghost" id="cx">Fermer</button></div>`;
+    document.body.appendChild(box); box.querySelector('#cx').addEventListener('click', () => box.remove());
+  }));
+  onSubmit($('#msf'), async (d) => {
+    d.formulas = [0, 1, 2, 3].map((k) => ({ label: $(`[data-fl="${k}"]`).value, cost: $(`[data-fc="${k}"]`).value })).filter((x) => x.label.trim());
+    d.options = [0, 1, 2].map((k) => ({ label: $(`[data-ol="${k}"]`).value, cost: $(`[data-oc="${k}"]`).value })).filter((x) => x.label.trim());
+    d.pieces = [...Array(7).keys()].map((k) => ({ label: $(`[data-pl="${k}"]`).value, when: $(`[data-pw="${k}"]`).value })).filter((x) => x.label.trim());
+    d.champs = [...v.querySelectorAll('[data-champ]')].filter((x) => x.checked).map((x) => x.dataset.champ);
+    d.dispenses_acte = [...v.querySelectorAll('[data-acte]')].filter((x) => x.checked).map((x) => x.dataset.acte);
+    d.regime_start = d.regime_start || '';
+    await api('PUT', '/api/mutuelle/settings', d); toast('Fiche enregistrée'); viewMutuelleRh(v);
   });
 }
 

@@ -512,6 +512,8 @@ function migrate(db) {
   add('employees', 'punch_mode_override', 'TEXT'); // exception individuelle : 'free' ou 'validation' (vide = règle de l'entreprise)
   add('employees', 'overtime_mode_override', 'TEXT'); // exception individuelle : 'pay' ou 'rcc'
   add('employees', 'rcc_since', 'TEXT'); // début du repos compensateur pour une exception individuelle
+  // Ancienne notice unique de mutuelle : rejoint la bibliothèque de documents de la mutuelle
+  db.exec(`UPDATE company_files SET category = 'mutuelle_doc', meta = '{"type":"notice","ack":false,"visible":true}' WHERE category = 'mutuelle_notice'`);
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
