@@ -1324,7 +1324,7 @@ async function viewOrg(v) {
       <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(me.email || '')}" placeholder="prenom.nom@entreprise.re"></label>
       <label>Qui voit mes coordonnées ?<select name="contact_visibility">
-        ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Seulement moi et l\'administrateur']]
+        ${[['all', 'Mes collègues, y compris sur l’organigramme PDF'], ['app', 'Mes collègues dans ZotRH seulement (pas sur le PDF)'], ['none', 'Seulement moi et l\'administrateur']]
     .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
   $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
@@ -1626,7 +1626,8 @@ function employeeForm(e, sites, emps = []) {
       <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
       <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
-      <label>Coordonnées visibles<select name="contact_visibility">${[['all', 'Partout'], ['app', 'Dans ZotRH, pas au téléchargement'], ['none', 'Service RH uniquement']].map(([k, l]) => `<option value="${k}" ${k === x.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Qui voit son téléphone et son e-mail pro ?<select name="contact_visibility">${[['all', 'Ses collègues, y compris sur l’organigramme PDF'], ['app', 'Ses collègues dans ZotRH seulement (pas sur le PDF)'], ['none', 'Seulement lui/elle et l’administrateur']].map(([k, l]) => `<option value="${k}" ${k === x.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <small class="muted">L'annuaire et l'organigramme montrent les coordonnées pro aux collègues. Le PDF de l'organigramme peut circuler hors de ZotRH. Le salarié peut changer ce choix lui-même.</small></label>
     </div>
     <div class="row small">
       <label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label>
