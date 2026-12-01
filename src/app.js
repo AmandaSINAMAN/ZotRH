@@ -35,6 +35,7 @@ const planningFixe = require('./routes/planningfixe');
 const profil = require('./routes/profil');
 const materiel = require('./routes/materiel');
 const varsuivi = require('./routes/variables');
+const etablissements = require('./routes/etablissements');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1730,6 +1731,7 @@ function createApp(db, opts = {}) {
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
   paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });
 
+  etablissements.register(app, { q, auth, role, audit, bad, HttpError, fetchImpl });
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
   const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod });
 

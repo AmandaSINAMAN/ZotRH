@@ -2379,8 +2379,10 @@ async function viewSettings(v) {
     <div class="card"><h2>Sites</h2><div class="table-wrap"><table><thead><tr><th>Site</th><th>SIRET</th><th>Adresse</th><th class="num">Rayon</th><th></th></tr></thead>
       <tbody>${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.siret || '—')}</td><td>${esc(s.address || '')}</td><td class="num">${s.radius_m} m</td><td class="row"><button class="ghost small" data-qr="${s.id}">Affiche QR</button><button class="ghost small" data-semp="${s.id}" data-sname="${esc(s.name)}">Salariés rattachés</button><button class="ghost small" data-rot="${s.id}">Nouveau QR</button><button class="ghost small" data-del="${s.id}">Supprimer</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun site</td></tr>'}</tbody></table></div>
       <div id="sempbox"></div>
-      <label style="max-width:640px">Badgeage sur un site auquel le salarié n'est pas rattaché<select id="posite">
-        ${[['own', 'Refusé : chacun badge sur son ou ses sites'], ['validate', 'Accepté, signalé au responsable pour vérification'], ['all', 'Libre sur tous les sites']].map(([k, l]) => `<option value="${k}" ${c.punch_other_site === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="row" style="margin:10px 0"><button type="button" class="secondary" id="sdisc">Retrouver les établissements de l'entreprise</button><span class="small muted">À partir du SIREN (début du SIRET du siège), dans l'annuaire officiel des entreprises : vous choisissez ceux à ajouter.</span></div>
+      <div id="sdiscbox"></div>
+      <fieldset class="rccq" id="posite"><legend>Badgeage sur un site auquel le salarié n'est pas rattaché</legend>
+        ${[['own', 'Chacun badge uniquement sur son ou ses sites'], ['validate', 'Signalé au responsable pour vérification'], ['all', 'Libre sur tous les sites']].map(([k, l]) => `<label class="mcase"><input type="radio" name="posite" value="${k}" ${(c.punch_other_site || 'own') === k ? 'checked' : ''}><span><strong>${l}</strong></span></label>`).join('')}</fieldset>
       <p class="small muted">Un salarié peut être rattaché à plusieurs sites (bouton « Salariés rattachés »). Sans aucun rattachement, il peut badger sur tous les sites. Un rendez-vous planifié hors site reste toujours accepté.</p>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
@@ -2389,7 +2391,7 @@ async function viewSettings(v) {
         <label>Latitude <small class="muted">(remplie automatiquement)</small><input name="lat" required inputmode="decimal" placeholder="-20.8957"></label>
         <label>Longitude <small class="muted">(remplie automatiquement)</small><input name="lng" required inputmode="decimal" placeholder="55.5492"></label>
         <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
-        <label>SIRET de l'établissement<input name="siret" inputmode="numeric" pattern="\d{14}" title="14 chiffres" data-allow-empty="1"></label>
+        <label>SIRET de l'établissement<input name="siret" inputmode="numeric" pattern="[0-9]{14}" maxlength="14" title="14 chiffres, sans espace" data-allow-empty="1"></label>
       </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
   if (c.bank_connect_available) {
     api('GET', '/api/bank/providers').then((list) => {
@@ -2452,6 +2454,24 @@ async function viewSettings(v) {
     }));
   }).catch(() => { $('#admins').remove(); });
   $('#posite').addEventListener('change', async (ev) => { try { await api('PUT', '/api/company', { punch_other_site: ev.target.value }); ME.company.punch_other_site = ev.target.value; toast('Réglage enregistré'); } catch (e) { toast(e.message); } });
+  $('#sdisc').addEventListener('click', async () => {
+    const box = $('#sdiscbox'); box.innerHTML = '<p class="muted small">Recherche dans l\'annuaire des entreprises…</p>';
+    try {
+      const d = await api('GET', '/api/sites/discover');
+      const fresh = d.establishments.filter((e) => !e.already);
+      box.innerHTML = `<div class="card inset"><h3>${esc(d.name)} — SIREN ${esc(d.siren.replace(/(\d{3})(?=\d)/g, '$1 '))}</h3>
+        <p class="small muted">${d.establishments.length} établissement(s) ouvert(s) trouvé(s) dans l'annuaire officiel des entreprises (données INSEE). Cochez ceux à ajouter comme sites de badgeage ; vous pourrez ensuite ajuster le nom et le rayon.</p>
+        ${d.establishments.map((e) => `<label class="pick"><input type="checkbox" value="${esc(e.siret)}" ${e.already ? 'disabled checked' : 'checked'}><span><strong>${esc(e.name)}</strong>${e.siege ? ' <span class="pill">siège</span>' : ''}${e.already ? ' <span class="pill ok">déjà ajouté</span>' : ''}
+          <small class="muted" style="display:block">SIRET ${esc(e.siret)} · ${esc(e.address)}${e.lat == null ? ' · position à retrouver depuis l\'adresse' : ''}</small></span></label>`).join('')}
+        ${d.open_count > d.establishments.length ? `<p class="small warn-t">L'annuaire indique ${d.open_count} établissements ouverts : ajoutez les autres à la main ci-dessous.</p>` : ''}
+        <div class="row">${fresh.length ? '<button type="button" id="sdiscadd">Ajouter les établissements cochés</button>' : '<span class="small muted">Tous les établissements sont déjà ajoutés.</span>'}<button type="button" class="ghost" id="sdiscx">Fermer</button></div></div>`;
+      $('#sdiscx').addEventListener('click', () => { box.innerHTML = ''; });
+      $('#sdiscadd')?.addEventListener('click', async () => {
+        const sirets = [...box.querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map((x) => x.value);
+        try { const r = await api('POST', '/api/sites/import', { sirets }); toast(`${r.created} site(s) ajouté(s)${r.skipped.length ? `, ${r.skipped.length} à ajouter à la main (adresse introuvable)` : ''}`); router(); } catch (e) { toast(e.message); }
+      });
+    } catch (e) { box.innerHTML = `<div class="alert medium">${esc(e.message)}</div>`; }
+  });
   v.querySelectorAll('[data-semp]').forEach((b) => b.addEventListener('click', async () => {
     const list = await api('GET', `/api/sites/${b.dataset.semp}/employees`);
     const box = $('#sempbox');
