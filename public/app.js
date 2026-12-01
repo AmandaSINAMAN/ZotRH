@@ -232,6 +232,11 @@ function viewAuth() {
       <p class="small"><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
     </section>
   </div>`;
+  api('GET', '/api/config').then((c) => {
+    if (c.signup) return;
+    v.querySelector('a[href="#/inscription"]')?.parentElement.remove();
+    if (signup) $('#f').outerHTML = '<p>La création d\'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.</p><p class="small"><a href="#/connexion">Se connecter</a></p>';
+  }).catch(() => {});
   onSubmit($('#f'), async (d) => {
     await api('POST', signup ? '/api/signup' : '/api/login', d);
     ME = null; location.hash = signup ? '#/parametres' : ''; router();

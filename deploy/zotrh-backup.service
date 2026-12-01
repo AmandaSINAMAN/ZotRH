@@ -1,0 +1,15 @@
+[Unit]
+Description=Sauvegarde chiffrée de ZotRH
+
+[Service]
+Type=oneshot
+User=zotrh
+Group=zotrh
+WorkingDirectory=/opt/zotrh
+EnvironmentFile=/etc/zotrh/zotrh.env
+ExecStart=/usr/bin/node scripts/backup.js
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zotrh /var/backups/zotrh
+UMask=0077

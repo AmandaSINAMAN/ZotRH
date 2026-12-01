@@ -1,0 +1,13 @@
+# Caddy obtient et renouvelle automatiquement le certificat HTTPS (Let's Encrypt).
+NOM_DE_DOMAINE {
+	encode gzip
+	request_body {
+		max_size 30MB
+	}
+	reverse_proxy 127.0.0.1:3000
+	log {
+		output file /var/log/caddy/zotrh.log {
+			roll_keep 10
+		}
+	}
+}

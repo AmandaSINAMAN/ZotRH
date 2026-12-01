@@ -55,6 +55,12 @@ function createApp(db, opts = {}) {
   const clock = opts.now || (() => new Date());
   const app = express();
   app.disable('x-powered-by');
+  const production = process.env.NODE_ENV === 'production';
+  // Derrière le serveur HTTPS (Caddy) de la même machine : vraie adresse IP et protocole du visiteur
+  if (process.env.TRUST_PROXY) app.set('trust proxy', 'loopback');
+  // Création d'espace entreprise : libre en développement ; en production, seulement pour le premier compte
+  // (installation dédiée à une structure), sauf si ZOTRH_OPEN_SIGNUP=1 (offre commerciale).
+  const signupOpen = () => opts.openSignup ?? (!production || process.env.ZOTRH_OPEN_SIGNUP === '1' || !db.prepare('SELECT 1 FROM companies LIMIT 1').get());
   app.use(express.json({ limit: '200kb' }));
   app.use(cookieParser());
   app.use((req, res, next) => {
@@ -63,6 +69,7 @@ function createApp(db, opts = {}) {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'same-origin',
       'Permissions-Policy': 'geolocation=(self), camera=(), microphone=()',
+      ...(production ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
     });
     next();
   });
@@ -109,7 +116,11 @@ function createApp(db, opts = {}) {
   const role = (...roles) => (req, res, next) =>
     roles.includes(req.user.role) ? next() : next(new HttpError(403, 'Accès réservé'));
 
+  app.get('/api/config', (req, res) => res.json({ signup: signupOpen() }));
+  app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.json({ ok: true }); });
+
   app.post('/api/signup', (req, res) => {
+    if (!signupOpen()) throw new HttpError(403, "La création d'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.");
     const { companyName, siret, firstName, lastName, email, password } = req.body || {};
     if (!companyName || !firstName || !lastName || !email) throw bad('Champs obligatoires manquants');
     if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');

@@ -16,6 +16,8 @@ npm test
 Démo : `admin@demo.re` / `demo-zotrh-2026` (RH) ; `kevin@demo.re` (salarié, même mot de passe).
 Node 22.13 ou plus récent est nécessaire (le module `node:sqlite` est utilisé).
 
+**Mise en ligne** (serveur en France, HTTPS, sauvegardes chiffrées chaque nuit, mises à jour avec retour arrière) : voir [docs/MISE-EN-LIGNE.md](docs/MISE-EN-LIGNE.md) et le dossier `deploy/`. En production, seul le premier compte peut créer un espace entreprise (`ZOTRH_OPEN_SIGNUP=1` pour l'offre multi-clients).
+
 ## Ce que fait la version 0.1
 
 | Module | Détail |

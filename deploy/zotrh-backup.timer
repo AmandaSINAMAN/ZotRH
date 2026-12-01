@@ -1,0 +1,11 @@
+[Unit]
+Description=Sauvegarde de ZotRH chaque nuit
+
+[Timer]
+# 2 h 30 à La Réunion (UTC+4)
+OnCalendar=*-*-* 22:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

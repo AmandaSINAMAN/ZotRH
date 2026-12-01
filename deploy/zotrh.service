@@ -1,0 +1,28 @@
+[Unit]
+Description=ZotRH
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zotrh
+Group=zotrh
+WorkingDirectory=/opt/zotrh
+EnvironmentFile=/etc/zotrh/zotrh.env
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+# Durcissement : le service ne peut écrire que dans ses données et ses sauvegardes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/zotrh /var/backups/zotrh
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
