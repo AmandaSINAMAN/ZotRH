@@ -1860,7 +1860,7 @@ async function viewPrepaPaie(v, period) {
   const statusLabel = { open: 'En cours', verified: 'Vérifié', sent: M.sent, received: M.received };
   const steps = [['Contrôler', 'points bloquants et écarts'], ['Compléter', 'primes, frais, commentaires'], ['Valider', 'chaque salarié puis le mois'], M.step];
   const stepIdx = d.status === 'open' ? (blocking.length ? 0 : checked < d.rows.length ? 2 : 2) : d.status === 'verified' ? 3 : 4;
-  const fmt = (i) => (K[i.kind].unit === '€' ? `${num(i.value)} €` : K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : '');
+  const fmt = (i) => (K[i.kind].unit === '€' || K[i.kind].unit === 'abo' ? `${num(i.value)} €` : K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : '');
   const rows = d.rows.filter((r) => PP_FILTER === 'all' || (PP_FILTER === 'todo' ? !r.checked : PP_FILTER === 'block' ? r.blockers.some((b) => b.level === 'bad') : r.items.length));
   const delta = (r) => (r.delta_hours == null || Math.abs(r.delta_hours) < 0.01 ? '' : `<small class="${Math.abs(r.delta_hours) >= 10 ? 'warn-t' : 'muted'}" title="Mois précédent : ${num(r.prev_hours)} h">${r.delta_hours > 0 ? '▲' : '▼'} ${num(Math.abs(r.delta_hours))} h</small>`);
   const abs = (r) => [['cp_days', 'CP'], ['maladie_days', 'maladie'], ['sans_solde_days', 'sans solde'], ['recup_days', 'récup.'], ['autre_days', 'autre']].filter(([k]) => r[k]).map(([k, l]) => `${num(r[k])} j ${l}`).join(' · ') || '—';
@@ -1942,8 +1942,10 @@ async function payItemsPanel(box, after) {
   const d = await api('GET', '/api/payitems');
   const T = d.treatments, C = d.categories;
   const UNIT = { '€': 'montant en €', h: 'heures', nb: 'nombre', km: 'kilomètres', j: 'jours' };
+  const UNIT_ALL = { ...UNIT, abo: "prix de l'abonnement en €" };
   const row = (it) => `<label class="pi-row ${it.enabled ? 'on' : ''}"><input type="checkbox" data-pi="${esc(it.code)}" ${it.enabled ? 'checked' : ''}>
-    <span class="pi-main"><strong>${esc(it.label)}</strong>${it.custom ? ' <span class="pill">créé par vous</span>' : ''}<small class="muted">${esc(T[it.treatment])}${it.unit ? ` · saisie en ${UNIT[it.unit]}` : ''}${it.note ? ` · ${esc(it.note)}` : ''}</small></span>
+    <span class="pi-main"><strong>${esc(it.label)}</strong>${it.custom ? ' <span class="pill">créé par vous</span>' : ''}<small class="muted">${esc(T[it.treatment])}${it.unit ? ` · saisie en ${UNIT_ALL[it.unit]}` : ''}${it.note ? ` · ${esc(it.note)}` : ''}</small></span>
+    ${it.unit === 'abo' ? `<span class="pi-param">prise en charge <input type="number" min="50" max="100" data-rate="${esc(it.code)}" value="${it.rate_pct ?? 50}"> %</span>` : ''}
     ${it.unit === 'h' && it.treatment !== 'info' ? `<span class="pi-param">majoration <input type="number" min="0" max="300" data-rate="${esc(it.code)}" value="${it.rate_pct ?? ''}"> %</span>` : ''}
     ${it.unit === 'nb' && it.treatment !== 'tr' ? `<span class="pi-param">montant unitaire <input inputmode="decimal" data-uv="${esc(it.code)}" value="${it.unit_value ?? ''}" placeholder="€"> €</span>` : ''}</label>`;
   box.innerHTML = `<p class="small">Cochez les éléments qui existent dans votre entreprise (convention collective, accords, usages) : seuls ceux-là sont proposés dans « Détail / ajouter ». Le traitement indique comment l'élément est calculé sur le bulletin quand la paie est faite dans ZotRH.</p>
@@ -1954,7 +1956,7 @@ async function payItemsPanel(box, after) {
       <label>Saisie en<select name="unit">${Object.entries(UNIT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
       <div><button type="submit" class="ghost">Ajouter à la liste</button></div></form>
     <button type="button" id="pisave">Enregistrer les éléments de paie</button>
-    <p class="notice">Un doute sur le traitement d'un élément (soumis ou non, plafonds d'exonération) ? Demandez à votre gestionnaire de paie ou à l'Urssaf. Les plafonds d'exonération (panier, télétravail, transport) sont à respecter : au-delà, le montant devient soumis.</p>`;
+    <p class="notice">Un doute sur le traitement d'un élément (soumis ou non, plafonds d'exonération) ? Demandez à votre gestionnaire de paie ou à l'Urssaf. Les plafonds d'exonération (panier, télétravail, prime de transport, forfait mobilités) sont à respecter : au-delà, le montant devient soumis. L'abonnement de transport en commun est obligatoire (au moins 50 %) dès qu'un salarié en utilise un pour venir travailler.</p>`;
   let custom = d.items.filter((it) => it.custom).map(({ code, label, treatment, unit }) => ({ code, label, treatment, unit }));
   const collect = () => ({
     enabled: [...box.querySelectorAll('[data-pi]')].filter((c) => c.checked).map((c) => c.dataset.pi),
@@ -2002,7 +2004,7 @@ function ppDetail(v, period, d, empId) {
     <div class="grid2"><div><h3>Calculé automatiquement</h3>${autoList.map(([k, l, u]) => `<div class="absent"><span>${l}</span><strong>${num(r[k])} ${u}</strong></div>`).join('') || '<p class="muted small">Rien ce mois-ci.</p>'}
       ${r.prev_hours != null ? `<p class="small muted">Mois précédent : ${num(r.prev_hours)} h travaillées.</p>` : ''}
       ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
-    <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
+    <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit === 'abo' ? '€ (abonnement)' : K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
       <form id="ppf" class="grid" style="margin-top:10px"><label>Élément<select name="kind">${Object.entries(d.categories || {}).map(([ck, cl]) => { const opts = Object.entries(K).filter(([, x]) => x.cat === ck); return opts.length ? `<optgroup label="${esc(cl)}">${opts.map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>
         <label>Libellé<input name="label" maxlength="120" placeholder="ex. Prime de fin d'année" data-allow-empty="1"></label>
         <label id="ppvl">Montant (€)<input name="value" inputmode="decimal" data-allow-empty="1"></label>
@@ -2012,7 +2014,7 @@ function ppDetail(v, period, d, empId) {
   const close = () => { box.remove(); viewPrepaPaie(v, period); };
   box.querySelector('#ppx').addEventListener('click', close);
   const f = box.querySelector('#ppf');
-  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Nombre'; f.elements.label.placeholder = k.label; };
+  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'abo' ? "Prix de l'abonnement du mois (€)" : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Nombre'; f.elements.label.placeholder = k.label; };
   f.elements.kind.addEventListener('change', unitLabel); unitLabel();
   onSubmit(f, async (x) => { await api('POST', `/api/varsuivi/${period}/items`, { employee_id: empId, ...x }); toast('Élément ajouté'); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); });
   box.querySelectorAll('[data-ppdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/varsuivi/items/${b.dataset.ppdel}`); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); }));

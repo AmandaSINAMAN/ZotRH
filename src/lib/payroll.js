@@ -85,12 +85,18 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   if (aen) gross.push({ label: 'Avantage en nature', amount: r2(aen) });
   // Éléments du catalogue (préparation de la paie) : gains soumis, avantages en nature, retenues sur le brut
   const itemList = Array.isArray(vars.items) ? vars.items : [];
-  const amt = (it) => (it.unit === '€' ? Number(it.value) : it.unit === 'h' && it.rate_pct != null ? r2(Number(it.value) * hourly * it.rate_pct / 100)
+  const transportPart = Math.min(1, weekly / 17.5);
+  const amt = (it) => (it.unit === 'abo' ? r2(Number(it.value) * (it.rate_pct ?? 50) / 100 * transportPart) : it.unit === '€' ? Number(it.value) : it.unit === 'h' && it.rate_pct != null ? r2(Number(it.value) * hourly * it.rate_pct / 100)
     : it.unit === 'nb' && it.unit_value != null ? r2(Number(it.value) * it.unit_value) : null);
   let itemBrut = 0, itemAen = 0;
   for (const it of itemList) {
     const a = amt(it);
     if (a == null && ['brut', 'aen', 'retenue_brut', 'frais', 'retenue_net'].includes(it.treatment)) { warnings.push(`« ${it.label} » : montant à préciser (réglage de l'élément de paie)`); continue; }
+    if (it.unit === 'abo') {
+      if ((it.rate_pct ?? 50) < 50) warnings.push(`« ${it.label} » : la prise en charge de l'abonnement doit être d'au moins 50 %.`);
+      if ((it.rate_pct ?? 50) > 50) warnings.push(`« ${it.label} » : prise en charge au-delà de 50 %, la part en plus peut être soumise aux cotisations : vérifiez sur urssaf.fr.`);
+      it.label = `${it.label} : ${it.rate_pct ?? 50} % de ${String(Number(it.value).toFixed(2)).replace('.', ',')} €${transportPart < 1 ? ', au prorata (moins d\'un mi-temps)' : ''}`;
+    }
     if (it.treatment === 'brut') { gross.push({ label: it.label, amount: r2(a), ...(it.unit === 'h' ? { base: Number(it.value), unit: 'h' } : {}) }); itemBrut += a; }
     else if (it.treatment === 'aen') { gross.push({ label: it.label, amount: r2(a) }); itemAen += a; }
     else if (it.treatment === 'retenue_brut') gross.push({ label: it.label, amount: -r2(a) });
@@ -223,6 +229,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   if (kmQty && !company.km_rate) warnings.push('Frais kilométriques saisis sans tarif au km : renseignez-le dans les paramètres de paie.');
   const itemFrais = itemList.filter((it) => it.treatment === 'frais').reduce((s, it) => s + (amt(it) || 0), 0);
   const expenses = r2((vars.expenses_cents || 0) / 100 + kmAmount + itemFrais);
+  // Détail des remboursements non soumis, une ligne par élément sur le bulletin (transport, primes de mobilité…)
+  const expenseLines = itemList.filter((it) => it.treatment === 'frais' && amt(it)).map((it) => ({ label: it.label, amount: r2(amt(it)) }));
+  if (kmAmount) expenseLines.push({ label: `Frais kilométriques (${kmQty} km)`, amount: kmAmount });
   // Retenues sur le net : acompte déjà versé, part salariale des titres-restaurant, avantage en nature déjà fourni
   const advance = r2((vars.advance_cents || 0) / 100 + itemList.filter((it) => it.treatment === 'retenue_net').reduce((s, it) => s + (amt(it) || 0), 0));
   const mealCount = Number(vars.meal_count || 0) + itemList.filter((it) => it.treatment === 'tr').reduce((s, it) => s + Number(it.value || 0), 0);
@@ -238,7 +247,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, expense_lines: expenseLines, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },

@@ -90,7 +90,10 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
   T(`Impôt sur le revenu prélevé à la source - base ${fmt(slip.totals.pas_base)} €, taux ${fmt(slip.totals.pas_rate)} %${slip.totals.pas_neutral ? ' (taux non personnalisé)' : ''}`, cols.label, y);
   R(fmt(slip.totals.pas), cols.pat, y); y -= 12;
   T(`Net imposable : ${fmt(slip.totals.net_taxable)} €`, cols.label, y, { color: grey }); y -= 14;
-  for (const [label, val, sign] of [['Frais professionnels remboursés', slip.totals.expenses, 1], ['Avantage en nature (déjà fourni)', slip.totals.aen_deduction, -1],
+  const detail = slip.totals.expense_lines || [];
+  const otherExpenses = Math.round((slip.totals.expenses - detail.reduce((a, l) => a + l.amount, 0)) * 100) / 100;
+  for (const l of detail) { T(l.label, cols.label, y); R(fmt(l.amount), cols.pat, y); y -= 12; }
+  for (const [label, val, sign] of [['Frais professionnels remboursés', otherExpenses > 0.004 ? otherExpenses : 0, 1], ['Avantage en nature (déjà fourni)', slip.totals.aen_deduction, -1],
     ['Titres-restaurant (part salariale)', slip.totals.meals, -1], ['Acompte déjà versé', slip.totals.advance, -1]]) {
     if (!val) continue;
     T(label, cols.label, y); R(`${sign < 0 ? '-' : ''}${fmt(val)}`, cols.pat, y); y -= 12;

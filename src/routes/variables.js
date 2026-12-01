@@ -28,6 +28,8 @@ const STATUS = { open: 'En cours', verified: 'Vérifié', sent: 'Transmis', rece
 const AUTO = [['hours_worked', 'Heures travaillées'], ['overtime_25', 'HS 25 %'], ['overtime_50', 'HS 50 %'], ['complementary_1', 'H. compl. 1er palier'],
   ['complementary_2', 'H. compl. 25 %'], ['holiday_hours', 'Férié travaillé (h)'], ['rcc_credit_hours', 'Repos acquis (h)'], ['recup_hours', 'Récupération prise (h)'],
   ['cp_days', 'CP pris (j)'], ['sans_solde_days', 'Sans solde (j)'], ['maladie_days', 'Maladie (j)'], ['autre_days', 'Autre absence (j)']];
+/** Unité affichée dans les exports (l'abonnement transport : prix saisi et pourcentage pris en charge). */
+const unitText = (k) => (!k || !k.unit ? '' : k.unit === 'abo' ? `€ d'abonnement, pris en charge à ${k.rate_pct ?? 50} %` : k.unit);
 const isPeriod = (p) => typeof p === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p);
 const prevPeriod = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.toISOString().slice(0, 7); };
 
@@ -156,7 +158,7 @@ function register(app, ctx) {
     ws.addRow([`${c.name} — éléments variables de paie ${period}${version > 1 ? ` — RECTIFICATIF n°${version - 1}` : ''}`]).font = { bold: true, size: 13 };
     ws.addRow([`Transmis le ${today().split('-').reverse().join('/')} depuis ZotRH`]);
     ws.addRow([]);
-    const head = ws.addRow(['Matricule', 'Nom', 'Prénom', 'Contrat', ...AUTO.map(([, l]) => l), ...kinds.map(([, k]) => `${k.label}${k.unit ? ` (${k.unit})` : ''}`), 'Commentaires']);
+    const head = ws.addRow(['Matricule', 'Nom', 'Prénom', 'Contrat', ...AUTO.map(([, l]) => l), ...kinds.map(([, k]) => `${k.label}${k.unit ? ` (${unitText(k)})` : ''}`), 'Commentaires']);
     head.font = { bold: true }; head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8E9EC' } };
     for (const r of rows) {
       const mine = items.filter((i) => i.employee_id === r.employee_id);
@@ -167,7 +169,7 @@ function register(app, ctx) {
     ws.columns.forEach((col, i) => { col.width = i < 4 ? 16 : i === ws.columns.length - 1 ? 50 : 13; });
     const d = wb.addWorksheet('Détail des éléments');
     d.addRow(['Salarié', 'Élément', 'Libellé', 'Valeur', 'Unité', 'Commentaire', 'Ajouté après transmission']).font = { bold: true };
-    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind]?.label || i.kind, i.label, i.value, KINDS[i.kind]?.unit || '', i.comment || '', i.after_sent ? 'oui' : '']);
+    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind]?.label || i.kind, i.label, i.value, unitText(KINDS[i.kind]), i.comment || '', i.after_sent ? 'oui' : '']);
     d.columns.forEach((col) => { col.width = 24; });
     // Paie par l'Urssaf (TTS / TESE) : une fiche par salarié, dans l'ordre de la saisie mensuelle
     if (c.payroll_mode === 'urssaf') {
@@ -182,7 +184,7 @@ function register(app, ctx) {
           ['Heures travaillées', r.hours_worked || 0], ['Heures supplémentaires à 25 %', r.overtime_25 || 0], ['Heures supplémentaires à 50 %', r.overtime_50 || 0],
           ['Heures complémentaires (1er palier)', r.complementary_1 || 0], ['Heures complémentaires à 25 %', r.complementary_2 || 0], ['Heures travaillées un jour férié', r.holiday_hours || 0], [],
           ['Absences et congés du mois'], ...(leaves.length ? leaves.map((l) => [`${LT[l.type] || l.type}`, `du ${fr(l.start_date)} au ${fr(l.end_date)}${l.hours ? ` (${l.hours} h)` : ''}`]) : [['Aucune']]), [],
-          ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind]?.unit ? `${i.value} ${KINDS[i.kind].unit}` : (i.comment || '')]) : [['Aucun']])];
+          ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind]?.unit ? `${i.value} ${unitText(KINDS[i.kind])}` : (i.comment || '')]) : [['Aucun']])];
         for (const l of lines) ws2.addRow(l);
         ws2.getRow(1).font = { bold: true, size: 13 }; ws2.getColumn(1).width = 42; ws2.getColumn(2).width = 40;
       }
@@ -229,7 +231,7 @@ function register(app, ctx) {
     let prime = 0, frais = 0;
     for (const i of q.all('SELECT kind, value FROM var_items WHERE employee_id = ? AND period = ?', employeeId, period)) {
       const it = cat[i.kind]; if (!it) continue;
-      const a = PI.amountOf(it, i.value, hourly);
+      const a = PI.amountOf(it, i.value, hourly, e.weekly_hours);
       if (it.treatment === 'brut' && a != null) prime += a;
       if (it.treatment === 'frais' && a != null) frais += a;
       if (it.treatment === 'km') frais += i.value * Number(c.km_rate || 0);
@@ -264,7 +266,11 @@ function register(app, ctx) {
     for (const [code, p] of Object.entries(b.params || cur.params || {})) {
       if (!known.has(code)) continue;
       const o = {};
-      if (p.rate_pct !== undefined && p.rate_pct !== '' && p.rate_pct !== null) { const n = Number(p.rate_pct); if (!(n >= 0 && n <= 300)) throw bad('Pourcentage invalide'); o.rate_pct = n; }
+      if (p.rate_pct !== undefined && p.rate_pct !== '' && p.rate_pct !== null) {
+        const n = Number(p.rate_pct); if (!(n >= 0 && n <= 300)) throw bad('Pourcentage invalide');
+        if (code === 'transport' && !(n >= 50 && n <= 100)) throw bad("La prise en charge de l'abonnement de transport doit être comprise entre 50 et 100 %");
+        o.rate_pct = n;
+      }
       if (p.unit_value !== undefined && p.unit_value !== '' && p.unit_value !== null) { const n = Number(String(p.unit_value).replace(',', '.')); if (!(n >= 0 && n <= 10000)) throw bad('Montant unitaire invalide'); o.unit_value = n; }
       params[code] = o;
     }

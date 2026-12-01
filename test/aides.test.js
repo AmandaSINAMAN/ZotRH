@@ -28,4 +28,9 @@ test('aides et droits : fiches officielles, masquées ou ajoutées par l\'entrep
   d = (await lea('GET', '/api/aides')).data;
   assert.ok(!d.aides.some((a) => a.id === 'carburant'));
   assert.equal(d.aides.find((a) => a.custom).title, 'Chèques-vacances du CSE');
+  assert.equal((await admin('PUT', '/api/payitems', { params: { transport: { rate_pct: 40 } } })).status, 400, 'abonnement : 50 % minimum');
+  const pi = (await admin('PUT', '/api/payitems', { params: { transport: { rate_pct: 60 } } })).data.items;
+  assert.equal(pi.find((x) => x.code === 'transport').rate_pct, 60);
+  assert.ok(pi.find((x) => x.code === 'prime_transport') && pi.find((x) => x.code === 'fmd'));
+  assert.ok((await lea('GET', '/api/aides')).data.aides.some((a) => a.id === 'prime_transport'));
 });

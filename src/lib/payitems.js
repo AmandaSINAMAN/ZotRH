@@ -11,7 +11,8 @@
 //   retenue_net   retenue sur le net à payer (acompte, saisie…)
 //   info          information pour le gestionnaire (pas de calcul)
 // Unités : '€' (montant), 'h' (heures × taux horaire × pourcentage), 'nb' (nombre × montant unitaire),
-//          'km', 'j' (jours, information), null (commentaire).
+//          'km', 'j' (jours, information), 'abo' (prix d'un abonnement de transport × pourcentage pris en charge,
+//          au prorata des heures en dessous d'un mi-temps), null (commentaire).
 
 const TREATMENTS = {
   brut: 'Gain soumis aux cotisations', aen: 'Avantage en nature', retenue_brut: 'Retenue sur le brut', frais: 'Non soumis (ajouté au net)',
@@ -50,7 +51,12 @@ const CATALOG = [
   { code: 'km', label: 'Frais kilométriques', cat: 'frais', treatment: 'km', unit: 'km', on: true },
   { code: 'panier', label: 'Prime de panier', cat: 'frais', treatment: 'frais', unit: 'nb', unit_value: null },
   { code: 'teletravail', label: 'Allocation de télétravail', cat: 'frais', treatment: 'frais', unit: '€' },
-  { code: 'transport', label: 'Prise en charge du transport en commun', cat: 'frais', treatment: 'frais', unit: '€' },
+  { code: 'transport', label: 'Abonnement de transport en commun', cat: 'frais', treatment: 'frais', unit: 'abo', rate_pct: 50, on: true,
+    note: "obligatoire, 50 % minimum : calculé automatiquement (au prorata sous le mi-temps). Justificatif à conserver" },
+  { code: 'prime_transport', label: 'Prime de transport (carburant, recharge électrique)', cat: 'frais', treatment: 'frais', unit: '€',
+    note: "facultative, mêmes règles pour tous (décision écrite). Plafond annuel d'exonération à vérifier sur urssaf.fr" },
+  { code: 'fmd', label: 'Forfait mobilités durables (vélo, covoiturage…)', cat: 'frais', treatment: 'frais', unit: '€',
+    note: "facultatif, mêmes règles pour tous (décision écrite). Plafond annuel commun avec la prime de transport, à vérifier sur urssaf.fr" },
   { code: 'grand_deplacement', label: 'Indemnité de grand déplacement', cat: 'frais', treatment: 'frais', unit: '€' },
   { code: 'indemnite_rupture', label: 'Indemnité de licenciement ou de rupture conventionnelle', cat: 'frais', treatment: 'frais', unit: '€', note: 'exonérée dans les limites légales : au-delà, part soumise à vérifier' },
   { code: 'ppv', label: 'Prime de partage de la valeur', cat: 'frais', treatment: 'frais', unit: '€', note: 'exonérée sous conditions : à vérifier avec votre gestionnaire' },
@@ -79,13 +85,17 @@ function companyItems(c) {
   return { all, byCode: Object.fromEntries(all.map((x) => [x.code, x])) };
 }
 
+/** Part du temps de travail pour l'abonnement transport : entière à partir d'un mi-temps, au prorata en dessous. */
+const transportProrata = (weekly) => Math.min(1, Number(weekly || 35) / 17.5);
+
 /** Montant d'un élément saisi, selon son unité (null = pas de calcul). */
-function amountOf(item, value, hourly) {
+function amountOf(item, value, hourly, weekly) {
   if (value == null) return null;
+  if (item.unit === 'abo') return Math.round(value * (item.rate_pct ?? 50) * transportProrata(weekly)) / 100;
   if (item.unit === '€') return value;
   if (item.unit === 'h' && item.treatment !== 'info' && item.rate_pct != null) return Math.round(value * hourly * item.rate_pct) / 100;
   if (item.unit === 'nb' && item.treatment !== 'tr' && item.unit_value != null) return Math.round(value * item.unit_value * 100) / 100;
   return null;
 }
 
-module.exports = { CATALOG, TREATMENTS, CATEGORIES, companyItems, amountOf };
+module.exports = { CATALOG, TREATMENTS, CATEGORIES, companyItems, amountOf, transportProrata };
