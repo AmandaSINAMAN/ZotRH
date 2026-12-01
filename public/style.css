@@ -619,3 +619,4 @@ tbody tr:hover td { background: color-mix(in srgb, var(--bordeaux-soft) 35%, tra
 .hc-dot { position: relative; border-radius: 12px; box-shadow: none !important; }
 .hc-dot::after { content: ""; position: absolute; inset: 11px; border-radius: 50%; background: currentColor; }
 .hc-dot.ok { color: var(--foret); } .hc-dot.blue { color: var(--bleu); } .hc-dot.bdx { color: var(--bordeaux); }
+.rccq { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 6px 0 12px; } .rccq legend { font-weight: 700; padding: 0 6px; } .rccq .mcase { margin-bottom: 8px; }

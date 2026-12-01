@@ -66,9 +66,12 @@ function checkOut({ nowMin, shifts, extensionUntilMin = null, policy }) {
  * Repos compensateur de remplacement : chaque heure sup ouvre droit à un repos majoré
  * (1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30). Résultat en minutes.
  */
-function rccCreditMinutes(week, equivalence = 'majore') {
-  // « heure pour heure » (accord d'entreprise) : 1 h sup = 1 h de repos, la majoration est alors payée
-  if (equivalence === 'simple') return Math.round(((week.overtime25 || 0) + (week.overtime50 || 0)) * 60);
+function rccCreditMinutes(week, equivalence = 'majore', rate = 10) {
+  const h = (week.overtime25 || 0) + (week.overtime50 || 0);
+  // « heure pour heure » avec majoration payée (accord), ou annualisation du temps de travail (accord) : 1 h = 1 h
+  if (equivalence === 'simple' || equivalence === 'annualise') return Math.round(h * 60);
+  // Accord d'entreprise ou de branche : taux de majoration unique, au moins 10 % (art. L3121-33)
+  if (equivalence === 'accord') return Math.round(h * (1 + Math.max(10, Number(rate) || 10) / 100) * 60);
   return Math.round(((week.overtime25 || 0) * 1.25 + (week.overtime50 || 0) * 1.5) * 60);
 }
 
@@ -96,7 +99,8 @@ function cpAccrual({ start, end, empStart, empEnd = null, sansSoldeDays = 0, mal
  * @param {number|null} capHours plafond par année civile (null = illimité)
  * @returns {Map<string,{rcc_minutes:number, paid25:number, paid50:number, converted:number}>}
  */
-function splitRcc(weeks, capHours = null, equivalence = 'majore') {
+function splitRcc(weeks, capHours = null, equivalence = 'majore', rate = 10) {
+  if (equivalence === 'annualise') capHours = null; // annualisation : pas de plafond de conversion, contrôle sur l'année
   const out = new Map();
   let year = null, used = 0;
   for (const w of weeks) {
@@ -109,7 +113,7 @@ function splitRcc(weeks, capHours = null, equivalence = 'majore') {
     // Les heures à 25 % sont converties en premier, le reste (50 %) ensuite
     const c25 = Math.min(conv, w.overtime25 || 0), c50 = conv - c25;
     out.set(w.week, {
-      converted: round2(conv), rcc_minutes: rccCreditMinutes({ overtime25: c25, overtime50: c50 }, equivalence),
+      converted: round2(conv), rcc_minutes: rccCreditMinutes({ overtime25: c25, overtime50: c50 }, equivalence, rate),
       // Majoration restant due en « heure pour heure », exprimée en heures payées au taux normal
       maj_hours: equivalence === 'simple' ? round2(c25 * 0.25 + c50 * 0.5) : 0,
       paid25: round2((w.overtime25 || 0) - c25), paid50: round2((w.overtime50 || 0) - c50),

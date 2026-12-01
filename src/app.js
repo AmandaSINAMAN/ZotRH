@@ -206,7 +206,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -278,8 +278,13 @@ function createApp(db, opts = {}) {
       q.run('UPDATE companies SET punch_other_site = ? WHERE id = ?', b.punch_other_site, c.id);
     }
     if (b.rcc_equivalence !== undefined) {
-      if (!['majore', 'simple'].includes(b.rcc_equivalence)) throw bad('Équivalence du repos compensateur inconnue');
+      if (!['majore', 'accord', 'simple', 'annualise'].includes(b.rcc_equivalence)) throw bad('Équivalence du repos compensateur inconnue');
       q.run('UPDATE companies SET rcc_equivalence = ? WHERE id = ?', b.rcc_equivalence, c.id);
+    }
+    if (b.rcc_rate !== undefined && b.rcc_rate !== '') {
+      const r = Number(b.rcc_rate);
+      if (!(Number.isInteger(r) && r >= 10 && r <= 50)) throw bad('Taux fixé par accord : entre 10 et 50 %');
+      q.run('UPDATE companies SET rcc_rate = ? WHERE id = ?', r, c.id);
     }
     audit(req, 'company.update', { iban_changed: Boolean(b.iban), overtime_mode: otMode, punch_mode: b.punch_mode || c.punch_mode, ccn: b.apply_ccn || null });
     res.json(publicCompany(q.get('SELECT * FROM companies WHERE id = ?', c.id), true));
@@ -863,7 +868,7 @@ function createApp(db, opts = {}) {
           const yearFrom = [rccFrom, weekStartOf(`${start.slice(0, 4)}-01-01`)].sort().pop();
           const yearWeeks = weeklySummary(punchesBetween(e.id, yearFrom, end), e.weekly_hours,
             { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, yearFrom, end) }).weeks.filter((w) => w.week >= rccFrom);
-          const split = splitRcc(yearWeeks, c.rcc_max_hours_year, c.rcc_equivalence);
+          const split = splitRcc(yearWeeks, c.rcc_max_hours_year, c.rcc_equivalence, c.rcc_rate);
           for (const w of weeks) {
             const x = split.get(w.week);
             if (x) { rccCredit += x.rcc_minutes / 60; paid25 += x.paid25; paid50 += x.paid50; majHours += x.maj_hours; } else { paid25 += w.overtime25; paid50 += w.overtime50; }
@@ -1779,7 +1784,14 @@ function createApp(db, opts = {}) {
         if (ot > c.overtime_quota_hours) push('high', `Contingent d'heures sup dépassé : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, `${name} — au-delà : accord écrit du salarié et contrepartie obligatoire en repos`, e.id);
         else if (ot >= c.overtime_quota_hours * 0.85) push('medium', `Contingent d'heures sup bientôt atteint : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, name, e.id);
       }
-      if (forEmployee(c, e).overtime_mode === 'rcc' && c.rcc_max_hours_year) {
+      if (forEmployee(c, e).overtime_mode === 'rcc' && c.rcc_equivalence === 'annualise') {
+        // Annualisation : au-delà de 1 607 h par an (au prorata du contrat), les heures sont des heures sup à payer majorées
+        const y = today.slice(0, 4), cap = Math.round(1607 * (e.weekly_hours || 35) / 35);
+        const worked = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { breakByDate: breaksBetween(e.id, `${y}-01-01`, today) })
+          .weeks.filter((w) => w.weekEnd.startsWith(y)).reduce((s, w) => s + w.hours, 0);
+        if (worked > cap) push('high', `Seuil annuel dépassé : ${Math.round(worked)} h / ${cap} h`, `${name} — les heures au-delà sont des heures supplémentaires à payer avec majoration`, e.id);
+        else if (worked > cap * 0.92) push('medium', `Seuil annuel bientôt atteint : ${Math.round(worked)} h / ${cap} h`, name, e.id);
+      } else if (forEmployee(c, e).overtime_mode === 'rcc' && c.rcc_max_hours_year) {
         const b = att.rccBalance(e, c);
         if (b.converted_year_hours >= c.rcc_max_hours_year) push('medium', `Plafond de ${c.rcc_max_hours_year} h converties en repos atteint`, `${name} — les heures sup suivantes de l'année seront payées`, e.id);
       }

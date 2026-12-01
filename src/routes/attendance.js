@@ -260,7 +260,7 @@ function register(app, ctx) {
     const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today) }).weeks
       .filter((w) => w.week >= fromWeek && w.weekEnd < today);
     // Plafond annuel d'heures remplaçables par du repos (convention) : au-delà, les heures sont payées
-    const split = T.splitRcc(weeks, c.rcc_max_hours_year, c.rcc_equivalence);
+    const split = T.splitRcc(weeks, c.rcc_max_hours_year, c.rcc_equivalence, c.rcc_rate);
     const credits = weeks.map((w) => ({ week: w.week, overtime25: w.overtime25, overtime50: w.overtime50, ...split.get(w.week), minutes: split.get(w.week).rcc_minutes }))
       .filter((w) => w.minutes || w.paid25 || w.paid50);
     const year = today.slice(0, 4);
@@ -272,7 +272,7 @@ function register(app, ctx) {
     const adjustments = q.all('SELECT * FROM rcc_adjustments WHERE employee_id = ? ORDER BY date', emp.id);
     const balance = credits.reduce((s, w) => s + w.minutes, 0) - taken.reduce((s, t) => s + t.minutes, 0) + adjustments.reduce((s, a) => s + a.minutes, 0);
     return { since, credits, taken, adjustments, pending_minutes: pending, balance_minutes: balance,
-      cap_hours: c.rcc_max_hours_year, equivalence: c.rcc_equivalence || 'majore', converted_year_hours: Math.round(convertedYear * 100) / 100 };
+      cap_hours: c.rcc_equivalence === 'annualise' ? null : c.rcc_max_hours_year, equivalence: c.rcc_equivalence || 'majore', rate: c.rcc_rate, converted_year_hours: Math.round(convertedYear * 100) / 100 };
   }
 
   // ---------- Exceptions individuelles aux règles de temps ----------

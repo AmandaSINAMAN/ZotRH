@@ -49,6 +49,7 @@ function formData(form) {
   for (const el of form.elements) {
     if (!el.name) continue;
     if (el.type === 'checkbox') o[el.name] = el.checked;
+    else if (el.type === 'radio') { if (el.checked) o[el.name] = el.value; }
     else if (el.value !== '' || el.dataset.allowEmpty) o[el.name] = el.type === 'number' ? Number(el.value) : el.value;
   }
   return o;
@@ -1165,6 +1166,8 @@ async function viewMyTime(v, employeeId) {
         <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Le compteur se cumule semaine après semaine, moins les récupérations prises${rcc.cap_hours ? `, dans la limite de ${num(rcc.cap_hours)} h converties par an (<strong>${num(rcc.converted_year_hours)} h</strong> cette année, les suivantes seront payées)` : ''}.</div>
         <details class="small"><summary>Comment est-il calculé ?</summary>${rcc.equivalence === 'simple'
           ? '<p>Accord d\'entreprise « heure pour heure » : 1 heure supplémentaire = 1 heure de repos. La majoration (25 % ou 50 %) n\'est pas perdue : elle est payée sur le bulletin.</p>'
+          : rcc.equivalence === 'annualise' ? '<p>Temps de travail annualisé (accord d\'entreprise) : chaque heure au-delà de votre horaire de la semaine se récupère heure pour heure. Au-delà de 1 607 h dans l\'année (au prorata de votre contrat), les heures deviennent des heures supplémentaires payées.</p>'
+          : rcc.equivalence === 'accord' ? `<p>Accord d'entreprise : chaque heure supplémentaire donne 1 h de repos majorée de ${rcc.rate} %, soit ${hhmm(Math.round(60 * (1 + rcc.rate / 100)))} de repos.</p>`
           : '<p>Chaque heure au-delà de 35 h dans la semaine est une heure supplémentaire. La loi la majore de 25 % (de la 36<sup>e</sup> à la 43<sup>e</sup> heure) puis de 50 %. Quand elle est remplacée par du repos au lieu d\'être payée, le repos doit valoir autant que le paiement majoré : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30 (article L3121-28 du Code du travail).</p>'}
           ${rcc.adjustments.length ? `<p>Ajustements du service RH :</p>${rcc.adjustments.map((a) => `<div>${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}` : ''}</details></div>` : ''}
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
@@ -2187,10 +2190,14 @@ async function viewSettings(v) {
         <label>Heures sup remplaçables par du repos, par an (vide = sans limite)<input type="number" name="rcc_max_hours_year" data-allow-empty="1" min="0" max="500" value="${c.rcc_max_hours_year ?? ''}"></label>
         <label>Contingent annuel d'heures sup<input type="number" name="overtime_quota_hours" min="1" max="1000" value="${c.overtime_quota_hours}"></label>
         <label>Majoration des heures complémentaires jusqu'à 1/10 du contrat (%)<input type="number" name="comp_rate1" min="10" max="100" value="${c.comp_rate1}"></label>
-        <label>Repos compensateur : valeur d'une heure sup<select name="rcc_equivalence">
-          <option value="majore" ${c.rcc_equivalence !== 'simple' ? 'selected' : ''}>Repos majoré (1 h à 25 % = 1 h 15) — règle légale</option>
-          <option value="simple" ${c.rcc_equivalence === 'simple' ? 'selected' : ''}>1 h = 1 h de repos, majoration payée (accord d'entreprise)</option></select></label>
       </div>
+      <fieldset class="rccq"><legend>Heures sup récupérées en repos : combien de repos pour 1 heure sup ?</legend>
+        ${[['majore', '1 h 15 de repos (1 h 30 au-delà de 43 h)', 'Règle de la loi, sans accord particulier.'],
+    ['accord', `Taux réduit fixé par un accord : 1 h sup = 1 h + <input type="number" name="rcc_rate" min="10" max="50" value="${c.rcc_rate || 10}" style="width:70px;display:inline-block;margin:0 4px"> % de repos`, 'Un accord d\'entreprise (ou de branche) peut baisser la majoration jusqu\'à 10 % : 1 h sup = 1 h 06 de repos.'],
+    ['annualise', '1 h = 1 h de repos : temps de travail annualisé', 'Avec un accord d\'aménagement du temps de travail sur l\'année : les heures au-delà de 35 h une semaine se récupèrent heure pour heure. Seules les heures au-delà de 1 607 h dans l\'année sont des heures sup (ZotRH vous alerte).'],
+    ['simple', '1 h = 1 h de repos, et la majoration payée sur le bulletin', 'Le salarié récupère l\'heure et touche les 25 % (ou 50 %) en argent.']]
+    .map(([k, l, d]) => `<label class="mcase"><input type="radio" name="rcc_equivalence" value="${k}" ${(c.rcc_equivalence || 'majore') === k ? 'checked' : ''}><span><strong>${l}</strong><small class="muted">${d}</small></span></label>`).join('')}
+        <p class="small muted">Pourquoi ? Une heure sup non payée doit être compensée par un repos qui vaut autant que le paiement majoré (Code du travail, art. L3121-28 et L3121-33). « 1 h = 1 h » sans rien d'autre n'est possible qu'avec un temps de travail annualisé prévu par accord.</p></fieldset>
       <label class="small"><input type="checkbox" name="cp_sick_full_paid" ${c.cp_sick_full_paid ? 'checked' : ''} style="width:auto"> Maladie indemnisée à taux plein = travail effectif pour les congés payés</label>
       <button type="submit">Enregistrer</button></form>
       <p class="notice">Convention 1516 : contingent de 145 h par an (art. 10-1), heures sup payées ou remplacées par un repos dans la limite de 90 h par an, majorations légales (25 % puis 50 %), heures complémentaires majorées de 20 % jusqu'à 1/10 du contrat, maladie à 100 % comptée pour les CP (art. 12), jour férié travaillé majoré de 100 % ou récupéré.</p></div>
