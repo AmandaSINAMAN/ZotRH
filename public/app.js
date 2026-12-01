@@ -15,6 +15,9 @@ let ME = null;
 // QR code de pointeuse scanné avec l'appareil photo : https://…/q/<code> → /?qr=<code>#/badger
 let QR_TOKEN = new URLSearchParams(location.search).get('qr');
 if (QR_TOKEN) history.replaceState(null, '', '/' + (location.hash || '#/badger'));
+// Lien d'invitation reçu par le salarié : /?invitation=<code>
+let INVITE_TOKEN = new URLSearchParams(location.search).get('invitation');
+if (INVITE_TOKEN) history.replaceState(null, '', '/#/invitation');
 
 const wazeUrl = (lat, lng) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`;
 const mapsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
@@ -85,7 +88,7 @@ const sectionOf = (r) => (typeof r.section === 'function' ? r.section(ME.user.ro
 
 async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
-  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return viewAuth(); }
+  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
   const VIEWER = ['#/groupe', '#/equipe', '#/affichage', '#/organigramme'];
@@ -205,6 +208,26 @@ $('#menubtn').addEventListener('click', (e) => {
 window.addEventListener('hashchange', () => { document.body.classList.remove('menu-open'); $('#menubtn').setAttribute('aria-expanded', 'false'); });
 $('#logout').addEventListener('click', async () => { await api('POST', '/api/logout'); ME = null; location.hash = '#/connexion'; router(); });
 
+// ---------------- Invitation d'un salarié ----------------
+async function viewInvitation() {
+  const v = $('#view');
+  let inv;
+  try { inv = await api('GET', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`); }
+  catch (e) { v.innerHTML = `<div class="card auth-single"><h1>Lien invalide</h1><p>${esc(e.message)}</p><p><a href="#/connexion" id="tologin">Se connecter</a></p></div>`; $('#tologin').addEventListener('click', () => { INVITE_TOKEN = null; }); return; }
+  v.innerHTML = `<div class="card auth-single"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
+    <h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>
+    <form id="ivacc"><label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>
+      <label>Choisissez votre mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
+      <label>Confirmez-le<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
+      <button type="submit">Créer mon espace</button></form>
+    <p class="small muted">Votre mot de passe n'est connu que de vous. Votre employeur ne peut pas le voir.</p></div>`;
+  onSubmit($('#ivacc'), async (d) => {
+    if (d.password !== d.password2) throw new Error('Les deux mots de passe sont différents');
+    await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password });
+    INVITE_TOKEN = null; ME = null; location.hash = ''; router();
+  });
+}
+
 // ---------------- Connexion / création d'entreprise ----------------
 function viewAuth() {
   const v = $('#view');
@@ -225,6 +248,10 @@ function viewAuth() {
     </section>
     <section class="auth-form">
     ${signup ? `<h1>Créer votre espace</h1><form id="f">
+      <fieldset class="profil"><legend>Votre profil</legend>
+        <label class="mcase"><input type="radio" name="profile" value="gerant" required><span><strong>Gérant(e) ou dirigeant(e)</strong><small class="muted">Vous dirigez la structure et gérez vous-même le personnel, ou le confierez à votre service RH.</small></span></label>
+        <label class="mcase"><input type="radio" name="profile" value="rh" required><span><strong>Responsable RH ou administrateur(trice)</strong><small class="muted">Vous gérez le personnel, les plannings et la paie pour la structure.</small></span></label></fieldset>
+      <p class="small muted">Vous serez administrateur de l'espace. Vous créerez ensuite l'accès de chaque salarié, avec un espace personnel limité à ce qui le concerne.</p>
       <label>Nom de l'entreprise<input name="companyName" required></label>
       <label>SIRET<input name="siret" inputmode="numeric" pattern="\\d{14}" title="14 chiffres"></label>
       <div class="grid"><label>Prénom<input name="firstName" required></label><label>Nom<input name="lastName" required></label></div>
@@ -246,7 +273,7 @@ function viewAuth() {
   }).catch(() => {});
   onSubmit($('#f'), async (d) => {
     await api('POST', signup ? '/api/signup' : '/api/login', d);
-    ME = null; location.hash = signup ? '#/parametres' : ''; router();
+    ME = null; location.hash = signup ? '#/tableau' : ''; router();
   });
 }
 
@@ -1046,7 +1073,15 @@ async function viewLeaves(v) {
 async function viewDashboard(v) {
   const alerts = await api('GET', '/api/alerts');
   const count = (l) => alerts.filter((a) => a.level === l).length;
-  v.innerHTML = `<h1>Tableau de bord — ${esc(ME.company.name)}</h1>
+  if (ME.user.role === 'admin') api('GET', '/api/onboarding').then((o) => {
+    const todo = o.steps.filter((x) => !x.done).length;
+    let hidden = false; try { hidden = localStorage.getItem('zotrh-onboarding-hidden') === '1'; } catch { /* stockage indisponible */ }
+    if (!todo || hidden || !$('#onb')) return;
+    $('#onb').innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Premiers pas : ${o.steps.length - todo}/${o.steps.length}</h2><button type="button" class="ghost small" id="onbhide">Masquer</button></div>
+      <ol class="onb">${o.steps.map((x) => `<li class="${x.done ? 'done' : ''}"><a href="${x.href}">${x.done ? '✓ ' : ''}${esc(x.label)}</a></li>`).join('')}</ol></div>`;
+    $('#onbhide').addEventListener('click', () => { try { localStorage.setItem('zotrh-onboarding-hidden', '1'); } catch { /* */ } $('#onb').innerHTML = ''; });
+  }).catch(() => {});
+  v.innerHTML = `<h1>Tableau de bord — ${esc(ME.company.name)}</h1><div id="onb"></div>
     <div class="grid">
       <div class="card"><div class="muted small">Urgent</div><div class="kpi" style="color:var(--danger)">${count('high')}</div></div>
       <div class="card"><div class="muted small">À traiter</div><div class="kpi" style="color:var(--warn)">${count('medium')}</div></div>
@@ -1066,14 +1101,15 @@ async function viewEmployees(v) {
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike">Contrôler avec une DSN</span></label></div>
       <div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th><th></th></tr></thead>
-      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}</td>
+      <thead><tr><th>Nom</th><th>Poste</th><th>Site</th><th>Contrat</th><th>Fin</th><th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
+      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}
+          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}</span></td>
         <td>${esc(e.job_title || '')}</td><td>${esc(e.site_name || '—')}</td><td>${CONTRACTS[e.contract_type]}</td><td>${fr(e.end_date)}</td>
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
         <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
-        <td class="row"><button class="ghost" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost" data-e="${e.id}">Modifier</button>` : ''}</td></tr>`).join('')}</tbody>
+</tr>`).join('')}</tbody>
     </table></div></div>`;
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
@@ -1146,11 +1182,15 @@ function employeeForm(e, sites, emps = []) {
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
   ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
-  ${e && !e.email ? `<h2>Créer son accès</h2><form id="af" class="grid">
+  ${e && !e.email ? `<h2>Créer son espace salarié</h2>
+    <form id="ivf" class="grid"><label>E-mail du salarié<input type="email" name="email" required></label>
+    <label>Rôle<select name="role"><option value="employee">Salarié (espace personnel)</option><option value="manager">Responsable d'équipe</option><option value="admin">Administrateur RH</option></select></label>
+    <div><button type="submit">Créer le lien d'invitation</button></div></form><div id="ivres"></div>
+    <details class="small"><summary>Ou définir un mot de passe provisoire</summary><form id="af" class="grid">
     <label>E-mail<input type="email" name="email" required></label>
     <label>Mot de passe provisoire<input name="password" minlength="10" required></label>
     <label>Rôle<select name="role"><option value="employee">Salarié</option><option value="manager">Responsable</option><option value="admin">Administrateur RH</option></select></label>
-    <div><button type="submit">Créer l'accès</button></div></form>` : ''}</div>`;
+    <div><button type="submit">Créer l'accès</button></div></form></details>` : ''}</div>`;
   f.scrollIntoView({ behavior: 'smooth' });
   $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
   onSubmit($('#ef'), async (d) => {
@@ -1162,6 +1202,15 @@ function employeeForm(e, sites, emps = []) {
   });
   if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
   if ($('#af')) onSubmit($('#af'), async (d) => { await api('POST', `/api/employees/${e.id}/account`, d); toast('Accès créé'); router(); });
+  if ($('#ivf')) onSubmit($('#ivf'), async (d) => {
+    const r = await api('POST', `/api/employees/${e.id}/invite`, d);
+    const msg = `Bonjour ${r.first_name}, voici le lien pour créer votre espace ZotRH (valable ${r.expires_days} jours) : ${r.url}`;
+    $('#ivres').innerHTML = `<div class="alert info"><strong>Lien d'invitation créé</strong> pour ${esc(r.email)}, valable ${r.expires_days} jours. Le salarié choisira lui-même son mot de passe.
+      <div class="calurl"><input readonly value="${esc(r.url)}" id="ivurl"><button type="button" id="ivcopy">Copier</button></div>
+      <div class="row small"><a href="mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">Envoyer par e-mail</a>
+      <a href="sms:?&body=${encodeURIComponent(msg)}">Envoyer par SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div></div>`;
+    $('#ivcopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { $('#ivurl').select(); } });
+  });
 }
 
 // Identité DSN d'un salarié (nouvel embauché absent de la DSN de référence)

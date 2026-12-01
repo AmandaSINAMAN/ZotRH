@@ -372,6 +372,20 @@ CREATE TABLE IF NOT EXISTS company_files (
   archived_at TEXT
 );
 
+-- Invitations : lien envoyé au salarié pour qu'il choisisse lui-même son mot de passe
+CREATE TABLE IF NOT EXISTS invitations (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
+  role TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Contrats et avenants générés par ZotRH (signés par l'employeur puis par le salarié)
 CREATE TABLE IF NOT EXISTS contracts (
   id INTEGER PRIMARY KEY,

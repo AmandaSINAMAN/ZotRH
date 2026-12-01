@@ -121,7 +121,7 @@ function createApp(db, opts = {}) {
 
   app.post('/api/signup', (req, res) => {
     if (!signupOpen()) throw new HttpError(403, "La création d'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.");
-    const { companyName, siret, firstName, lastName, email, password } = req.body || {};
+    const { companyName, siret, firstName, lastName, email, password, profile } = req.body || {};
     if (!companyName || !firstName || !lastName || !email) throw bad('Champs obligatoires manquants');
     if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
     if (q.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad('Adresse déjà utilisée');
@@ -129,7 +129,7 @@ function createApp(db, opts = {}) {
     try {
       const c = q.run('INSERT INTO companies (name, siret) VALUES (?,?)', companyName, siret || null);
       const e = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, start_date)
-                       VALUES (?,?,?,?,?)`, c.lastInsertRowid, firstName, lastName, 'Administrateur',
+                       VALUES (?,?,?,?,?)`, c.lastInsertRowid, firstName, lastName, profile === 'gerant' ? 'Gérant(e)' : profile === 'rh' ? 'Responsable RH' : 'Administrateur',
         R.localDate(new Date()));
       const u = q.run(`INSERT INTO users (company_id, employee_id, email, password_hash, role)
                        VALUES (?,?,?,?, 'admin')`, c.lastInsertRowid, e.lastInsertRowid, email, hashPassword(password));
@@ -410,6 +410,63 @@ function createApp(db, opts = {}) {
     q.run('INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?,?,?)', nu.lastInsertRowid, req.user.company_id, r, e.id);
     audit(req, 'account.create', { employee_id: e.id, role: r });
     res.status(201).json({ ok: true });
+  });
+
+  // ---------- Invitations : le salarié choisit lui-même son mot de passe ----------
+  const INVITE_DAYS = 7;
+  app.post('/api/employees/:id/invite', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    const email = String((req.body || {}).email || '').trim().toLowerCase(), r = (req.body || {}).role || 'employee';
+    if (!['admin', 'manager', 'employee'].includes(r)) throw bad('Rôle inconnu');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
+    if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un accès');
+    if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad('Adresse déjà utilisée par un autre compte');
+    q.run('DELETE FROM invitations WHERE employee_id = ? AND used_at IS NULL', e.id);
+    const t = token();
+    q.run('INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by) VALUES (?,?,?,?,?,?,?)',
+      req.user.company_id, e.id, sha256(Buffer.from(t)), email, r, new Date(Date.now() + INVITE_DAYS * 86400000).toISOString(), req.user.id);
+    audit(req, 'invitation.create', { employee_id: e.id, role: r });
+    const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: INVITE_DAYS, email, first_name: e.first_name });
+  });
+  const invitationOf = (t) => {
+    const i = q.get(`SELECT i.*, e.first_name, e.last_name, c.name AS company FROM invitations i JOIN employees e ON e.id = i.employee_id JOIN companies c ON c.id = i.company_id
+      WHERE i.token_hash = ?`, sha256(Buffer.from(String(t || ''))));
+    if (!i || i.used_at || i.expires_at < new Date().toISOString()) throw new HttpError(404, "Lien d'invitation invalide ou expiré : demandez-en un nouveau à votre service RH.");
+    return i;
+  };
+  app.get('/api/invitations/:token', (req, res) => {
+    const i = invitationOf(req.params.token);
+    res.json({ first_name: i.first_name, last_name: i.last_name, company: i.company, email: i.email });
+  });
+  app.post('/api/invitations/:token', (req, res) => {
+    const i = invitationOf(req.params.token);
+    const { password } = req.body || {};
+    if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
+    if (q.get('SELECT 1 FROM users WHERE employee_id = ? OR lower(email) = ?', i.employee_id, i.email)) throw bad('Un accès existe déjà : connectez-vous');
+    const nu = q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)', i.company_id, i.employee_id, i.email, hashPassword(password), i.role);
+    q.run('INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?,?,?)', nu.lastInsertRowid, i.company_id, i.role, i.employee_id);
+    q.run("UPDATE invitations SET used_at = datetime('now') WHERE id = ?", i.id);
+    q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', i.company_id, nu.lastInsertRowid, 'invitation.accept', JSON.stringify({ employee_id: i.employee_id }));
+    startSession(res, nu.lastInsertRowid);
+    res.status(201).json({ ok: true });
+  });
+
+  // ---------- Premiers pas (administrateur) ----------
+  app.get('/api/onboarding', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id), id = c.id;
+    const n = (sql) => q.get(sql, id).n;
+    let mut = {}, aff = {}; try { mut = JSON.parse(c.mutuelle_info || '{}'); aff = JSON.parse(c.affichage_info || '{}'); } catch { /* fiche absente */ }
+    const emps = n('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1');
+    res.json({ steps: [
+      { key: 'entreprise', label: 'Entreprise et sites (adresse, position, SIRET)', done: n('SELECT COUNT(*) AS n FROM sites WHERE company_id = ?') > 0, href: '#/parametres' },
+      { key: 'regles', label: 'Règles de temps de travail et convention collective', done: Boolean(c.idcc), href: '#/parametres' },
+      { key: 'salaries', label: 'Ajouter les salariés (un par un ou import Excel)', done: emps > 1, href: '#/salaries' },
+      { key: 'acces', label: 'Inviter les salariés à créer leur accès', done: n('SELECT COUNT(*) AS n FROM users WHERE company_id = ?') > 1 || n('SELECT COUNT(*) AS n FROM invitations WHERE company_id = ?') > 0, href: '#/salaries' },
+      { key: 'paie', label: 'Paramètres de paie (adresse, taux AT, mutuelle, prévoyance)', done: Boolean(c.address && c.at_rate != null), href: '#/paie' },
+      { key: 'mutuelle', label: 'Fiche et documents de la mutuelle', done: Boolean(mut.organisme), href: '#/mutuelle-rh' },
+      { key: 'affichage', label: 'Affichage obligatoire et documents internes', done: Boolean(aff.inspection), href: '#/affichage' },
+    ] });
   });
 
   // ---------- Badgeage ----------
