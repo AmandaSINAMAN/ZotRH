@@ -32,6 +32,7 @@ const contrats = require('./routes/contrats');
 const registre = require('./routes/registre');
 const discussions = require('./routes/discussions');
 const planningFixe = require('./routes/planningfixe');
+const profil = require('./routes/profil');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -202,6 +203,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -255,6 +257,10 @@ function createApp(db, opts = {}) {
     q.run('UPDATE companies SET idcc=?, rcc_max_hours_year=?, overtime_quota_hours=?, comp_rate1=?, cp_sick_full_paid=? WHERE id=?',
       cc.idcc, cc.rcc_max_hours_year, cc.overtime_quota_hours, cc.comp_rate1, cc.cp_sick_full_paid ? 1 : 0, c.id);
     if (preset?.ot_tier1_hours) q.run('UPDATE companies SET ot_tier1_hours=? WHERE id=?', preset.ot_tier1_hours, c.id);
+    if (b.rcc_equivalence !== undefined) {
+      if (!['majore', 'simple'].includes(b.rcc_equivalence)) throw bad('Équivalence du repos compensateur inconnue');
+      q.run('UPDATE companies SET rcc_equivalence = ? WHERE id = ?', b.rcc_equivalence, c.id);
+    }
     audit(req, 'company.update', { iban_changed: Boolean(b.iban), overtime_mode: otMode, punch_mode: b.punch_mode || c.punch_mode, ccn: b.apply_ccn || null });
     res.json(publicCompany(q.get('SELECT * FROM companies WHERE id = ?', c.id), true));
   });
@@ -730,15 +736,15 @@ function createApp(db, opts = {}) {
         // Repos acquis : seulement les semaines depuis l'activation du repos compensateur (comme le compteur)
         const rccFrom = weekStartOf([ce.rcc_since || e.start_date, e.start_date].sort().pop());
         // Plafond annuel de conversion : on rejoue l'année civile depuis le 1er janvier (ou l'activation du repos)
-        let rccCredit = 0, paid25 = 0, paid50 = 0;
+        let rccCredit = 0, paid25 = 0, paid50 = 0, majHours = 0;
         if (rcc) {
           const yearFrom = [rccFrom, weekStartOf(`${start.slice(0, 4)}-01-01`)].sort().pop();
           const yearWeeks = weeklySummary(punchesBetween(e.id, yearFrom, end), e.weekly_hours,
             { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, yearFrom, end) }).weeks.filter((w) => w.week >= rccFrom);
-          const split = splitRcc(yearWeeks, c.rcc_max_hours_year);
+          const split = splitRcc(yearWeeks, c.rcc_max_hours_year, c.rcc_equivalence);
           for (const w of weeks) {
             const x = split.get(w.week);
-            if (x) { rccCredit += x.rcc_minutes / 60; paid25 += x.paid25; paid50 += x.paid50; } else { paid25 += w.overtime25; paid50 += w.overtime50; }
+            if (x) { rccCredit += x.rcc_minutes / 60; paid25 += x.paid25; paid50 += x.paid50; majHours += x.maj_hours; } else { paid25 += w.overtime25; paid50 += w.overtime50; }
           }
           rccCredit = Math.round(rccCredit * 100) / 100;
         }
@@ -751,7 +757,7 @@ function createApp(db, opts = {}) {
         const acc = att.accrualFor(e, c, period);
         const rec = q.get('SELECT days FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, period);
         return {
-          overtime_mode: ce.overtime_mode, rcc_credit_hours: rccCredit, recup_hours: Math.round(recupHours * 100) / 100,
+          overtime_mode: ce.overtime_mode, rcc_credit_hours: rccCredit, rcc_maj_hours: Math.round(majHours * 100) / 100, recup_hours: Math.round(recupHours * 100) / 100,
           cp_acquired: rec ? rec.days : (acc ? acc.days : 0), cp_acquired_recorded: Boolean(rec),
           employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract_type: e.contract_type,
           // En repos compensateur, les heures sup ne sont pas payées : elles alimentent le compteur
@@ -1141,7 +1147,7 @@ function createApp(db, opts = {}) {
     entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
-    d.action, d.action_done_at, d.sha256`;
+    d.action, d.action_done_at, d.sha256, d.folder`;
 
   app.get('/api/documents', auth, (req, res) => {
     if (req.user.role === 'manager' && req.query.scope === 'all') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
@@ -1159,6 +1165,8 @@ function createApp(db, opts = {}) {
     const buf = req.body;
     if (!Buffer.isBuffer(buf) || buf.subarray(0, 5).toString() !== '%PDF-') throw bad('Fichier PDF attendu');
     const { employee_id, kind = 'autre', title, action } = req.query;
+    const folder = profil.cleanFolder(req.query.folder) || null;
+    if (folder) q.run('INSERT OR IGNORE INTO vault_folders (company_id, path) VALUES (?,?)', req.user.company_id, folder);
     if (!DOC_KINDS[kind]) throw bad('Type de document inconnu');
     if (action && !['ack', 'sign'].includes(action)) throw bad('Action inconnue');
     const docTitle = String(title || DOC_KINDS[kind]).slice(0, 120);
@@ -1170,9 +1178,9 @@ function createApp(db, opts = {}) {
       const key = `${req.user.company_id}/${token()}.bin`;
       fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
       fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
-      q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by, action)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, kind, R.localDate(new Date()).slice(0, 7), docTitle, key,
-      buf.length, hash, req.user.id, action || null);
+      q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by, action, folder)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, kind, R.localDate(new Date()).slice(0, 7), docTitle, key,
+      buf.length, hash, req.user.id, action || null, folder);
     }
     audit(req, 'document.upload', { kind, title: docTitle, count: targets.length, action: action || null });
     res.status(201).json({ created: targets.length });
@@ -1260,13 +1268,25 @@ function createApp(db, opts = {}) {
   app.get('/api/posts', auth, (req, res) => {
     const mgr = req.user.role !== 'employee';
     const site = userSite(req);
-    const posts = q.all(`SELECT p.*, s.name AS site_name, ea.first_name AS author_first, ea.last_name AS author_last,
+    const posts = q.all(`SELECT p.*, s.name AS site_name, ea.first_name AS author_first, ea.last_name AS author_last, ea.id AS author_emp,
         r.read_at, r.acked_at, (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id) AS comments
       FROM posts p LEFT JOIN sites s ON s.id = p.site_id
       LEFT JOIN users ua ON ua.id = p.author_id LEFT JOIN employees ea ON ea.id = ua.employee_id
       LEFT JOIN post_reads r ON r.post_id = p.id AND r.user_id = ?
       WHERE p.company_id = ? ORDER BY p.pinned DESC, p.created_at DESC LIMIT 200`, req.user.id, req.user.company_id)
-      .filter((p) => mgr || !p.site_id || p.site_id === site);
+      .filter((p) => mgr || !p.site_id || p.site_id === site)
+      // Annonce en attente de validation : visible de son auteur et des responsables seulement
+      .filter((p) => p.status === 'published' || mgr || p.author_id === req.user.id);
+    for (const p of posts) {
+      p.mine = p.author_id === req.user.id;
+      if (p.kind === 'evenement' || p.kind === 'reunion') {
+        const rs = q.all(`SELECT r.user_id, r.answer, e.first_name, e.last_name FROM post_rsvps r JOIN users u ON u.id = r.user_id
+          LEFT JOIN employees e ON e.id = u.employee_id WHERE r.post_id = ? ORDER BY e.last_name`, p.id);
+        p.rsvp = { mine: rs.find((r) => r.user_id === req.user.id)?.answer || null,
+          yes: rs.filter((r) => r.answer === 'yes').map((r) => `${r.first_name || ''} ${r.last_name || ''}`.trim()),
+          no: rs.filter((r) => r.answer === 'no').length };
+      }
+    }
     // Affichées = lues (l'information « nouveau » renvoyée reste celle d'avant cet affichage).
     const now = new Date().toISOString();
     for (const p of posts.filter((x) => !x.read_at)) {
@@ -1285,18 +1305,76 @@ function createApp(db, opts = {}) {
     res.json(posts);
   });
 
-  app.post('/api/posts', auth, role('admin', 'manager'), (req, res) => {
+  app.post('/api/posts', auth, (req, res) => {
     const b = req.body || {};
+    const emp = req.user.role === 'employee';
+    const policy = q.get('SELECT posts_policy FROM companies WHERE id = ?', req.user.company_id).posts_policy;
+    if (emp) {
+      if (policy === 'off') throw new HttpError(403, "Les annonces des salariés ne sont pas activées dans l'entreprise");
+      if (!['info', 'evenement'].includes(b.kind)) throw bad('Un salarié peut publier une information ou un événement');
+      // Un salarié ne peut ni épingler, ni exiger un accusé de lecture, ni viser un autre site que le sien
+      b.pinned = false; b.ack_required = false;
+      if (b.site_id && Number(b.site_id) !== userSite(req)) throw bad('Vous pouvez viser toute l\'équipe ou votre site');
+    }
     if (!POST_KINDS.includes(b.kind)) throw bad('Type de publication inconnu');
     if (!b.title || !b.body) throw bad('Titre et texte obligatoires');
     if (String(b.body).length > 5000) throw bad('Texte trop long (5000 caractères maximum)');
     if (b.site_id && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', b.site_id, req.user.company_id)) throw bad('Site inconnu');
     if (b.event_at && Number.isNaN(Date.parse(b.event_at))) throw bad("Date de l'événement invalide");
-    const r = q.run(`INSERT INTO posts (company_id, author_id, kind, title, body, site_id, event_at, location, ack_required, pinned)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, req.user.id, b.kind, String(b.title).slice(0, 150), b.body,
-    b.site_id || null, b.event_at || null, b.location ? String(b.location).slice(0, 150) : null, b.ack_required ? 1 : 0, b.pinned ? 1 : 0);
-    audit(req, 'post.create', { id: Number(r.lastInsertRowid), kind: b.kind, ack_required: Boolean(b.ack_required) });
+    const status = emp && policy === 'moderated' ? 'pending' : 'published';
+    const r = q.run(`INSERT INTO posts (company_id, author_id, kind, title, body, site_id, event_at, location, ack_required, pinned, status)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, req.user.id, b.kind, String(b.title).slice(0, 150), b.body,
+    b.site_id || null, b.event_at || null, b.location ? String(b.location).slice(0, 150) : null, b.ack_required ? 1 : 0, b.pinned ? 1 : 0, status);
+    audit(req, 'post.create', { id: Number(r.lastInsertRowid), kind: b.kind, ack_required: Boolean(b.ack_required), status });
     res.status(201).json(q.get('SELECT * FROM posts WHERE id = ?', r.lastInsertRowid));
+  });
+
+  // Validation d'une annonce de salarié
+  app.post('/api/posts/:id/approve', auth, role('admin', 'manager'), (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    q.run("UPDATE posts SET status = 'published', created_at = datetime('now') WHERE id = ?", p.id);
+    audit(req, 'post.approve', { id: p.id });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/posts/settings', auth, (req, res) => {
+    res.json({ posts_policy: q.get('SELECT posts_policy FROM companies WHERE id = ?', req.user.company_id).posts_policy });
+  });
+  app.put('/api/posts/settings', auth, role('admin'), (req, res) => {
+    const v = (req.body || {}).posts_policy;
+    if (!['off', 'moderated', 'free'].includes(v)) throw bad('Choix inconnu');
+    q.run('UPDATE companies SET posts_policy = ? WHERE id = ?', v, req.user.company_id);
+    audit(req, 'posts.policy', { posts_policy: v });
+    res.json({ posts_policy: v });
+  });
+
+  // Participation à un événement ou une réunion
+  app.post('/api/posts/:id/rsvp', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    if (!['evenement', 'reunion'].includes(p.kind) || p.status !== 'published') throw bad('Cette publication n\'est pas un événement');
+    const a = (req.body || {}).answer;
+    if (a === null || a === '') q.run('DELETE FROM post_rsvps WHERE post_id = ? AND user_id = ?', p.id, req.user.id);
+    else if (['yes', 'no'].includes(a)) {
+      q.run(`INSERT INTO post_rsvps (post_id, user_id, answer, at) VALUES (?,?,?,?)
+        ON CONFLICT(post_id, user_id) DO UPDATE SET answer = excluded.answer, at = excluded.at`, p.id, req.user.id, a, new Date().toISOString());
+    } else throw bad('Réponse inconnue');
+    res.json({ ok: true });
+  });
+
+  // Fichier agenda (.ics) d'un événement : à ouvrir dans Google Agenda, Outlook ou l'iPhone
+  app.get('/api/posts/:id/event.ics', auth, (req, res) => {
+    const p = visiblePost(req, req.params.id);
+    if (!p.event_at || p.status !== 'published') throw new HttpError(404, 'Aucune date pour cette publication');
+    // event_at est une heure locale de La Réunion (UTC+4, sans heure d'été)
+    const start = new Date(`${p.event_at.slice(0, 16)}:00+04:00`);
+    if (Number.isNaN(start.getTime())) throw bad('Date invalide');
+    const end = new Date(start.getTime() + 2 * 3600 * 1000);
+    const f = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const t = (x) => String(x || '').replace(/\\/g, '\\\\').replace(/([,;])/g, '\\$1').replace(/\r?\n/g, '\\n');
+    const body = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ZotRH//Communaute//FR', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
+      `UID:post-${p.id}@zotrh`, `DTSTAMP:${f(new Date())}`, `DTSTART:${f(start)}`, `DTEND:${f(end)}`, `SUMMARY:${t(p.title)}`,
+      p.location ? `LOCATION:${t(p.location)}` : null, `DESCRIPTION:${t(p.body.slice(0, 1000))}`, 'END:VEVENT', 'END:VCALENDAR'].filter(Boolean).join('\r\n');
+    res.set('Content-Type', 'text/calendar; charset=utf-8').set('Content-Disposition', `attachment; filename="evenement-${p.id}.ics"`).send(body);
   });
 
   app.post('/api/posts/:id/read', auth, (req, res) => {
@@ -1339,8 +1417,9 @@ function createApp(db, opts = {}) {
     res.status(201).json({ ok: true });
   });
 
-  app.delete('/api/posts/:id', auth, role('admin', 'manager'), (req, res) => {
+  app.delete('/api/posts/:id', auth, (req, res) => {
     const p = visiblePost(req, req.params.id);
+    if (req.user.role === 'employee' && p.author_id !== req.user.id) throw new HttpError(403, 'Seul l\'auteur peut supprimer son annonce');
     if (req.user.role !== 'admin' && p.author_id !== req.user.id) throw new HttpError(403, "Seul l'auteur ou l'administrateur peut supprimer");
     q.run('DELETE FROM posts WHERE id = ?', p.id);
     audit(req, 'post.delete', { id: p.id, title: p.title });
@@ -1507,6 +1586,7 @@ function createApp(db, opts = {}) {
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
   discussions.register(app, { q, auth, audit, bad, HttpError, clock });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
+  profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
@@ -1528,6 +1608,8 @@ function createApp(db, opts = {}) {
     if (c.cyclone_level !== 'none') push('high', `Alerte cyclonique : ${c.cyclone_level}`, 'Organisation du travail à adapter ; badgeage suspendu en alerte rouge.');
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
     const sites = q.all('SELECT id FROM sites WHERE company_id = ?', c.id);
+    const pendingPosts = q.get("SELECT COUNT(*) AS n FROM posts WHERE company_id = ? AND status = 'pending'", c.id).n;
+    if (pendingPosts) push('medium', `${pendingPosts} annonce(s) de salarié à valider`, 'Communauté › Annonces');
     if (!sites.length) push('medium', 'Aucun site paramétré', 'Ajoutez vos sites pour activer le contrôle de zone au badgeage.');
     for (const e of emps) {
       const name = `${e.first_name} ${e.last_name}`;

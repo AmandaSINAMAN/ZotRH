@@ -98,6 +98,7 @@ const sectionOf = (r) => (typeof r.section === 'function' ? r.section(NAV_ROLE |
 
 async function router() {
   if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
+  if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
@@ -470,8 +471,82 @@ const SITE_COLORS = ['#1f6f8b', '#8a5a2b', '#2e7d4f', '#7a3e8a', '#b5523b', '#3f
 const weekNumber = (d) => { const t = new Date(d + 'T12:00:00Z'); const day = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - day + 3); const first = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)); return 1 + Math.round(((t - first) / 86400000 - 3 + ((first.getUTCDay() + 6) % 7)) / 7); };
 const longDate = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 
+let PLAN_MODE = (() => { try { return localStorage.getItem('zotrh-plan-mode') || 'semaine'; } catch { return 'semaine'; } })();
+let CAL_MONTH = null;
+const modeToggle = () => `<div class="seg" role="group" aria-label="Affichage"><button type="button" class="${PLAN_MODE === 'semaine' ? '' : 'ghost'} small" data-pmode="semaine">Semaine</button><button type="button" class="${PLAN_MODE === 'mois' ? '' : 'ghost'} small" data-pmode="mois">Mois</button></div>`;
+const bindMode = (v) => v.querySelectorAll('[data-pmode]').forEach((b) => b.addEventListener('click', () => {
+  PLAN_MODE = b.dataset.pmode; try { localStorage.setItem('zotrh-plan-mode', PLAN_MODE); } catch { /* */ }
+  if (PLAN_MODE === 'mois') CAL_MONTH = (PLAN_WEEK ? (R_weekStart(today()) === PLAN_WEEK ? today() : addDaysStr(PLAN_WEEK, 3)) : today()).slice(0, 7); else if (CAL_MONTH) PLAN_WEEK = `${CAL_MONTH}-01`;
+  viewPlanning(v);
+}));
+const frLong = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+const absText = (a) => {
+  const n = `${a.first_name} ${a.last_name}`, s0 = a.start_date, e0 = a.end_date;
+  if (s0 === e0) return `${n} absent(e) le ${frLong(s0)}`;
+  const d = (x, o) => new Date(x + 'T12:00:00Z').toLocaleDateString('fr-FR', o);
+  const from = s0.slice(0, 7) === e0.slice(0, 7) ? d(s0, { day: 'numeric' }) : s0.slice(0, 4) === e0.slice(0, 4) ? d(s0, { day: 'numeric', month: 'long' }) : frLong(s0);
+  return `${n} absent(e) du ${from} au ${frLong(e0)}`;
+};
+
+/** Agenda du mois, façon agenda en ligne : absences en bandeaux sur plusieurs jours, fériés, événements, mes créneaux. */
+async function viewMonth(v, mgr) {
+  if (!CAL_MONTH) CAL_MONTH = today().slice(0, 7);
+  const first = `${CAL_MONTH}-01`, gridStart = R_weekStart(first);
+  const [y, m] = CAL_MONTH.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const gridEnd = addDaysStr(R_weekStart(last), 6);
+  const cal = await api('GET', `/api/team-calendar?from=${gridStart}&to=${gridEnd}`);
+  const hol = new Map(cal.holidays.map((h) => [h.date, h.name]));
+  const leaveName = (a) => (a.type ? ({ CP: 'congés payés', RECUP: 'récupération', MALADIE: 'arrêt', SANS_SOLDE: 'sans solde', AUTRE: 'absence' }[a.type] || 'absence') : 'absent(e)');
+  const weeks = [];
+  for (let w = gridStart; w <= gridEnd; w = addDaysStr(w, 7)) weeks.push(w);
+  const MAXL = 4;
+  const weekHtml = (w) => {
+    const wEnd = addDaysStr(w, 6), col = (d) => Math.round((Date.parse(d) - Date.parse(w)) / 86400000) + 1;
+    const items = [
+      ...cal.absences.filter((a) => a.end_date >= w && a.start_date <= wEnd).map((a) => {
+        const s0 = a.start_date < w ? w : a.start_date, e0 = a.end_date > wEnd ? wEnd : a.end_date;
+        const self = a.employee_id === ME.employee?.id;
+        return { c: col(s0), span: col(e0) - col(s0) + 1, cls: `ev-abs ${a.status === 'pending' ? 'pending' : ''} ${self ? 'self' : ''}`,
+          html: `${a.start_date < w ? '‹ ' : ''}<strong>${esc(a.first_name)} ${esc(a.last_name)}</strong> · ${a.status === 'pending' ? 'demande en attente' : esc(leaveName(a))}${a.end_date > wEnd ? ' ›' : ''}`, title: absText(a) };
+      }),
+      ...cal.events.filter((e) => e.event_at.slice(0, 10) >= w && e.event_at.slice(0, 10) <= wEnd).map((e) => ({ c: col(e.event_at.slice(0, 10)), span: 1, cls: `ev-post ${e.rsvp === 'yes' ? 'going' : ''}`, href: '#/annonces',
+        html: `${e.rsvp === 'yes' ? '✓ ' : ''}${e.event_at.slice(11, 16)} ${esc(e.title)}`, title: `${e.title}${e.location ? ` — ${e.location}` : ''}${e.rsvp === 'yes' ? ' (vous participez)' : ''}` })),
+      ...(!mgr ? cal.shifts.filter((x) => x.date >= w && x.date <= wEnd).map((x) => ({ c: col(x.date), span: 1, cls: `ev-shift ${x.published ? '' : 'pending'}`, html: `${x.start_time}–${x.end_time}${x.label ? ` ${esc(x.label)}` : ''}`, title: x.label || 'Créneau de travail' })) : []),
+    ].sort((a, b) => a.c - b.c || b.span - a.span);
+    const lanes = [], hidden = {};
+    for (const it of items) {
+      let l = 0; while (lanes[l] && lanes[l].some((o) => it.c < o.c + o.span && o.c < it.c + it.span)) l++;
+      if (l >= MAXL) { for (let k = it.c; k < it.c + it.span; k++) hidden[k] = (hidden[k] || 0) + 1; continue; }
+      (lanes[l] = lanes[l] || []).push(it); it.lane = l;
+    }
+    const days = [0, 1, 2, 3, 4, 5, 6].map((k) => addDaysStr(w, k));
+    return `<div class="mweek">${days.map((d, k) => `<div class="mday ${d.slice(0, 7) !== CAL_MONTH ? 'out' : ''} ${d === today() ? 'today' : ''} ${hol.has(d) ? 'hol' : ''} ${k > 4 ? 'we' : ''}" style="grid-column:${k + 1};grid-row:1 / span ${MAXL + 2}" data-day="${d}">
+        <span class="mnum">${Number(d.slice(8))}</span>${hol.has(d) ? `<small class="mhol">${esc(hol.get(d))}</small>` : ''}${hidden[k + 1] ? `<small class="mmore" style="grid-row:${MAXL + 2}">+${hidden[k + 1]} autre(s)</small>` : ''}</div>`).join('')}
+      ${items.filter((it) => it.lane !== undefined).map((it) => `<${it.href ? `a href="${it.href}"` : 'div'} class="ev ${it.cls}" style="grid-column:${it.c} / span ${it.span};grid-row:${it.lane + 2}" title="${esc(it.title)}">${it.html}</${it.href ? 'a' : 'div'}>`).join('')}</div>`;
+  };
+  const monthAbs = cal.absences.filter((a) => a.end_date >= first && a.start_date <= last && a.status === 'approved');
+  const title = new Date(first + 'T12:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  v.innerHTML = `<h1>${mgr ? "Planning d'équipe" : 'Mon planning'}</h1>
+    <div class="card plan-bar"><div class="plan-nav"><button class="ghost" id="mprev" aria-label="Mois précédent">‹</button>
+      <div class="plan-week"><strong style="text-transform:capitalize">${esc(title)}</strong><small>agenda de l'équipe</small></div>
+      <button class="ghost" id="mnext" aria-label="Mois suivant">›</button>${CAL_MONTH !== today().slice(0, 7) ? '<button class="ghost small" id="mnow">Aujourd\'hui</button>' : ''}</div>${modeToggle()}</div>
+    <div class="card cal-card"><div class="mhead">${DAYS.map((d) => `<span>${d}</span>`).join('')}</div>${weeks.map(weekHtml).join('')}
+      <div class="plan-legend"><span><i class="lg-abs"></i>Absence${mgr ? '' : ' (sans motif pour les collègues)'}</span><span><i class="lg-abs pend"></i>Demande en attente</span><span><i class="lg-post"></i>Événement (cliquer pour répondre)</span>${mgr ? '' : '<span><i class="lg-shift"></i>Mes créneaux</span>'}<span><i class="lg-hol"></i>Jour férié</span></div></div>
+    <div class="card"><h2>Absences du mois</h2>${monthAbs.map((a) => `<div class="absent mabs">${avatar(`${a.first_name} ${a.last_name}`, null, a.employee_id)}<span>${esc(absText(a))}${a.type && mgr ? ` <span class="pill">${esc(leaveName(a))}</span>` : ''}</span></div>`).join('') || '<p class="muted">Personne n\'est absent ce mois-ci.</p>'}
+      <p class="small muted">Chacun voit qui est absent pour savoir qui contacter. Le motif n'est visible que des responsables (et de la personne elle-même).</p></div>`;
+  const go = (mo) => { CAL_MONTH = mo; viewPlanning(v); };
+  const shift = (n) => { const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+  $('#mprev').addEventListener('click', () => go(shift(-1)));
+  $('#mnext').addEventListener('click', () => go(shift(1)));
+  $('#mnow')?.addEventListener('click', () => go(today().slice(0, 7)));
+  bindMode(v);
+  v.querySelectorAll('.mday').forEach((c) => c.addEventListener('dblclick', () => { PLAN_MODE = 'semaine'; PLAN_WEEK = c.dataset.day; viewPlanning(v); }));
+}
+
 async function viewPlanning(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee'; // en vue « Mon espace salarié » : planning personnel
+  if (PLAN_MODE === 'mois') return viewMonth(v, mgr);
   const [data, sites] = await Promise.all([api('GET', `/api/shifts?week=${PLAN_WEEK || today()}`), mgr ? api('GET', '/api/sites') : []]);
   PLAN_WEEK = data.week;
   const end = addDaysStr(data.week, 6);
@@ -483,9 +558,13 @@ async function viewPlanning(v) {
 
   if (!mgr) {
     const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {}, planned_minutes: 0 };
+    const cal = await api('GET', `/api/team-calendar?from=${data.week}&to=${end}`).catch(() => ({ absences: [], events: [] }));
+    const others = cal.absences.filter((a) => a.employee_id !== ME.employee?.id && a.status === 'approved');
     const badged = Object.values(r.actual_hours_by_day).reduce((a, x) => a + x, 0);
     v.innerHTML = `<h1>Mon planning</h1>
-      <div class="card plan-bar">${nav}<div class="plan-sum"><span><small class="muted">Prévu</small><strong>${hhmm(r.planned_minutes)}</strong></span>${badged ? `<span><small class="muted">Badgé</small><strong>${num(Math.round(badged * 100) / 100)} h</strong></span>` : ''}</div></div>
+      <div class="card plan-bar">${nav}${modeToggle()}<div class="plan-sum"><span><small class="muted">Prévu</small><strong>${hhmm(r.planned_minutes)}</strong></span>${badged ? `<span><small class="muted">Badgé</small><strong>${num(Math.round(badged * 100) / 100)} h</strong></span>` : ''}</div></div>
+      ${others.length || cal.events.length ? `<div class="card week-team">${others.length ? `<div><strong>Absents cette semaine</strong>${others.map((a) => `<span class="wt-item">${avatar(`${a.first_name} ${a.last_name}`, null, a.employee_id)}${esc(absText(a))}</span>`).join('')}</div>` : ''}
+        ${cal.events.length ? `<div><strong>Événements</strong>${cal.events.map((e) => `<a class="wt-item" href="#/annonces">📅 ${new Date(e.event_at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' })} ${e.event_at.slice(11, 16)} · ${esc(e.title)}${e.rsvp === 'yes' ? ' ✓' : ''}</a>`).join('')}</div>` : ''}</div>` : ''}
       <div class="week-cards">${data.days.map((d, k) => {
         const shifts = r.shifts.filter((x) => x.date === d.date);
         const leave = r.leaves.find((l) => d.date >= l.start_date && d.date <= l.end_date);
@@ -512,6 +591,7 @@ async function viewPlanning(v) {
     $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
     $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
     $('#now')?.addEventListener('click', () => go(today()));
+    bindMode(v);
     bindPlace($('#propf'));
     onSubmit($('#propf'), async (d) => { await api('POST', '/api/shifts/propose', placeData(d)); toast('Proposition envoyée à votre responsable'); viewPlanning(v); });
     v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
@@ -524,7 +604,7 @@ async function viewPlanning(v) {
   const rows = data.rows.filter((r) => (!PLAN_SITE || String(r.employee.site_id) === PLAN_SITE) && (!PLAN_Q || `${r.employee.first_name} ${r.employee.last_name} ${r.employee.job_title || ''}`.toLowerCase().includes(PLAN_Q)));
   v.innerHTML = `<h1>Planning d'équipe</h1>
     <div class="card plan-bar">${nav}
-      <div class="plan-tools">${sites.length ? `<select id="psite" aria-label="Site"><option value="">Tous les sites</option>${sites.map((x) => `<option value="${x.id}" ${String(x.id) === PLAN_SITE ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+      <div class="plan-tools">${modeToggle()}${sites.length ? `<select id="psite" aria-label="Site"><option value="">Tous les sites</option>${sites.map((x) => `<option value="${x.id}" ${String(x.id) === PLAN_SITE ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
         <input id="pq" placeholder="Rechercher" value="${esc(PLAN_Q)}" aria-label="Rechercher un salarié">
         <button class="ghost small" id="copy" title="Copier les créneaux de la semaine précédente">Copier sem. préc.</button>
         <button class="ghost small" id="ptypebtn">Types de planning</button>
@@ -537,7 +617,7 @@ async function viewPlanning(v) {
       ${data.days.map((d, k) => `<div class="pg-h ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''} ${k > 4 ? 'we' : ''}" title="${esc(d.holiday || '')}"><span>${DAYS[k]}</span><strong>${Number(d.date.slice(8))}</strong>${d.holiday ? '<small>férié</small>' : ''}</div>`).join('')}
       ${rows.map((r) => {
         const e = r.employee, contract = Math.round(e.weekly_hours * 60), pct = contract ? Math.min(130, Math.round(r.planned_minutes / contract * 100)) : 0;
-        return `<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
+        return `<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
             <div class="hours ${r.planned_minutes > contract ? 'over' : r.planned_minutes < contract ? 'under' : ''}"><span style="width:${Math.min(100, pct)}%"></span></div><small class="${r.planned_minutes > contract ? 'warn-t' : 'muted'}">${hhmm(r.planned_minutes)} / ${hhmm(contract)}</small></div>
           ${data.days.map((d, k) => {
             const shifts = r.shifts.filter((x) => x.date === d.date);
@@ -557,6 +637,7 @@ async function viewPlanning(v) {
   $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
   $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
   $('#now')?.addEventListener('click', () => go(today()));
+  bindMode(v);
   $('#psite')?.addEventListener('change', (ev) => { PLAN_SITE = ev.target.value; viewPlanning(v); });
   let t; $('#pq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { PLAN_Q = ev.target.value.trim().toLowerCase(); viewPlanning(v).then(() => { const q2 = $('#pq'); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); }); }, 300); });
   $('#ptypebtn').addEventListener('click', () => { const b = $('#ptypes'); b.hidden = !b.hidden; if (!b.hidden) { planningTypes(b, v); b.scrollIntoView({ behavior: 'smooth' }); } });
@@ -641,7 +722,7 @@ async function sharedPlannings(box, week) {
   const share = ME.employee.planning_share || 'none';
   box.innerHTML = `<div class="card"><h2>Partage de mon planning</h2>
     <div class="row"><label style="margin:0">Mes collègues peuvent voir mon planning :<select id="pshare">${[['none', 'Personne (seulement mes responsables RH)'], ['manager', 'Les personnes que j\'encadre'], ['department', 'Mon service'], ['company', 'Toute la structure']].map(([k, l]) => `<option value="${k}" ${k === share ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-    <p class="small muted">Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif (« Qui est absent ? »).</p>
+    <p class="small muted">Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif, dans l'agenda de l'équipe.</p>
     ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${esc(r.employee.first_name)} ${esc(r.employee.last_name)}</strong>
       <span class="small">${r.shifts.map((s) => `${DAYS[(new Date(s.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${s.start_time}–${s.end_time}${s.label ? ` <span class="muted">${esc(s.label)}</span>` : ''}`).join(' · ') || '<span class="muted">aucun créneau</span>'}</span></div>`).join('')}` : ''}</div>`;
   $('#pshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/me/planning-share', { share: e.target.value }); ME.employee.planning_share = e.target.value; toast('Partage enregistré'); } catch (err) { toast(err.message); } });
@@ -731,6 +812,26 @@ function download(url, fallbackName) {
 const monthLabel = (p) => (p ? new Date(p + '-01T00:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
 
 let KINDS = {};
+let VAULT_FOLDERS = [];
+// Dossier d'un document : celui choisi par le RH, sinon un rangement automatique selon le type
+const DEFAULT_FOLDER = { bulletin: 'Bulletins de paie', contrat: 'Contrats et avenants', avenant: 'Contrats et avenants', fin_contrat: 'Contrats et avenants',
+  medecine: 'Santé au travail', reglement: 'Règlement et chartes', formation: 'Formation', diplome: 'Formation', attestation: 'Attestations', mutuelle: 'Mutuelle',
+  entretien: 'Entretiens', courrier: 'Courriers RH', fiche_poste: 'Poste', cv: 'Poste', droit_image: 'Autorisations', autre: 'Autres documents' };
+const folderOf = (d) => d.folder || (d.kind === 'bulletin' && d.period ? `Bulletins de paie/${d.period.slice(0, 4)}` : DEFAULT_FOLDER[d.kind] || 'Autres documents');
+/** Arborescence repliable : dossiers, sous-dossiers, puis documents. */
+function folderTree(docs, render, extraFolders = []) {
+  const root = { sub: new Map(), docs: [] };
+  const node = (path) => path.split('/').reduce((n, part) => { if (!n.sub.has(part)) n.sub.set(part, { sub: new Map(), docs: [] }); return n.sub.get(part); }, root);
+  for (const f of extraFolders) node(f);
+  for (const d of docs) node(folderOf(d)).docs.push(d);
+  const count = (n) => n.docs.length + [...n.sub.values()].reduce((a, x) => a + count(x), 0);
+  const fresh = (n) => n.docs.some((d) => !d.first_viewed_at || (d.action && !d.action_done_at)) || [...n.sub.values()].some(fresh);
+  const draw = (n, depth) => [...n.sub.entries()].sort(([a], [b]) => b.localeCompare(a, 'fr', { numeric: true }) * (/^\d{4}$/.test(a) ? 1 : -1))
+    .map(([name, x]) => `<details class="folder" ${depth === 0 && fresh(x) ? 'open' : ''}><summary>📁 ${esc(name)} <small class="muted">${count(x)}</small>${fresh(x) ? ' <span class="pill ok">nouveau</span>' : ''}</summary>
+      <div class="folder-in">${draw(x, depth + 1)}${x.docs.map(render).join('')}${!count(x) ? '<p class="muted small">Dossier vide</p>' : ''}</div></details>`).join('');
+  return draw(root, 0);
+}
+
 async function viewVault(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
@@ -747,18 +848,23 @@ async function viewVault(v) {
         <label>Type<select name="kind">${Object.entries(KINDS).filter(([k]) => k !== 'bulletin').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
         <label>Titre<input name="title" maxlength="120" placeholder="ex. Avenant n°2 — changement de site"></label>
         <label>Demander au salarié<select name="action"><option value="">Rien (simple dépôt)</option><option value="ack">Un accusé de réception</option><option value="sign">Une signature</option></select></label>
+        <label>Dossier (facultatif)<input name="folder" list="vfolders" maxlength="200" placeholder="Rangement automatique selon le type"><datalist id="vfolders"></datalist></label>
         <label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
         <div><button type="submit">Déposer</button></div>
       </form>
       <p class="notice">Ne déposez jamais d'information médicale : pour la médecine du travail, seule l'attestation de suivi ou l'avis d'aptitude remis par le service de santé au travail a sa place ici.</p></div>
-      <div class="card"><h2>Bulletins déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
+      <div class="card"><h2>Dossiers du coffre-fort</h2>
+        <p class="muted small">Les mêmes dossiers apparaissent dans le coffre-fort de chaque salarié, qui n'y voit que ses propres documents. Sans dossier choisi, ZotRH range automatiquement (Bulletins de paie › 2026, Contrats et avenants…). Pour un sous-dossier, utilisez « / » : <em>Formation/Attestations</em>.</p>
+        <form id="vff" class="row"><input name="path" required maxlength="200" placeholder="Nouveau dossier, ex. Formation/Attestations" style="flex:1;min-width:220px"><button type="submit">Créer</button></form>
+        <div id="vflist" class="small"></div></div>
+      <div class="card"><h2>Documents déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
     ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
       <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
       <div class="alert ${ME.employee.ebulletin_optout ? 'medium' : 'info'} row" style="justify-content:space-between">
         <div>${ME.employee.ebulletin_optout ? 'Vous avez choisi de recevoir vos bulletins <strong>en papier</strong>.' : 'Vous recevez vos bulletins <strong>dans ZotRH</strong>.'}
           <small>Choix enregistré le ${dateTime(ME.employee.ebulletin_choice_at || ME.employee.ebulletin_info_at)}</small></div>
         <button class="ghost" id="eb-switch">${ME.employee.ebulletin_optout ? 'Revenir au bulletin électronique' : 'Je préfère le papier'}</button></div>
-      ${mine.map((d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+      ${mine.length ? folderTree(mine, (d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
           ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
           ${/rectificatif/.test(d.title) ? '<span class="pill warn">rectificatif</span>' : ''}${d.first_viewed_at ? '' : '<span class="pill ok">nouveau</span>'}
           ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'à signer' : 'accusé de réception demandé'}</span>` : ''}
@@ -766,7 +872,7 @@ async function viewVault(v) {
           <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
         <div class="row"><button class="ghost" data-dl="${d.id}">${d.action && !d.first_viewed_at ? 'Lire' : 'Télécharger'}</button>
           ${d.action && !d.action_done_at && d.first_viewed_at ? `<button data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
-          ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`).join('') || '<p class="muted">Aucun document pour le moment.</p>'}
+          ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
       </div>` : ''}`;
   $('#eb-switch')?.addEventListener('click', async () => {
     const paper = !ME.employee.ebulletin_optout;
@@ -779,6 +885,17 @@ async function viewVault(v) {
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
   if (!admin) return;
   loadAllDocs();
+  const loadFolders = async () => {
+    const fl = await api('GET', '/api/vault/folders');
+    VAULT_FOLDERS = [...new Set([...Object.values(DEFAULT_FOLDER), ...fl])].sort((a, b) => a.localeCompare(b, 'fr'));
+    $('#vfolders').innerHTML = VAULT_FOLDERS.map((f) => `<option value="${esc(f)}">`).join('');
+    $('#vflist').innerHTML = fl.length ? fl.map((f) => `<span class="pill">📁 ${esc(f)} <button type="button" class="linkbtn" data-vfdel="${esc(f)}" title="Supprimer ce dossier">✕</button></span>`).join(' ') : '<span class="muted">Aucun dossier personnalisé : rangement automatique.</span>';
+    $('#vflist').querySelectorAll('[data-vfdel]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api('DELETE', '/api/vault/folders', { path: b.dataset.vfdel }); loadFolders(); } catch (e) { toast(e.message); }
+    }));
+  };
+  loadFolders();
+  onSubmit($('#vff'), async (d) => { await api('POST', '/api/vault/folders', d); toast('Dossier créé'); $('#vff').reset(); loadFolders(); });
   api('GET', '/api/employees').then((emps) => {
     $('#up').elements.employee_id.insertAdjacentHTML('beforeend', emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join(''));
   });
@@ -788,7 +905,7 @@ async function viewVault(v) {
     const f = ev.target, el = f.elements, file = el.file.files[0];
     if (!file) return toast('Choisissez un PDF');
     if (el.employee_id.value === 'all' && !confirm('Déposer ce document dans le coffre-fort de TOUS les salariés ?')) return;
-    const qs = new URLSearchParams({ employee_id: el.employee_id.value, kind: el.kind.value, title: el.title.value || '', action: el.action.value });
+    const qs = new URLSearchParams({ employee_id: el.employee_id.value, kind: el.kind.value, title: el.title.value || '', action: el.action.value, folder: el.folder.value || '' });
     if (!el.action.value) qs.delete('action');
     try {
       const res = await fetch(`/api/documents/upload?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
@@ -836,13 +953,18 @@ async function viewVault(v) {
 
   async function loadAllDocs() {
     const all = await api('GET', '/api/documents?scope=all');
-    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
-      ${all.map((d) => `<tr><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td>${dateTime(d.uploaded_at + 'Z')}</td>
+    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Dossier</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
+      ${all.map((d) => `<tr><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td><button type="button" class="linkbtn" data-mv="${d.id}" data-f="${esc(folderOf(d))}" title="Changer de dossier">📁 ${esc(folderOf(d))}</button></td><td>${dateTime(d.uploaded_at + 'Z')}</td>
         <td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">pas encore</span>'}</td>
         <td>${!d.action ? '—' : d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : `<span class="pill warn">${d.action === 'sign' ? 'signature' : 'accusé'} en attente</span>`}</td>
         <td class="row">${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}${d.action === 'sign' && d.action_done_at ? '' : `<button class="ghost" data-del="${d.id}">Retirer</button>`}</td></tr>`).join('')}</tbody></table></div>
       <p class="notice">Retirer un bulletin sert à corriger une erreur de dépôt. Chaque dépôt, consultation et retrait est enregistré dans le journal d'audit.</p>`
-      : '<p class="muted">Aucun bulletin déposé.</p>';
+      : '<p class="muted">Aucun document déposé.</p>';
+    $('#alldocs').querySelectorAll('[data-mv]').forEach((b) => b.addEventListener('click', async () => {
+      const f = prompt(`Ranger ce document dans quel dossier ?\n(sous-dossier avec « / », vide = rangement automatique)\n\nDossiers existants : ${VAULT_FOLDERS.join(', ')}`, b.dataset.f);
+      if (f === null) return;
+      try { await api('PUT', `/api/documents/${b.dataset.mv}/folder`, { folder: f }); toast('Document déplacé'); loadAllDocs(); } catch (e) { toast(e.message); }
+    }));
     $('#alldocs').querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
     $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
@@ -899,21 +1021,41 @@ const nl2br = (t) => esc(t).replace(/\n/g, '<br>');
 
 async function viewTeam(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
-  const [posts, sites] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : []]);
+  const admin = (NAV_ROLE || ME.user.role) === 'admin';
+  const [posts, sites, st] = await Promise.all([api('GET', '/api/posts'), mgr ? api('GET', '/api/sites') : [], api('GET', '/api/posts/settings')]);
+  const canPost = mgr || st.posts_policy !== 'off';
+  const kinds = mgr ? POST_KINDS : { info: 'Information', evenement: 'Événement' };
+  const pending = posts.filter((p) => p.status === 'pending');
   v.innerHTML = `${commTabs('fil')}
-    ${mgr ? `<div class="card"><h2>Nouvelle publication</h2><form id="pf2"><div class="grid">
-      <label>Type<select name="kind">${Object.entries(POST_KINDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-      <label>Titre<input name="title" required maxlength="150"></label>
-      <label>Pour<select name="site_id" data-allow-empty="1"><option value="">Toute l'équipe</option>${sites.map((x) => `<option value="${x.id}">Site ${esc(x.name)}</option>`).join('')}</select></label>
+    ${admin ? `<div class="card row" style="justify-content:space-between"><span class="small">Annonces des salariés :</span>
+      <select id="ppol" style="width:auto;margin:0">${[['moderated', 'autorisées, validées par un responsable avant publication'], ['free', 'autorisées, publiées directement'], ['off', 'désactivées (seuls les responsables publient)']]
+        .map(([k, l]) => `<option value="${k}" ${st.posts_policy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+    ${canPost ? `<div class="card"><details ${mgr ? '' : ''}><summary><strong>${mgr ? 'Nouvelle publication' : 'Publier une annonce'}</strong> <small class="muted">${mgr ? 'information, réunion, événement, résultats' : `information ou événement${st.posts_policy === 'moderated' ? ', publié après validation d\'un responsable' : ''}`}</small></summary>
+      <form id="pf2"><div class="grid">
+      <label>Type<select name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label>Titre<input name="title" required maxlength="150" placeholder="${mgr ? '' : 'Pot de départ de Léa, covoiturage, sortie d\'équipe…'}"></label>
+      ${mgr ? `<label>Pour<select name="site_id" data-allow-empty="1"><option value="">Toute l'équipe</option>${sites.map((x) => `<option value="${x.id}">Site ${esc(x.name)}</option>`).join('')}</select></label>` : ''}
       <label>Date et heure (réunion, événement)<input type="datetime-local" name="event_at"></label>
       <label>Lieu<input name="location" maxlength="150"></label></div>
       <label>Message<textarea name="body" rows="4" required maxlength="5000"></textarea></label>
-      <div class="row small"><label><input type="checkbox" name="ack_required" style="width:auto"> Information importante : demander « J'ai pris connaissance »</label>
-        <label><input type="checkbox" name="pinned" style="width:auto"> Épingler en haut</label></div>
-      <button type="submit">Publier</button></form></div>` : ''}
-    <div id="feed">${posts.map((p) => postCard(p, mgr)).join('') || '<div class="card muted">Aucune publication pour le moment.</div>'}</div>`;
-  if (mgr) onSubmit($('#pf2'), async (d) => { d.site_id = d.site_id ? Number(d.site_id) : null; await api('POST', '/api/posts', d); toast('Publié'); viewTeam(v); });
+      ${mgr ? `<div class="row small"><label><input type="checkbox" name="ack_required" style="width:auto"> Information importante : demander « J'ai pris connaissance »</label>
+        <label><input type="checkbox" name="pinned" style="width:auto"> Épingler en haut</label></div>` : ''}
+      <button type="submit">${mgr || st.posts_policy === 'free' ? 'Publier' : 'Envoyer pour validation'}</button></form></details></div>` : ''}
+    ${mgr && pending.length ? `<h2>À valider (${pending.length})</h2>${pending.map((p) => postCard(p, mgr)).join('')}<h2>Publiées</h2>` : ''}
+    <div id="feed">${posts.filter((p) => !(mgr && p.status === 'pending')).map((p) => postCard(p, mgr)).join('') || '<div class="card muted">Aucune publication pour le moment.</div>'}</div>`;
+  $('#ppol')?.addEventListener('change', async (ev) => { await api('PUT', '/api/posts/settings', { posts_policy: ev.target.value }); toast('Choix enregistré'); });
+  if (canPost) onSubmit($('#pf2'), async (d) => {
+    d.site_id = d.site_id ? Number(d.site_id) : null;
+    const r = await api('POST', '/api/posts', d);
+    toast(r.status === 'pending' ? 'Annonce envoyée : elle sera visible après validation' : 'Publié'); viewTeam(v);
+  });
   v.querySelectorAll('[data-ack]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/posts/${b.dataset.ack}/ack`); toast('Merci, c\'est noté'); viewTeam(v); }));
+  v.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/posts/${b.dataset.approve}/approve`); toast('Annonce publiée'); viewTeam(v); }));
+  v.querySelectorAll('[data-rsvp]').forEach((b) => b.addEventListener('click', async () => {
+    await api('POST', `/api/posts/${b.dataset.rsvp}/rsvp`, { answer: b.dataset.a || null });
+    toast(b.dataset.a === 'yes' ? 'Vous participez : pensez à l\'ajouter à votre agenda' : b.dataset.a === 'no' ? 'Réponse enregistrée' : 'Réponse retirée'); viewTeam(v);
+  }));
+  v.querySelectorAll('[data-ics]').forEach((b) => b.addEventListener('click', () => download(`/api/posts/${b.dataset.ics}/event.ics`, 'evenement.ics').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-reads]').forEach((b) => b.addEventListener('click', async () => {
     const list = await api('GET', `/api/posts/${b.dataset.reads}/reads`);
     const box = b.closest('.post').querySelector('.reads');
@@ -929,21 +1071,30 @@ async function viewTeam(v) {
 
 function postCard(p, mgr) {
   const author = p.author_first ? `${p.author_first} ${p.author_last}` : 'Direction';
-  return `<div class="card post ${p.pinned ? 'pinned' : ''}">
+  const isEvent = (p.kind === 'evenement' || p.kind === 'reunion') && p.status === 'published';
+  const r = p.rsvp || { yes: [], no: 0, mine: null };
+  return `<div class="card post ${p.pinned ? 'pinned' : ''} ${p.status === 'pending' ? 'pending' : ''}">
     <div class="row" style="justify-content:space-between"><div class="row">
       <span class="pill kind-${p.kind}">${POST_KINDS[p.kind]}</span>${p.pinned ? '<span class="pill">épinglé</span>' : ''}
+      ${p.status === 'pending' ? '<span class="pill warn">en attente de validation</span>' : ''}
       ${p.site_name ? `<span class="pill">Site ${esc(p.site_name)}</span>` : ''}${p.ack_required ? '<span class="pill bad">important</span>' : ''}
       ${!p.read_at ? '<span class="pill ok">nouveau</span>' : ''}</div>
-      <small class="muted">${esc(author)} · ${dateTime(p.created_at + 'Z')}</small></div>
+      <small class="muted row">${p.author_emp ? avatar(author, null, p.author_emp) : ''}${esc(author)} · ${dateTime(p.created_at + 'Z')}</small></div>
     <h2 style="margin:10px 0 6px;color:var(--text)">${esc(p.title)}</h2>
-    ${p.event_at || p.location ? `<p class="small" style="margin:0 0 8px"><strong>${p.event_at ? new Date(p.event_at).toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' }) : ''}</strong>${p.location ? ` — ${esc(p.location)}` : ''}</p>` : ''}
+    ${p.event_at || p.location ? `<p class="small" style="margin:0 0 8px">📅 <strong>${p.event_at ? new Date(p.event_at).toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short' }) : ''}</strong>${p.location ? ` — 📍 ${esc(p.location)}` : ''}</p>` : ''}
     <p style="margin:0">${nl2br(p.body)}</p>
+    ${isEvent ? `<div class="rsvp"><span class="small"><strong>Vous participez ?</strong></span>
+      <button type="button" class="small ${r.mine === 'yes' ? '' : 'ghost'}" data-rsvp="${p.id}" data-a="${r.mine === 'yes' ? '' : 'yes'}">✓ Je participe</button>
+      <button type="button" class="small ${r.mine === 'no' ? '' : 'ghost'}" data-rsvp="${p.id}" data-a="${r.mine === 'no' ? '' : 'no'}">✗ Je ne participe pas</button>
+      ${p.event_at ? `<button type="button" class="small ghost" data-ics="${p.id}" title="Fichier à ouvrir avec Google Agenda, Outlook ou l'iPhone">📅 Ajouter à mon agenda</button>` : ''}
+      <small class="muted">${r.yes.length} participant(s)${r.yes.length ? ` : ${esc(r.yes.slice(0, 8).join(', '))}${r.yes.length > 8 ? '…' : ''}` : ''}${r.no ? ` · ${r.no} ne participe(nt) pas` : ''}</small></div>` : ''}
     <div class="row" style="margin-top:12px;justify-content:space-between"><div class="row">
       ${p.ack_required && !p.acked_at ? `<button data-ack="${p.id}">J'ai pris connaissance</button>` : ''}
       ${p.ack_required && p.acked_at ? `<span class="pill ok">pris connaissance le ${dateTime(p.acked_at)}</span>` : ''}
-      <button class="ghost" data-com="${p.id}">Commentaires (${p.comments})</button></div>
-      ${mgr ? `<div class="row"><button class="ghost" data-reads="${p.id}">Lu par ${p.read_count}/${p.audience}${p.ack_required ? ` · pris connaissance ${p.ack_count}/${p.audience}` : ''}</button>
-        <button class="ghost" data-pdel="${p.id}">Supprimer</button></div>` : ''}</div>
+      ${p.status === 'published' ? `<button class="ghost" data-com="${p.id}">Commentaires (${p.comments})</button>` : ''}</div>
+      <div class="row">${mgr && p.status === 'pending' ? `<button data-approve="${p.id}">Valider et publier</button>` : ''}
+        ${mgr && p.status === 'published' ? `<button class="ghost" data-reads="${p.id}">Lu par ${p.read_count}/${p.audience}${p.ack_required ? ` · pris connaissance ${p.ack_count}/${p.audience}` : ''}</button>` : ''}
+        ${mgr || p.mine ? `<button class="ghost" data-pdel="${p.id}">${mgr && p.status === 'pending' && !p.mine ? 'Refuser' : 'Supprimer'}</button>` : ''}</div></div>
     <div class="reads"></div><div class="comments"></div></div>`;
 }
 
@@ -975,7 +1126,11 @@ async function viewMyTime(v, employeeId) {
     <div class="grid">
       ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
         <div class="kpi" style="color:${rcc.balance_minutes < 0 ? 'var(--danger)' : 'var(--ok)'}">${rcc.balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(rcc.balance_minutes))}</div>
-        <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Vos heures sup sont converties en repos (1 h à 25 % = 1 h 15)${rcc.cap_hours ? ` dans la limite de ${num(rcc.cap_hours)} h par an : <strong>${num(rcc.converted_year_hours)} h</strong> converties cette année, les suivantes seront payées` : ''}.</div></div>` : ''}
+        <div class="small muted">${rcc.pending_minutes ? `dont ${hhmm(rcc.pending_minutes)} demandées en récupération · ` : ''}Le compteur se cumule semaine après semaine, moins les récupérations prises${rcc.cap_hours ? `, dans la limite de ${num(rcc.cap_hours)} h converties par an (<strong>${num(rcc.converted_year_hours)} h</strong> cette année, les suivantes seront payées)` : ''}.</div>
+        <details class="small"><summary>Comment est-il calculé ?</summary>${rcc.equivalence === 'simple'
+          ? '<p>Accord d\'entreprise « heure pour heure » : 1 heure supplémentaire = 1 heure de repos. La majoration (25 % ou 50 %) n\'est pas perdue : elle est payée sur le bulletin.</p>'
+          : '<p>Chaque heure au-delà de 35 h dans la semaine est une heure supplémentaire. La loi la majore de 25 % (de la 36<sup>e</sup> à la 43<sup>e</sup> heure) puis de 50 %. Quand elle est remplacée par du repos au lieu d\'être payée, le repos doit valoir autant que le paiement majoré : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30 (article L3121-28 du Code du travail).</p>'}
+          ${rcc.adjustments.length ? `<p>Ajustements du service RH :</p>${rcc.adjustments.map((a) => `<div>${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}` : ''}</details></div>` : ''}
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
         <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
     </div>
@@ -985,7 +1140,8 @@ async function viewMyTime(v, employeeId) {
     ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<div class="card"><h2>Ajuster le compteur</h2><form id="adj" class="grid">
       <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
       <label>Motif<input name="note" required minlength="3" placeholder="Reprise du solde, régularisation…"></label><div><button type="submit">Enregistrer</button></div></form>
-      ${rcc.adjustments.map((a) => `<div class="small">${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}</div>` : ''}
+      <p class="small muted">Ajoutez des heures (reprise d'un solde, jour offert prévu par un accord), retirez-en (heures déjà payées) ou annulez un ajustement saisi par erreur. Chaque opération est tracée.</p>
+      ${rcc.adjustments.map((a) => `<div class="small row">${fr(a.date)} : <strong>${hmSigned(a.minutes)}</strong> — ${esc(a.note)} <button type="button" class="linkbtn" data-adjdel="${a.id}">annuler</button></div>`).join('')}</div>` : ''}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Historique : ${esc(monthLabel2)}</h2>
       <span class="row"><input type="month" id="mtmonth" value="${MT.month}" max="${today().slice(0, 7)}" style="width:auto"><button type="button" class="ghost small" id="mtcsv">Exporter le mois (CSV)</button></span></div>
       <p class="small muted">Total du mois : <strong>${num(tot('hours'))} h</strong>${tot('overtime25') || tot('overtime50') ? ` · heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : ''}${tot('complementary') ? ` · heures complémentaires : ${num(tot('complementary'))} h` : ''}. Semaines rattachées au mois selon leur dimanche.</p>
@@ -1017,6 +1173,10 @@ async function viewMyTime(v, employeeId) {
     a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = `temps-${MT.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
+  v.querySelectorAll('[data-adjdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Annuler cet ajustement du compteur ?')) return;
+    await api('DELETE', `/api/rcc/adjust/${b.dataset.adjdel}`); toast('Ajustement annulé'); viewMyTime(v, employeeId);
+  }));
   if ($('#adj')) onSubmit($('#adj'), async (d) => { await api('POST', '/api/rcc/adjust', { employee_id: Number(employeeId), minutes: Math.round(d.minutes), note: d.note }); toast('Compteur ajusté'); viewMyTime(v, employeeId); });
 }
 
@@ -1093,26 +1253,98 @@ async function viewAttendance(v) {
 }
 
 // ---------------- Organigramme ----------------
+let ORG_EDIT = false;
 async function viewOrg(v) {
+  const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const nodes = await api('GET', '/api/orgchart');
   const me = nodes.find((n) => n.id === ME.employee?.id);
   const kids = (id) => nodes.filter((n) => n.manager_id === id);
-  const card = (n) => `<li><div class="org-card ${n.id === me?.id ? 'me' : ''}"><strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
-    ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.site_name ? `<small>${esc(n.site_name)}</small>` : ''}
-    ${n.phone ? `<a href="tel:${esc(n.phone.replace(/[^+0-9]/g, ''))}">${esc(n.phone)}</a>` : ''}${n.email ? `<a href="mailto:${esc(n.email)}">${esc(n.email)}</a>` : ''}</div>
+  const edit = admin && ORG_EDIT;
+  const card = (n) => `<li><div class="org-card ${n.id === me?.id ? 'me' : ''} ${edit ? 'editable' : ''}" data-oid="${n.id}" ${edit ? 'draggable="true"' : ''}>
+    ${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}<strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
+    ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.department ? `<small>${esc(n.department)}</small>` : ''}${n.site_name ? `<small>${esc(n.site_name)}</small>` : ''}
+    ${!edit && n.phone ? `<a href="tel:${esc(n.phone.replace(/[^+0-9]/g, ''))}">${esc(n.phone)}</a>` : ''}${!edit && n.email ? `<a href="mailto:${esc(n.email)}">${esc(n.email)}</a>` : ''}
+    ${edit ? '<small class="muted">glisser pour déplacer · cliquer pour modifier</small>' : ''}</div>
     ${kids(n.id).length ? `<ul>${kids(n.id).map(card).join('')}</ul>` : ''}</li>`;
+  const pb = me ? photoBlock(`${me.first_name} ${me.last_name}`, () => viewOrg(v)) : null;
   v.innerHTML = `<h1>Organigramme</h1>
-    <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. Le rattachement se règle dans la fiche de chaque salarié (« Responsable »).</span>
-      <button id="dl">Télécharger (PDF)</button></div>
-    <div class="card org-wrap"><ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>
-    ${me ? `<div class="card"><h2>Mes coordonnées</h2><form id="mc" class="grid">
+    <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. ${admin ? 'Les recrutements apparaissent dès la création de la fiche, les départs disparaissent à la sortie.' : ''}</span>
+      <span class="row">${admin ? `<button class="${edit ? '' : 'ghost'}" id="oedit">${edit ? 'Terminer la modification' : 'Modifier l\'organigramme'}</button>` : ''}
+      ${ME.company.orgchart_file ? '<button class="ghost" id="ofile">Organigramme officiel</button>' : ''}<button class="ghost" id="dl">Télécharger (PDF)</button></span></div>
+    ${edit ? '<div class="alert info">Glissez une carte sur la personne dont elle dépend, ou sur la zone « Sans responsable » pour la placer tout en haut. Cliquez sur une carte pour changer son poste ou son service.</div>' : ''}
+    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>
+    ${admin ? `<div class="card"><details><summary><strong>Importer un organigramme existant</strong> <small class="muted">tableau Excel ou CSV, ou document PDF / image</small></summary>
+      <h3>1. Depuis un tableau (recommandé)</h3>
+      <p class="small muted">Une ligne par personne avec les colonnes <strong>Nom</strong>, <strong>Prénom</strong>, <strong>Responsable</strong> (prénom et nom), et si vous voulez <strong>Poste</strong> et <strong>Service</strong>. ZotRH retrouve chaque salarié déjà créé et refait les rattachements : l'organigramme reste ensuite modifiable ici.</p>
+      <div class="row"><input type="file" id="oimp" accept=".xlsx,.csv,text/csv" style="max-width:360px"><button type="button" id="oimpgo">Importer</button><button type="button" class="ghost small" id="omodel">Modèle à remplir (CSV)</button></div><div id="oimpres"></div>
+      <h3>2. Le document tel quel</h3>
+      <p class="small muted">Votre organigramme déjà mis en page (PDF, PNG ou JPEG) est proposé à toute l'équipe avec le bouton « Organigramme officiel ». Il ne se met pas à jour tout seul : préférez le tableau pour suivre les recrutements et départs.</p>
+      <div class="row"><input type="file" id="ofup" accept="application/pdf,image/png,image/jpeg" style="max-width:360px"><button type="button" id="ofupgo">Déposer</button>${ME.company.orgchart_file ? '<button type="button" class="ghost small" id="ofdel">Retirer le document</button>' : ''}</div></details></div>` : ''}
+    ${me ? `<div class="card"><h2>Mes coordonnées</h2>${pb.html}<form id="mc" class="grid">
       <label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(me.phone || '')}" placeholder="0692 …"></label>
       <label>Qui voit mes coordonnées ?<select name="contact_visibility">
         ${[['all', 'Mes collègues, y compris sur l’organigramme téléchargé'], ['app', 'Mes collègues dans ZotRH, masquées au téléchargement'], ['none', 'Personne (seulement le service RH)']]
     .map(([k, l]) => `<option value="${k}" ${k === me.contact_visibility ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
   $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
+  $('#ofile')?.addEventListener('click', async () => {
+    try { const r = await fetch('/api/orgchart/file'); if (!r.ok) throw new Error((await r.json()).error); window.open(URL.createObjectURL(await r.blob()), '_blank'); } catch (e) { toast(e.message); }
+  });
+  if (pb) pb.bind();
   if ($('#mc')) onSubmit($('#mc'), async (d) => { await api('PUT', '/api/me/contact', d); toast('Coordonnées enregistrées'); viewOrg(v); });
+  if (!admin) return;
+  $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; viewOrg(v); });
+  const move = async (id, managerId) => { try { await api('PUT', `/api/orgchart/${id}`, { manager_id: managerId }); toast('Rattachement mis à jour'); viewOrg(v); } catch (e) { toast(e.message); } };
+  if (edit) {
+    let dragged = null;
+    v.querySelectorAll('.org-card[draggable]').forEach((c) => {
+      c.addEventListener('dragstart', (ev) => { dragged = Number(c.dataset.oid); ev.dataTransfer.effectAllowed = 'move'; c.classList.add('dragging'); });
+      c.addEventListener('dragend', () => c.classList.remove('dragging'));
+      c.addEventListener('click', () => orgDialog(v, nodes.find((n) => n.id === Number(c.dataset.oid)), nodes, move));
+    });
+    v.querySelectorAll('.org-card[draggable], [data-oroot]').forEach((t) => {
+      t.addEventListener('dragover', (ev) => { ev.preventDefault(); t.classList.add('drop'); });
+      t.addEventListener('dragleave', () => t.classList.remove('drop'));
+      t.addEventListener('drop', (ev) => { ev.preventDefault(); t.classList.remove('drop'); const to = t.dataset.oroot ? null : Number(t.dataset.oid); if (dragged && dragged !== to) move(dragged, to); });
+    });
+  }
+  $('#omodel').addEventListener('click', () => {
+    const rows = [['Nom', 'Prénom', 'Poste', 'Service', 'Responsable'], ...nodes.map((n) => { const m = nodes.find((x) => x.id === n.manager_id); return [n.last_name, n.first_name, n.job_title || '', n.department || '', m ? `${m.first_name} ${m.last_name}` : '']; })];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n')], { type: 'text/csv' }));
+    a.download = 'organigramme.csv'; a.click();
+  });
+  $('#oimpgo').addEventListener('click', async () => {
+    const f = $('#oimp').files[0]; if (!f) return toast('Choisissez un fichier');
+    try {
+      const r = await fetch('/api/orgchart/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      const d = await r.json(); if (!r.ok) throw new Error(d.error);
+      toast(`${d.updated} personne(s) mise(s) à jour`);
+      await viewOrg(v);
+      const issues = [...d.not_found.map((x) => `Salarié introuvable dans ZotRH : ${x}`), ...d.manager_not_found.map((x) => `Responsable introuvable : ${x}`), ...d.loops.map((x) => `Rattachement ignoré (boucle) : ${x}`)];
+      if (issues.length) $('#oimpres').innerHTML = `<div class="alert medium">${issues.map(esc).join('<br>')}<small>Créez d'abord les fiches manquantes, ou corrigez l'orthographe dans le fichier.</small></div>`;
+    } catch (e) { toast(e.message); }
+  });
+  $('#ofupgo').addEventListener('click', async () => {
+    const f = $('#ofup').files[0]; if (!f) return toast('Choisissez un fichier');
+    try { const r = await fetch('/api/orgchart/file', { method: 'POST', headers: { 'Content-Type': f.type }, body: f }); if (!r.ok) throw new Error((await r.json()).error); ME = null; toast('Organigramme déposé'); router(); } catch (e) { toast(e.message); }
+  });
+  $('#ofdel')?.addEventListener('click', async () => { await api('DELETE', '/api/orgchart/file'); ME = null; router(); });
+}
+
+function orgDialog(v, n, nodes, move) {
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>${esc(n.first_name)} ${esc(n.last_name)}</h2><form id="odf">
+    <label>Poste<input name="job_title" value="${esc(n.job_title || '')}" maxlength="80" data-allow-empty="1"></label>
+    <label>Service<input name="department" value="${esc(n.department || '')}" maxlength="80" data-allow-empty="1"></label>
+    <label>Responsable<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>
+      ${nodes.filter((x) => x.id !== n.id).map((x) => `<option value="${x.id}" ${x.id === n.manager_id ? 'selected' : ''}>${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
+    <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="odx">Fermer</button></div></form></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#odx').addEventListener('click', () => box.remove());
+  onSubmit(box.querySelector('#odf'), async (d) => {
+    await api('PUT', `/api/orgchart/${n.id}`, { job_title: d.job_title || '', department: d.department || '', manager_id: d.manager_id ? Number(d.manager_id) : null });
+    box.remove(); toast('Enregistré'); viewOrg(v);
+  });
 }
 
 // ---------------- Congés ----------------
@@ -1122,7 +1354,7 @@ const STATUS = { pending: '<span class="pill warn">en attente</span>', approved:
 
 async function viewLeaves(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
-  const [leaves, me, absents, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'), api('GET', '/api/absences/team'),
+  const [leaves, me, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'),
     ME.employee ? api('GET', '/api/rcc') : null, api('GET', '/api/my-accruals')]);
   ME = me;
   const mine = leaves.filter((l) => l.employee_id === ME.employee?.id);
@@ -1143,15 +1375,14 @@ async function viewLeaves(v) {
         <label>Commentaire<input name="comment" maxlength="300"></label>
         <div><button type="submit">Envoyer la demande</button></div>
       </form></div>
-    <div class="card"><h2>Qui est absent ? (30 prochains jours)</h2>
-      ${absents.map((a) => `<div class="absent"><strong>${esc(a.first_name)} ${esc(a.last_name)}</strong> <span class="muted small">${esc(a.job_title || '')}${a.site_name ? ` · ${esc(a.site_name)}` : ''}</span>
-        <span>${a.start_date === a.end_date ? `le ${fr(a.start_date)}` : `du ${fr(a.start_date)} au ${fr(a.end_date)}`}${mgr && a.type ? ` <span class="pill">${esc(LEAVE_TYPES[a.type])}</span>` : ''}</span></div>`).join('') || '<p class="muted">Personne n\'est absent sur cette période.</p>'}
-      <p class="small muted">Visible de tous pour savoir qui contacter. Le motif de l'absence n'est visible que des responsables. Les plannings, eux, restent individuels.</p></div>
+    <div class="card row" style="justify-content:space-between"><span><strong>Qui est absent ?</strong> <span class="small muted">Les absences de l'équipe s'affichent dans l'agenda du Planning (vue Mois), en bandeaux sur les jours concernés.</span></span>
+      <button type="button" class="ghost" id="toagenda">Voir l'agenda de l'équipe</button></div>
     <div class="card"><h2>Mes demandes</h2><div class="table-wrap"><table>
       <thead><tr><th>Type</th><th>Période</th><th class="num">Jours</th><th>Statut</th><th></th></tr></thead>
       <tbody>${mine.map((l) => `<tr><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : num(l.days)}</td>
         <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
     </table></div></div>`;
+  $('#toagenda').addEventListener('click', () => { PLAN_MODE = 'mois'; CAL_MONTH = today().slice(0, 7); location.hash = '#/planning'; });
   $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
   onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
   v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
@@ -1824,6 +2055,9 @@ async function viewSettings(v) {
         <label>Heures sup remplaçables par du repos, par an (vide = sans limite)<input type="number" name="rcc_max_hours_year" data-allow-empty="1" min="0" max="500" value="${c.rcc_max_hours_year ?? ''}"></label>
         <label>Contingent annuel d'heures sup<input type="number" name="overtime_quota_hours" min="1" max="1000" value="${c.overtime_quota_hours}"></label>
         <label>Majoration des heures complémentaires jusqu'à 1/10 du contrat (%)<input type="number" name="comp_rate1" min="10" max="100" value="${c.comp_rate1}"></label>
+        <label>Repos compensateur : valeur d'une heure sup<select name="rcc_equivalence">
+          <option value="majore" ${c.rcc_equivalence !== 'simple' ? 'selected' : ''}>Repos majoré (1 h à 25 % = 1 h 15) — règle légale</option>
+          <option value="simple" ${c.rcc_equivalence === 'simple' ? 'selected' : ''}>1 h = 1 h de repos, majoration payée (accord d'entreprise)</option></select></label>
       </div>
       <label class="small"><input type="checkbox" name="cp_sick_full_paid" ${c.cp_sick_full_paid ? 'checked' : ''} style="width:auto"> Maladie indemnisée à taux plein = travail effectif pour les congés payés</label>
       <button type="submit">Enregistrer</button></form>
@@ -2177,7 +2411,51 @@ setInterval(() => { if (ME && !document.hidden) refreshCommBadge(); }, 60000);
 let CHAT_OPEN = null, CHAT_TIMER = null;
 const initials = (n) => n.split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase();
 const hue = (n) => [...n].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-const avatar = (n, dot) => `<span class="avatar" style="background:hsl(${hue(n)} 45% 38%)">${esc(initials(n))}${dot ? `<i class="dot ${dot}"></i>` : ''}</span>`;
+let PHOTOS = null; // identifiant salarié → date de mise à jour de sa photo
+async function loadPhotos() {
+  try { PHOTOS = new Map((await api('GET', '/api/photos')).map((p) => [p.employee_id, p.updated_at])); } catch { PHOTOS = new Map(); }
+  PHOTOS.co = ME?.company?.id;
+}
+/** Réduit l'image choisie à 256 px (carré recadré au centre) avant l'envoi : léger et sans métadonnées (GPS…). */
+function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const side = Math.min(img.width, img.height), c = document.createElement('canvas'); c.width = c.height = 256;
+      c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
+      URL.revokeObjectURL(url); c.toBlob((b) => (b ? resolve(b) : reject(new Error('Image illisible'))), 'image/jpeg', 0.85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image illisible')); };
+    img.src = url;
+  });
+}
+/** Bloc « Ma photo » : facultatif, modifiable et supprimable à tout moment. */
+function photoBlock(name, after) {
+  const id = ME.employee?.id; if (!id) return { html: '', bind() {} };
+  return {
+    html: `<div class="photo-edit">${avatar(name, null, id).replace('class="avatar"', 'class="avatar big"')}<div>
+      <strong>Ma photo de profil</strong> <small class="muted">(facultative)</small><div class="row small">
+      <label class="btnlike ghost small" style="margin:0">${PHOTOS?.has(id) ? 'Changer' : 'Ajouter une photo'}<input type="file" id="phf" accept="image/jpeg,image/png,image/webp" hidden></label>
+      ${PHOTOS?.has(id) ? '<button type="button" class="ghost small" id="phdel">Retirer</button>' : ''}</div>
+      <small class="muted">Visible de vos collègues pour mettre un visage sur un nom.</small></div></div>`,
+    bind() {
+      $('#phf')?.addEventListener('change', async (ev) => {
+        try {
+          const blob = await shrinkPhoto(ev.target.files[0]);
+          const r = await fetch('/api/me/photo', { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+          if (!r.ok) throw new Error((await r.json()).error);
+          await loadPhotos(); toast('Photo enregistrée'); after();
+        } catch (e) { toast(e.message); }
+      });
+      $('#phdel')?.addEventListener('click', async () => { await api('DELETE', '/api/me/photo'); await loadPhotos(); toast('Photo retirée'); after(); });
+    },
+  };
+}
+/** Pastille ronde : photo de profil si la personne en a mis une, sinon ses initiales. */
+const avatar = (n, dot, empId) => {
+  const v = empId && PHOTOS && PHOTOS.get(Number(empId));
+  return `<span class="avatar" style="background:hsl(${hue(n)} 45% 38%)">${v ? `<img src="/api/photos/${Number(empId)}?v=${encodeURIComponent(v)}" alt="">` : esc(initials(n))}${dot ? `<i class="dot ${dot}"></i>` : ''}</span>`;
+};
 const shortTime = (iso) => { const d = new Date(iso.replace(' ', 'T') + 'Z'); const t = today(); const ld = new Date(d.getTime() + 4 * 3600000).toISOString().slice(0, 10); return ld === t ? time(d) : fr(ld); };
 
 async function viewDiscussions(v) {
@@ -2292,7 +2570,7 @@ async function viewAnnuaire(v) {
   const me = list.find((x) => x.self);
   const sites = [...new Set(list.map((x) => x.site).filter(Boolean))].sort();
   v.innerHTML = `${commTabs('annuaire')}
-    ${me ? `<div class="card"><h2>Ma disponibilité ${avatar(me.name, PRESENCE_DOT[me.presence.code])} <small class="muted">${esc(me.presence.label)}${me.presence.detail ? ` · ${esc(me.presence.detail)}` : ''}</small></h2>
+    ${me ? `<div class="card">${photoBlock(me.name).html}<h2>Ma disponibilité ${avatar(me.name, PRESENCE_DOT[me.presence.code], me.id)} <small class="muted">${esc(me.presence.label)}${me.presence.detail ? ` · ${esc(me.presence.detail)}` : ''}</small></h2>
       <div class="row"><select id="pstat" style="width:auto"><option value="auto">Automatique (selon mon badgeage et mon planning)</option><option value="available">Disponible</option><option value="busy">Occupé(e)</option><option value="meeting">En réunion</option><option value="dnd">Ne pas déranger</option></select>
         <input id="pnote" maxlength="80" placeholder="Précision (facultatif), ex. jusqu'à 11 h" style="flex:1;min-width:180px"><button type="button" id="psave">Enregistrer</button></div>
       <p class="small muted">Un statut choisi vaut pour la journée. Vos absences apparaissent sans motif. Seules vos coordonnées professionnelles sont affichées, selon votre choix dans l'organigramme.</p></div>` : ''}
@@ -2300,10 +2578,11 @@ async function viewAnnuaire(v) {
       ${sites.length ? `<select id="asite" style="width:auto"><option value="">Tous les sites</option>${sites.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
       <label class="row small" style="margin:0"><input type="checkbox" id="adispo" style="width:auto"> Disponibles maintenant</label></div>
       <div class="annuaire" id="alist">${list.map((x) => `<div class="contact" data-s="${esc(`${x.name} ${x.job} ${x.department} ${x.site}`.toLowerCase())}" data-site="${esc(x.site)}" data-ok="${['present', 'available', 'rdv'].includes(x.presence.code) ? 1 : 0}">
-        ${avatar(x.name, PRESENCE_DOT[x.presence.code])}<div class="ct-main"><strong>${esc(x.name)}</strong>${x.self ? ' <small class="muted">(vous)</small>' : ''}<small class="muted">${esc([x.job, x.site].filter(Boolean).join(' · '))}</small>
+        ${avatar(x.name, PRESENCE_DOT[x.presence.code], x.id)}<div class="ct-main"><strong>${esc(x.name)}</strong>${x.self ? ' <small class="muted">(vous)</small>' : ''}<small class="muted">${esc([x.job, x.site].filter(Boolean).join(' · '))}</small>
           <small class="pres ${PRESENCE_DOT[x.presence.code]}">${esc(x.presence.label)}${x.presence.detail ? ` · ${esc(x.presence.detail)}` : ''}</small></div>
         <div class="ct-actions">${x.phone ? `<a class="btnlike ghost small" href="tel:${esc(x.phone.replace(/[^+0-9]/g, ''))}" title="${esc(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btnlike ghost small" href="mailto:${esc(x.email)}">✉ E-mail</a>` : ''}
           ${x.user_id && !x.self ? `<button type="button" class="small" data-write="${x.user_id}">Écrire</button>` : ''}</div></div>`).join('')}</div></div>`;
+  if (me) photoBlock(me.name, () => viewAnnuaire(v)).bind();
   if (me) {
     const cur = ['available', 'busy', 'meeting', 'dnd'].includes(me.presence.code) ? me.presence.code : 'auto';
     $('#pstat').value = cur; if (cur !== 'auto') $('#pnote').value = me.presence.detail || '';

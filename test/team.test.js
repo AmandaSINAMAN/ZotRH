@@ -77,7 +77,8 @@ test('espace Équipe : publication par site, lecture, accusé, commentaires', as
   const { admin, users, sud } = await setup(t);
   const { lea, noe, max } = users;
   let r = await lea.c('POST', '/api/posts', { kind: 'info', title: 'x', body: 'y' });
-  assert.equal(r.status, 403, 'un salarié ne publie pas');
+  assert.equal(r.data.status, 'pending', 'annonce d\'un salarié : validée par un responsable avant publication');
+  assert.equal((await lea.c('DELETE', `/api/posts/${r.data.id}`)).status, 200, 'son auteur peut la retirer');
   r = await max.c('POST', '/api/posts', { kind: 'resultats', title: 'Résultats de novembre', body: '42 contrats signés', ack_required: true });
   assert.equal(r.status, 201);
   const pAll = r.data.id;

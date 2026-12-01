@@ -9,7 +9,7 @@ const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 
 const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
-  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours'];
+  'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours'];
 const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -31,6 +31,7 @@ function register(app, ctx) {
       // Heures sup à payer (en repos compensateur : seulement au-delà du plafond annuel)
       v.overtime_25 = varRow.overtime_25; v.overtime_50 = varRow.overtime_50;
       v.complementary = r2((varRow.complementary_1 || 0) + (varRow.complementary_2 || 0));
+      if (varRow.rcc_maj_hours) v.rcc_maj_hours = varRow.rcc_maj_hours;
       v.absence_hours_unpaid = r2((varRow.sans_solde_days || 0) * perDay);
       v.sick_hours = r2((varRow.maladie_days || 0) * perDay);
       v.holiday_hours = varRow.holiday_hours || 0;

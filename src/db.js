@@ -384,6 +384,27 @@ CREATE TABLE IF NOT EXISTS planning_templates (
   site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
   label TEXT
 );
+-- Participation aux événements de la communauté
+CREATE TABLE IF NOT EXISTS post_rsvps (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  answer TEXT NOT NULL CHECK (answer IN ('yes','no')),
+  at TEXT NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+-- Photo de profil facultative (petite image recadrée côté navigateur)
+CREATE TABLE IF NOT EXISTS employee_photos (
+  employee_id INTEGER PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Dossiers du coffre-fort (arborescence commune à tous les salariés)
+CREATE TABLE IF NOT EXISTS vault_folders (
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  PRIMARY KEY (company_id, path)
+);
 CREATE TABLE IF NOT EXISTS shift_exceptions (
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   date TEXT NOT NULL,
@@ -591,6 +612,12 @@ function migrate(db) {
   }
   // Ancienne notice unique de mutuelle : rejoint la bibliothèque de documents de la mutuelle
   db.exec(`UPDATE company_files SET category = 'mutuelle_doc', meta = '{"type":"notice","ack":false,"visible":true}' WHERE category = 'mutuelle_notice'`);
+  add('posts', 'status', "TEXT NOT NULL DEFAULT 'published'"); // 'pending' : annonce d'un salarié en attente de validation
+  add('companies', 'posts_policy', "TEXT NOT NULL DEFAULT 'moderated'"); // annonces des salariés : 'off', 'moderated', 'free'
+  add('companies', 'rcc_equivalence', "TEXT NOT NULL DEFAULT 'majore'"); // 'majore' (1 h à 25 % = 1 h 15) ou 'simple' (1 h = 1 h, majoration payée)
+  add('documents', 'folder', 'TEXT'); // dossier du coffre-fort, ex. « Contrats/Avenants »
+  add('companies', 'orgchart_key', 'TEXT'); // organigramme importé (fichier chiffré)
+  add('companies', 'orgchart_mime', 'TEXT');
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');

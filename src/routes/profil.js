@@ -1,0 +1,184 @@
+'use strict';
+// Photo de profil facultative, dossiers du coffre-fort, organigramme modifiable et importable.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const express = require('express');
+const ExcelJS = require('exceljs');
+const { encryptBuffer, decryptBuffer, token } = require('../lib/secret');
+
+const IMG = { 'image/jpeg': [0xff, 0xd8], 'image/png': [0x89, 0x50], 'image/webp': [0x52, 0x49] };
+const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+const cleanFolder = (p) => String(p || '').split('/').map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 4).join('/');
+
+function register(app, ctx) {
+  const { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath } = ctx;
+
+  // ---------- Photo de profil ----------
+  app.get('/api/photos', auth, (req, res) => {
+    res.json(q.all(`SELECT p.employee_id, p.updated_at FROM employee_photos p JOIN employees e ON e.id = p.employee_id
+      WHERE e.company_id = ? AND e.active = 1`, req.user.company_id));
+  });
+
+  app.get('/api/photos/:id', auth, (req, res) => {
+    const p = q.get(`SELECT p.* FROM employee_photos p JOIN employees e ON e.id = p.employee_id WHERE p.employee_id = ? AND e.company_id = ?`,
+      req.params.id, req.user.company_id);
+    if (!p) throw new HttpError(404, 'Pas de photo');
+    res.set('Content-Type', p.mime).set('Cache-Control', 'private, max-age=86400').set('X-Content-Type-Options', 'nosniff').send(Buffer.from(p.data));
+  });
+
+  const savePhoto = (employeeId, req) => {
+    const buf = req.body, mime = req.get('content-type');
+    if (!Buffer.isBuffer(buf) || !IMG[mime] || buf[0] !== IMG[mime][0] || buf[1] !== IMG[mime][1]) throw bad('Image JPEG, PNG ou WebP attendue');
+    if (buf.length > 400 * 1024) throw bad('Image trop lourde (400 Ko maximum)');
+    q.run(`INSERT INTO employee_photos (employee_id, mime, data, updated_at) VALUES (?,?,?,datetime('now'))
+      ON CONFLICT(employee_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = excluded.updated_at`, employeeId, mime, buf);
+  };
+  const raw = express.raw({ type: Object.keys(IMG), limit: '500kb' });
+
+  app.put('/api/me/photo', auth, raw, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    savePhoto(req.user.employee_id, req);
+    res.json({ ok: true });
+  });
+  app.delete('/api/me/photo', auth, (req, res) => {
+    q.run('DELETE FROM employee_photos WHERE employee_id = ?', req.user.employee_id || -1);
+    res.json({ ok: true });
+  });
+  // L'administrateur peut retirer une photo inappropriée (pas en déposer une à la place du salarié)
+  app.delete('/api/employees/:id/photo', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    q.run('DELETE FROM employee_photos WHERE employee_id = ?', e.id);
+    audit(req, 'photo.remove', { employee_id: e.id });
+    res.json({ ok: true });
+  });
+
+  // ---------- Dossiers du coffre-fort ----------
+  // Arborescence commune : l'administrateur la crée une fois, chaque salarié voit ses documents rangés dedans.
+  app.get('/api/vault/folders', auth, (req, res) => {
+    const set = new Set(q.all('SELECT path FROM vault_folders WHERE company_id = ?', req.user.company_id).map((r) => r.path));
+    res.json([...set].sort((a, b) => a.localeCompare(b, 'fr')));
+  });
+  app.post('/api/vault/folders', auth, role('admin'), (req, res) => {
+    const p = cleanFolder((req.body || {}).path);
+    if (!p) throw bad('Nom de dossier manquant');
+    // Les dossiers parents sont créés avec leurs sous-dossiers
+    const parts = p.split('/');
+    for (let i = 1; i <= parts.length; i++) q.run('INSERT OR IGNORE INTO vault_folders (company_id, path) VALUES (?,?)', req.user.company_id, parts.slice(0, i).join('/'));
+    audit(req, 'vault.folder_create', { path: p });
+    res.status(201).json({ path: p });
+  });
+  app.delete('/api/vault/folders', auth, role('admin'), (req, res) => {
+    const p = cleanFolder((req.body || {}).path);
+    const used = q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND (folder = ? OR folder LIKE ?)', req.user.company_id, p, `${p}/%`).n;
+    if (used) throw bad(`Ce dossier contient ${used} document(s) : déplacez-les d'abord`);
+    q.run('DELETE FROM vault_folders WHERE company_id = ? AND (path = ? OR path LIKE ?)', req.user.company_id, p, `${p}/%`);
+    res.json({ ok: true });
+  });
+  app.put('/api/documents/:id/folder', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    const p = cleanFolder((req.body || {}).folder) || null;
+    if (p) q.run('INSERT OR IGNORE INTO vault_folders (company_id, path) VALUES (?,?)', req.user.company_id, p);
+    q.run('UPDATE documents SET folder = ? WHERE id = ?', p, d.id);
+    res.json({ ok: true, folder: p });
+  });
+
+  // ---------- Organigramme ----------
+  // Déplacer une personne (changer son responsable) directement sur l'organigramme
+  app.put('/api/orgchart/:id', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    const b = req.body || {};
+    const manager = b.manager_id === undefined ? e.manager_id : checkManager(req, b.manager_id || null, e.id);
+    const job = b.job_title === undefined ? e.job_title : String(b.job_title || '').slice(0, 80) || null;
+    const dep = b.department === undefined ? e.department : String(b.department || '').slice(0, 80) || null;
+    q.run('UPDATE employees SET manager_id = ?, job_title = ?, department = ? WHERE id = ?', manager, job, dep, e.id);
+    audit(req, 'orgchart.move', { employee_id: e.id, manager_id: manager });
+    res.json({ ok: true });
+  });
+
+  // Import d'un organigramme existant sous forme de tableau (Excel ou CSV) : Nom, Prénom, Poste, Service, Responsable
+  app.post('/api/orgchart/import', auth, role('admin'), express.raw({ type: () => true, limit: '5mb' }), async (req, res, next) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
+      let rows;
+      if (buf[0] === 0x50 && buf[1] === 0x4b) { // Excel (.xlsx)
+        const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf);
+        const ws = wb.worksheets[0]; rows = [];
+        ws.eachRow((r) => rows.push(r.values.slice(1).map((c) => (c && typeof c === 'object' ? (c.text || c.result || '') : c ?? '')).map(String)));
+      } else {
+        const text = buf.toString('utf8').replace(/^﻿/, '');
+        const sep = (text.split('\n')[0].match(/;/g) || []).length >= (text.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+        rows = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
+      }
+      if (rows.length < 2) throw bad('Le fichier doit contenir une ligne de titres puis une ligne par personne');
+      const head = rows[0].map(norm);
+      const col = (...names) => head.findIndex((h) => names.some((n) => h.includes(n)));
+      const cNom = col('nom'), cPre = col('prenom'), cPoste = col('poste', 'fonction', 'intitule'), cServ = col('service', 'departement', 'pole'), cResp = col('responsable', 'manager', 'superieur', 'n1');
+      // « nom » est aussi contenu dans « prénom » : on prend la colonne « nom » exacte si elle existe
+      const nomExact = head.findIndex((h) => h === 'nom');
+      const iNom = nomExact >= 0 ? nomExact : cNom;
+      if (iNom < 0 || cPre < 0) throw bad('Colonnes « Nom » et « Prénom » introuvables');
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', req.user.company_id);
+      const byName = new Map();
+      for (const e of emps) {
+        for (const k of [norm(e.first_name + e.last_name), norm(e.last_name + e.first_name)]) byName.set(k, byName.has(k) && byName.get(k).id !== e.id ? null : e);
+      }
+      const find = (s) => { const k = norm(s); return k ? byName.get(k) : undefined; };
+      const report = { updated: 0, not_found: [], manager_not_found: [], loops: [] };
+      const plan = [];
+      for (const r of rows.slice(1)) {
+        const who = `${r[cPre] || ''} ${r[iNom] || ''}`.trim();
+        if (!who) continue;
+        const e = find(who);
+        if (!e) { report.not_found.push(who); continue; }
+        let manager;
+        if (cResp >= 0 && r[cResp]) { const m = find(r[cResp]); if (m) manager = m.id; else report.manager_not_found.push(`${who} → ${r[cResp]}`); }
+        plan.push({ e, manager, job: cPoste >= 0 ? r[cPoste] : undefined, dep: cServ >= 0 ? r[cServ] : undefined });
+      }
+      for (const p of plan) {
+        let manager = p.e.manager_id;
+        if (p.manager !== undefined) {
+          try { manager = checkManager(req, p.manager, p.e.id); } catch { report.loops.push(`${p.e.first_name} ${p.e.last_name}`); }
+        }
+        q.run('UPDATE employees SET manager_id = ?, job_title = COALESCE(?, job_title), department = COALESCE(?, department) WHERE id = ?',
+          manager, p.job ? p.job.slice(0, 80) : null, p.dep ? p.dep.slice(0, 80) : null, p.e.id);
+        p.e.manager_id = manager;
+        report.updated++;
+      }
+      audit(req, 'orgchart.import', { updated: report.updated });
+      res.json(report);
+    } catch (err) { next(err); }
+  });
+
+  // Organigramme déjà réalisé (PDF ou image) : affiché tel quel à toute l'équipe
+  app.post('/api/orgchart/file', auth, role('admin'), express.raw({ type: ['application/pdf', 'image/png', 'image/jpeg'], limit: '10mb' }), (req, res) => {
+    const buf = req.body, mime = req.get('content-type');
+    const ok = Buffer.isBuffer(buf) && ((mime === 'application/pdf' && buf.subarray(0, 5).toString() === '%PDF-') || (IMG[mime] && buf[0] === IMG[mime][0]));
+    if (!ok) throw bad('PDF, PNG ou JPEG attendu');
+    const c = q.get('SELECT orgchart_key FROM companies WHERE id = ?', req.user.company_id);
+    const key = `${req.user.company_id}/${token()}.bin`;
+    fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+    fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+    if (c.orgchart_key) fs.rmSync(vaultPath(c.orgchart_key), { force: true });
+    q.run('UPDATE companies SET orgchart_key = ?, orgchart_mime = ? WHERE id = ?', key, mime, req.user.company_id);
+    audit(req, 'orgchart.file', { mime });
+    res.status(201).json({ ok: true });
+  });
+  app.get('/api/orgchart/file', auth, (req, res) => {
+    const c = q.get('SELECT orgchart_key, orgchart_mime FROM companies WHERE id = ?', req.user.company_id);
+    if (!c.orgchart_key) throw new HttpError(404, 'Aucun organigramme importé');
+    res.set('Content-Type', c.orgchart_mime).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff')
+      .set('Content-Disposition', `inline; filename="organigramme.${c.orgchart_mime === 'application/pdf' ? 'pdf' : c.orgchart_mime.split('/')[1]}"`)
+      .send(decryptBuffer(fs.readFileSync(vaultPath(c.orgchart_key))));
+  });
+  app.delete('/api/orgchart/file', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT orgchart_key FROM companies WHERE id = ?', req.user.company_id);
+    if (c.orgchart_key) fs.rmSync(vaultPath(c.orgchart_key), { force: true });
+    q.run('UPDATE companies SET orgchart_key = NULL, orgchart_mime = NULL WHERE id = ?', req.user.company_id);
+    res.json({ ok: true });
+  });
+}
+
+module.exports = { register, cleanFolder };

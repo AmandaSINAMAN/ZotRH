@@ -260,7 +260,7 @@ function register(app, ctx) {
     const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today) }).weeks
       .filter((w) => w.week >= fromWeek && w.weekEnd < today);
     // Plafond annuel d'heures remplaçables par du repos (convention) : au-delà, les heures sont payées
-    const split = T.splitRcc(weeks, c.rcc_max_hours_year);
+    const split = T.splitRcc(weeks, c.rcc_max_hours_year, c.rcc_equivalence);
     const credits = weeks.map((w) => ({ week: w.week, overtime25: w.overtime25, overtime50: w.overtime50, ...split.get(w.week), minutes: split.get(w.week).rcc_minutes }))
       .filter((w) => w.minutes || w.paid25 || w.paid50);
     const year = today.slice(0, 4);
@@ -272,7 +272,7 @@ function register(app, ctx) {
     const adjustments = q.all('SELECT * FROM rcc_adjustments WHERE employee_id = ? ORDER BY date', emp.id);
     const balance = credits.reduce((s, w) => s + w.minutes, 0) - taken.reduce((s, t) => s + t.minutes, 0) + adjustments.reduce((s, a) => s + a.minutes, 0);
     return { since, credits, taken, adjustments, pending_minutes: pending, balance_minutes: balance,
-      cap_hours: c.rcc_max_hours_year, converted_year_hours: Math.round(convertedYear * 100) / 100 };
+      cap_hours: c.rcc_max_hours_year, equivalence: c.rcc_equivalence || 'majore', converted_year_hours: Math.round(convertedYear * 100) / 100 };
   }
 
   // ---------- Exceptions individuelles aux règles de temps ----------
@@ -317,6 +317,16 @@ function register(app, ctx) {
       req.user.company_id, emp.id, R.localDate(clock()), minutes, String(note).trim().slice(0, 200), req.user.id);
     audit(req, 'rcc.adjust', { employee_id: emp.id, minutes });
     res.status(201).json(rccBalance(emp, company(req.user.company_id)));
+  });
+
+  // Annuler un ajustement du compteur (erreur de saisie) : la trace reste dans le journal d'audit
+  app.delete('/api/rcc/adjust/:id', auth, role('admin'), (req, res) => {
+    const a = q.get('SELECT * FROM rcc_adjustments WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!a) throw new HttpError(404, 'Ajustement introuvable');
+    q.run('DELETE FROM rcc_adjustments WHERE id = ?', a.id);
+    audit(req, 'rcc.adjust_cancel', { employee_id: a.employee_id, minutes: a.minutes, note: a.note });
+    const emp = ownEmployee(req, a.employee_id);
+    res.json(rccBalance(emp, company(req.user.company_id)));
   });
 
   // ---------- Acquisition des congés payés ----------
@@ -410,6 +420,34 @@ function register(app, ctx) {
       WHERE l.company_id = ? AND l.status = 'approved' AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ?
       ORDER BY l.start_date, e.last_name`, req.user.company_id, from, to);
     res.json(rows.map(({ type, ...r }) => (mgr ? { ...r, type } : r)));
+  });
+
+  // ---------- Agenda d'équipe (vue mois façon agenda) ----------
+  // Absences de tous (sans motif pour les salariés), jours fériés, événements de la communauté, et ses propres créneaux.
+  app.get('/api/team-calendar', auth, (req, res) => {
+    const from = isDate(req.query.from) ? req.query.from : R.localDate(clock()).slice(0, 8) + '01';
+    let to = isDate(req.query.to) ? req.query.to : R.addDays(from, 41);
+    if (to < from) throw bad('Période invalide');
+    if (R.addDays(from, 62) < to) to = R.addDays(from, 62);
+    const mgr = req.user.role !== 'employee';
+    const absences = q.all(`SELECT l.id, l.employee_id, l.start_date, l.end_date, l.type, l.status, e.first_name, e.last_name, e.site_id
+      FROM leave_requests l JOIN employees e ON e.id = l.employee_id
+      WHERE l.company_id = ? AND e.active = 1 AND l.end_date >= ? AND l.start_date <= ?
+        AND (l.status = 'approved' OR (l.status = 'pending' AND (? OR l.employee_id = ?)))
+      ORDER BY l.start_date, e.last_name`, req.user.company_id, from, to, mgr ? 1 : 0, req.user.employee_id || -1)
+      .map(({ type, ...a }) => (mgr || a.employee_id === req.user.employee_id ? { ...a, type } : a));
+    const holidays = [];
+    for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++) {
+      for (const [date, name] of Object.entries(R.holidays(y))) if (date >= from && date <= to) holidays.push({ date, name });
+    }
+    const site = q.get('SELECT site_id FROM employees WHERE id = ?', req.user.employee_id || -1)?.site_id;
+    const events = q.all(`SELECT p.id, p.title, p.event_at, p.location, p.kind, p.site_id, r.answer AS rsvp FROM posts p
+      LEFT JOIN post_rsvps r ON r.post_id = p.id AND r.user_id = ?
+      WHERE p.company_id = ? AND p.status = 'published' AND p.event_at IS NOT NULL AND substr(p.event_at, 1, 10) BETWEEN ? AND ?
+      ORDER BY p.event_at`, req.user.id, req.user.company_id, from, to).filter((p) => mgr || !p.site_id || p.site_id === site);
+    const shifts = req.user.employee_id ? q.all(`SELECT id, date, start_time, end_time, label, published FROM shifts
+      WHERE employee_id = ? AND date BETWEEN ? AND ? AND (published = 1 OR proposed_by = ?) ORDER BY date, start_time`, req.user.employee_id, from, to, req.user.id) : [];
+    res.json({ from, to, absences, holidays: holidays.sort((a, b) => a.date.localeCompare(b.date)), events, shifts });
   });
 
   // ---------- Organigramme ----------

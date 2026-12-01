@@ -82,6 +82,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   if (bonus) gross.push({ label: 'Prime', amount: r2(bonus) });
   const holidayH = Number(vars.holiday_hours || 0);
   if (holidayH) gross.push({ label: 'Majoration jour férié travaillé (100 %)', base: holidayH, rate: r2(hourly * 10000) / 10000, amount: r2(holidayH * hourly) });
+  // Repos compensateur « heure pour heure » (accord d'entreprise) : la majoration des heures converties reste payée
+  const rccMaj = Number(vars.rcc_maj_hours || 0);
+  if (rccMaj) gross.push({ label: 'Majoration des heures sup remplacées par un repos', base: rccMaj, rate: r2(hourly * 10000) / 10000, amount: r2(rccMaj * hourly), unit: 'h' });
   const brutHorsHeures = r2(gross.reduce((s, g) => s + g.amount, 0));
   // Primes et commissions : déclarées au moteur comme primes (exclues du prorata d'un mois incomplet)
   const salaireContrat = r2(brutHorsHeures - bonus);
