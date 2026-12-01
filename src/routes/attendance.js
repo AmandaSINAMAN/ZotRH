@@ -282,23 +282,26 @@ function register(app, ctx) {
     // Une exception identique à la règle générale n'en est plus une
     q.run('UPDATE employees SET overtime_mode_override = NULL WHERE company_id = ? AND overtime_mode_override = ?', c.id, c.overtime_mode);
     q.run('UPDATE employees SET punch_mode_override = NULL WHERE company_id = ? AND punch_mode_override = ?', c.id, c.punch_mode);
-    res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode,
-      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override FROM employees
+    q.run('UPDATE employees SET proposal_mode_override = NULL WHERE company_id = ? AND proposal_mode_override = ?', c.id, c.proposal_mode);
+    res.json({ overtime_mode: c.overtime_mode, punch_mode: c.punch_mode, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode,
+      employees: q.all(`SELECT id, first_name, last_name, job_title, overtime_mode_override, punch_mode_override, proposal_mode_override FROM employees
         WHERE company_id = ? AND active = 1 ORDER BY last_name, first_name`, c.id) });
   });
 
   app.put('/api/time-rules/exceptions', auth, role('admin'), (req, res) => {
     const c = company(req.user.company_id), b = req.body || {};
     const ids = (x) => new Set((Array.isArray(x) ? x : []).map(Number));
-    const ot = ids(b.overtime), pm = ids(b.punch);
+    const ot = ids(b.overtime), pm = c.punch_both ? ids(b.punch) : new Set(), pr = ids(b.proposal);
+    const prOther = c.proposal_mode === 'inform' ? 'approval' : 'inform';
     const otOther = c.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = c.punch_mode === 'free' ? 'validation' : 'free';
     const today = R.localDate(clock());
     for (const e of q.all('SELECT id, overtime_mode_override, rcc_since FROM employees WHERE company_id = ? AND active = 1', c.id)) {
       const newOt = ot.has(e.id) ? otOther : null;
       const since = newOt === 'rcc' ? (e.overtime_mode_override === 'rcc' && e.rcc_since ? e.rcc_since : today) : null;
-      q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ? WHERE id = ?', newOt, pm.has(e.id) ? pmOther : null, since, e.id);
+      q.run('UPDATE employees SET overtime_mode_override = ?, punch_mode_override = ?, rcc_since = ?, proposal_mode_override = ? WHERE id = ?',
+        newOt, pm.has(e.id) ? pmOther : null, since, pr.has(e.id) ? prOther : null, e.id);
     }
-    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm] });
+    audit(req, 'time_rules.exceptions', { overtime: [...ot], punch: [...pm], proposal: [...pr] });
     res.json({ ok: true });
   });
 

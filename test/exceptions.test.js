@@ -20,7 +20,7 @@ test('exception individuelle : règle de l\'entreprise sauf pour les salariés c
     return { status: r.status, data: await r.json() };
   };
   await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
-  await call('PUT', '/api/company', { overtime_mode: 'rcc', punch_mode: 'validation' });
+  await call('PUT', '/api/company', { overtime_mode: 'rcc', punch_mode: 'validation', punch_modes: ['free', 'validation'] });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
   assert.equal((await call('PUT', '/api/time-rules/exceptions', { overtime: [L.id], punch: [K.id] })).status, 200);

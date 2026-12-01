@@ -361,7 +361,7 @@ async function viewPunch(v) {
     $('#pask').innerHTML = `<form id="askf" class="card-inner"><h2>${kind === 'EXTEND' ? 'Finir plus tard' : after ? 'Reprendre après ma journée' : 'Badger avant mon planning'}</h2>
       ${kind === 'EXTEND' ? `<label>Je souhaite finir à<input type="time" name="until_time" required value="${esc(s.shifts_today.at(-1)?.end_time || '17:00')}"></label>` : ''}
       <label>Raison (rapide)<input name="reason" required minlength="3" maxlength="300" placeholder="${kind === 'EXTEND' || after ? 'Fin de jury, rendez-vous client…' : 'Préparer la salle, ouverture du site…'}"></label>
-      <div class="row"><button type="submit">Envoyer à mon responsable</button><button type="button" class="ghost" id="askno">Annuler</button></div></form>`;
+      <div class="row"><button type="submit">Envoyer ma demande</button><button type="button" class="ghost" id="askno">Annuler</button></div></form>`;
     $('#askno').addEventListener('click', () => { $('#pask').innerHTML = ''; });
     onSubmit($('#askf'), async (d) => { await api('POST', '/api/time-requests', { kind, ...d }); toast('Demande envoyée à votre responsable'); viewPunch(v); });
   }
@@ -563,6 +563,7 @@ async function viewPlanning(v) {
     const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {}, planned_minutes: 0 };
     const cal = await api('GET', `/api/team-calendar?from=${data.week}&to=${end}`).catch(() => ({ absences: [], events: [] }));
     const others = cal.absences.filter((a) => a.employee_id !== ME.employee?.id && a.status === 'approved');
+    const inform = (ME.employee?.proposal_mode_override || ME.company.proposal_mode) === 'inform';
     const badged = Object.values(r.actual_hours_by_day).reduce((a, x) => a + x, 0);
     v.innerHTML = `<h1>Mon planning</h1>
       <div class="card plan-bar">${nav}${modeToggle()}<div class="plan-sum"><span><small class="muted">Prévu</small><strong>${hhmm(r.planned_minutes)}</strong></span>${badged ? `<span><small class="muted">Badgé</small><strong>${num(Math.round(badged * 100) / 100)} h</strong></span>` : ''}</div></div>
@@ -580,12 +581,12 @@ async function viewPlanning(v) {
             || (leave || d.holiday ? '' : '<div class="dc-rest">Repos</div>')}
           ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div>`;
       }).join('')}</div>
-      <div class="card"><details><summary><strong>Proposer un créneau</strong> <small class="muted">rendez-vous, salon, événement en soirée…</small></summary>
-        <p class="muted small">Une fois accepté par votre responsable, il compte comme temps de travail et vous pourrez badger sur place.</p>
+      <div class="card"><details><summary><strong>Ajouter un créneau</strong> <small class="muted">rendez-vous, salon, événement en soirée…</small></summary>
+        <p class="muted small">${inform ? 'Le créneau est ajouté directement à votre planning et votre responsable en est informé. Il compte comme temps de travail et vous pourrez badger sur place.' : 'Votre responsable reçoit votre demande ; une fois acceptée, le créneau compte comme temps de travail et vous pourrez badger sur place.'}</p>
         <form id="propf"><div class="grid"><label>Objet<input name="label" required minlength="3" maxlength="80" placeholder="Soirée MEDEF, salon de l'apprentissage…"></label>
           <label>Date<input type="date" name="date" required min="${today()}" value="${today()}"></label><label>Début<input type="time" name="start_time" required value="17:00"></label>
           <label>Fin<input type="time" name="end_time" required value="22:00"></label><label>Pause (minutes)<input type="number" name="break_minutes" min="0" max="240" step="5" value="0"></label></div>
-          ${placeFields({})}<button type="submit">Envoyer à mon responsable</button></form></details></div>
+          ${placeFields({})}<button type="submit">${inform ? 'Ajouter et informer mon responsable' : 'Envoyer ma demande'}</button></form></details></div>
       <div class="card plan-share"><details><summary><strong>Partage de mon planning</strong> <small class="muted">qui peut voir mes créneaux</small></summary><div id="shared"></div></details></div>
       <div class="card"><details><summary><strong>Mon planning dans mon agenda</strong> <small class="muted">Google, Outlook, iPhone</small></summary><div id="agenda"></div></details></div>`;
     sharedPlannings($('#shared'), data.week);
@@ -596,7 +597,7 @@ async function viewPlanning(v) {
     $('#now')?.addEventListener('click', () => go(today()));
     bindMode(v);
     bindPlace($('#propf'));
-    onSubmit($('#propf'), async (d) => { await api('POST', '/api/shifts/propose', placeData(d)); toast('Proposition envoyée à votre responsable'); viewPlanning(v); });
+    onSubmit($('#propf'), async (d) => { const r = await api('POST', '/api/shifts/propose', placeData(d)); toast(r.informed ? 'Créneau ajouté : votre responsable est informé' : 'Demande envoyée à votre responsable'); viewPlanning(v); });
     v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
     v.querySelectorAll('[data-priv]').forEach((b) => b.addEventListener('click', async () => { try { await api('PUT', `/api/shifts/${b.dataset.priv}/private`, { private: b.dataset.v === '1' }); viewPlanning(v); } catch (e) { toast(e.message); } }));
     return;
@@ -1216,15 +1217,15 @@ async function viewAttendance(v) {
         ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
         <div class="row"><button data-rq="${r.id}" data-s="approved">Accepter</button><button class="ghost" data-rq="${r.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Aucune demande.</p>'}
       <p class="small muted">Refuser une fin plus tardive déclenche le rappel « allez vous reposer » sur le téléphone du salarié à l'heure prévue.</p></div>
-    ${props.length ? `<div class="card"><h2>Créneaux proposés par les salariés (${props.length})</h2>
-      ${props.map((p) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(p.first_name)} ${esc(p.last_name)}</strong> — ${esc(p.label || '')}, le ${fr(p.date)} de ${p.start_time} à ${p.end_time}
+    ${props.length ? `<div class="card"><h2>Créneaux ajoutés par les salariés (${props.length})</h2>
+      ${props.map((p) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(p.first_name)} ${esc(p.last_name)}</strong> ${p.informed ? '<span class="pill">pour information</span>' : '<span class="pill warn">demande</span>'} — ${esc(p.label || '')}, le ${fr(p.date)} de ${p.start_time} à ${p.end_time}
         <small>${p.address ? `📍 ${esc(p.address)} ` : ''}${goLinks(p)}</small></div>
-        <div class="row"><button data-pa="${p.id}">Accepter</button><button class="ghost" data-pr="${p.id}">Refuser</button></div></div>`).join('')}
+        <div class="row">${p.informed ? `<button data-seen="${p.id}">Vu</button><button class="ghost" data-pr="${p.id}">Retirer du planning</button>` : `<button data-pa="${p.id}">Accepter</button><button class="ghost" data-pr="${p.id}">Refuser</button>`}</div></div>`).join('')}
       <p class="small muted">Accepté, le créneau compte comme temps de travail ; le salarié badge sur le lieu indiqué. Vérifiez le planning : au-delà de 10 h dans la journée, un accord collectif est nécessaire.</p></div>` : ''}
     <div class="card row" style="justify-content:space-between">
       <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button><strong>Semaine du ${fr(data.week)} au ${fr(addDaysStr(data.week, 6))}</strong>
         <button class="ghost" id="next" aria-label="Semaine suivante">▶</button><button class="ghost" id="now">Aujourd'hui</button></div>
-      <span class="small muted">Mode : <strong>${free ? 'planning libre, validé en fin de mois' : 'validation de chaque écart'}</strong> · tolérance ${data.tolerance} min · heures sup ${data.overtime_mode === 'rcc' ? 'en repos compensateur' : 'payées'}</span></div>
+      <span class="small muted">Mode : <strong>${ME.company.punch_both ? 'selon le salarié (planning libre ou validation)' : free ? 'planning libre, validé en fin de mois' : 'validation de chaque écart'}</strong> · tolérance ${data.tolerance} min · heures sup ${data.overtime_mode === 'rcc' ? 'en repos compensateur' : 'payées'}</span></div>
     <div class="card"><div class="table-wrap"><table class="att-grid"><thead><tr><th>Salarié</th>
       ${shown.map((i) => `<th>${DAYS[i]} ${addDaysStr(data.week, i).slice(8)}</th>`).join('')}<th class="num">Semaine</th>${data.overtime_mode === 'rcc' ? '<th class="num">Compteur</th>' : ''}<th></th></tr></thead>
       <tbody>${data.rows.map((r) => `<tr><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${esc(r.employee.last_name)}</strong> ${esc(r.employee.first_name)}</a></td>
@@ -1232,7 +1233,7 @@ async function viewAttendance(v) {
           ${d.leave ? '<small>absent</small>' : ''}${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<b>${hmSigned(d.diff_minutes)}</b>` : ''}${d.status === 'a_justifier' ? '<small class="bad-t">à justifier</small>' : ''}</td>`).join('')}
         <td class="num">${hhmm(r.actual_minutes)}<small class="muted" style="display:block">/ ${hhmm(r.planned_minutes)}</small></td>
         ${data.overtime_mode === 'rcc' ? `<td class="num">${r.rcc_balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(r.rcc_balance_minutes || 0))}</td>` : ''}
-        <td>${free ? (r.month_validated ? `<span class="pill ok">${esc(monthLbl)} validé</span>` : `<button class="ghost small" data-vm="${r.employee.id}" data-ref="${r.month}" title="Valider ${esc(monthLbl)}">Valider le mois</button>`)
+        <td>${(r.punch_mode || data.punch_mode) === 'free' ? (r.month_validated ? `<span class="pill ok">${esc(monthLbl)} validé</span>` : `<button class="ghost small" data-vm="${r.employee.id}" data-ref="${r.month}" title="Valider ${esc(monthLbl)}">Valider le mois</button>`)
           : r.to_validate ? `<button class="ghost small" data-vd="${r.employee.id}">Valider (${r.to_validate})</button>` : r.to_justify ? '<span class="pill bad">attend justification</span>' : '<span class="pill ok">à jour</span>'}</td></tr>`).join('')}</tbody>
     </table></div><p class="notice">P = prévu au planning publié, R = réalisé (badgé). L'écart compare les heures travaillées aux heures prévues, pauses déduites. Un retard ou un départ tardif sans accord doit être justifié par le salarié avant validation.</p></div>`;
   const go = (w) => { ATT_WEEK = w; viewAttendance(v); };
@@ -1245,6 +1246,7 @@ async function viewAttendance(v) {
     try { await api('POST', `/api/time-requests/${b.dataset.rq}/decide`, { status: b.dataset.s, note }); router(); } catch (e) { toast(e.message); }
   }));
   v.querySelectorAll('[data-pa]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/shifts/${b.dataset.pa}/approve`); toast('Créneau accepté'); router(); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-seen]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/shifts/${b.dataset.seen}/seen`); router(); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-pr]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Refuser et supprimer ce créneau proposé ?')) return; try { await api('DELETE', `/api/shifts/${b.dataset.pr}`); router(); } catch (e) { toast(e.message); } }));
   const validate = async (items) => { try { const r = await api('POST', '/api/attendance/validate', { items }); toast(`${r.validated} validation(s) enregistrée(s)`); router(); } catch (e) { toast(e.message); } };
   v.querySelectorAll('[data-vd]').forEach((b) => b.addEventListener('click', () => {
@@ -2164,8 +2166,14 @@ async function viewSettings(v) {
     <div class="card"><h2>Temps de travail (règlement intérieur)</h2><form id="tf"><div class="grid">
       <label>Heures supplémentaires<select name="overtime_mode"><option value="pay" ${c.overtime_mode === 'pay' ? 'selected' : ''}>Payées (majorées sur le bulletin)</option>
         <option value="rcc" ${c.overtime_mode === 'rcc' ? 'selected' : ''}>Converties en repos compensateur (non payées)</option></select></label>
-      <label>Mode de pointage<select name="punch_mode"><option value="free" ${c.punch_mode === 'free' ? 'selected' : ''}>Planning libre : le salarié gère sa semaine, validation en fin de mois</option>
-        <option value="validation" ${c.punch_mode === 'validation' ? 'selected' : ''}>Validation systématique de chaque écart</option></select></label>
+      <fieldset class="pmodes" style="grid-column:1/-1"><legend>Modes de pointage utilisés <small class="muted">(cochez les deux si cela dépend des salariés)</small></legend>
+        <label class="row small"><input type="checkbox" name="pm_free" ${c.punch_both || c.punch_mode === 'free' ? 'checked' : ''} style="width:auto"> <span><strong>Planning libre</strong> : le salarié gère sa semaine, validation en fin de mois (ex. commerciaux, cadres)</span></label>
+        <label class="row small"><input type="checkbox" name="pm_validation" ${c.punch_both || c.punch_mode === 'validation' ? 'checked' : ''} style="width:auto"> <span><strong>Validation systématique</strong> de chaque écart avec le planning (ex. personnel de bureau, accueil)</span></label>
+        <label id="pmdef" ${c.punch_both ? '' : 'hidden'}>Mode des salariés non répartis (et des nouveaux)<select name="punch_mode"><option value="free" ${c.punch_mode === 'free' ? 'selected' : ''}>Planning libre</option><option value="validation" ${c.punch_mode === 'validation' ? 'selected' : ''}>Validation systématique</option></select></label>
+        <small class="muted" id="pmhint" ${c.punch_both ? '' : 'hidden'}>Répartissez ensuite les salariés dans « Règles par salarié » ci-dessous.</small></fieldset>
+      <label>Créneau ajouté par un salarié (rendez-vous, salon, soirée…)<select name="proposal_mode">
+        <option value="approval" ${c.proposal_mode !== 'inform' ? 'selected' : ''}>Demande : accord du responsable avant d'être compté</option>
+        <option value="inform" ${c.proposal_mode === 'inform' ? 'selected' : ''}>Information : ajouté directement, le responsable est prévenu</option></select></label>
       <label>Tolérance avant retard ou écart (minutes)<input type="number" name="punch_tolerance_min" min="0" max="30" value="${c.punch_tolerance_min}"></label>
       <label>Mise en garde à partir de … retards dans le mois<input type="number" name="late_warning_threshold" min="1" max="31" value="${c.late_warning_threshold}"></label>
       <label>Pointeuse QR code sur site<select name="qr_mode">${[['off', 'Désactivée (position seule)'], ['optional', 'Facultative'], ['required', 'Obligatoire sur site (QR + position)']].map(([k, l]) => `<option value="${k}" ${k === c.qr_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -2230,7 +2238,15 @@ async function viewSettings(v) {
     if (!confirm('Appliquer les règles de la convention des organismes de formation (IDCC 1516) ?')) return;
     try { await api('PUT', '/api/company', { apply_ccn: '1516' }); toast('Convention 1516 appliquée'); ME = null; router(); } catch (e) { toast(e.message); }
   });
-  onSubmit($('#tf'), async (d) => { await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router(); });
+  const pmToggle = () => { const both = $('#tf').elements.pm_free.checked && $('#tf').elements.pm_validation.checked; $('#pmdef').hidden = !both; $('#pmhint').hidden = !both; };
+  $('#tf').elements.pm_free.addEventListener('change', pmToggle); $('#tf').elements.pm_validation.addEventListener('change', pmToggle);
+  onSubmit($('#tf'), async (d) => {
+    d.punch_modes = [d.pm_free && 'free', d.pm_validation && 'validation'].filter(Boolean);
+    if (!d.punch_modes.length) throw new Error('Cochez au moins un mode de pointage');
+    if (d.punch_modes.length === 1) d.punch_mode = d.punch_modes[0];
+    delete d.pm_free; delete d.pm_validation;
+    await api('PUT', '/api/company', d); toast('Règles de temps de travail enregistrées'); ME = null; router();
+  });
   timeExceptions($('#exc'));
   $('#sepbtn')?.addEventListener('click', async () => {
     try {
@@ -3011,17 +3027,20 @@ async function timeExceptions(box) {
   const x = await api('GET', '/api/time-rules/exceptions');
   const OT = { pay: 'heures sup payées', rcc: 'heures sup en repos compensateur' }, PM = { free: 'planning libre', validation: 'validation de chaque écart' };
   const otOther = x.overtime_mode === 'rcc' ? 'pay' : 'rcc', pmOther = x.punch_mode === 'free' ? 'validation' : 'free';
-  const list = (key, other) => x.employees.map((e) => `<label class="exc-item"><input type="checkbox" data-exc="${key}" value="${e.id}" ${e[key === 'overtime' ? 'overtime_mode_override' : 'punch_mode_override'] === other ? 'checked' : ''}>
+  const PR = { approval: 'demande d\'accord', inform: 'simple information' }, prOther = x.proposal_mode === 'inform' ? 'approval' : 'inform';
+  const KEYS = { overtime: 'overtime_mode_override', punch: 'punch_mode_override', proposal: 'proposal_mode_override' };
+  const list = (key, other) => x.employees.map((e) => `<label class="exc-item"><input type="checkbox" data-exc="${key}" value="${e.id}" ${e[KEYS[key]] === other ? 'checked' : ''}>
       <span>${esc(e.last_name)} ${esc(e.first_name)}${e.job_title ? `<small class="muted"> · ${esc(e.job_title)}</small>` : ''}</span></label>`).join('') || '<p class="muted small">Aucun salarié.</p>';
-  box.innerHTML = `<h2>Exceptions par salarié</h2>
-    <p class="small">Les règles ci-dessus s'appliquent à tous. Cochez les salariés qui suivent l'autre règle.</p>
+  box.innerHTML = `<h2>Règles par salarié</h2>
+    <p class="small">Les règles ci-dessus s'appliquent à tous. Cochez les salariés qui suivent l'autre règle (un commercial n'a pas forcément les mêmes règles qu'un salarié de bureau).</p>
     <div class="exc-cols"><fieldset class="exc"><legend>En <strong>${OT[otOther]}</strong> <small class="muted">(règle générale : ${OT[x.overtime_mode]})</small></legend>${list('overtime', otOther)}</fieldset>
-      <fieldset class="exc"><legend>En <strong>${PM[pmOther]}</strong> <small class="muted">(règle générale : ${PM[x.punch_mode]})</small></legend>${list('punch', pmOther)}</fieldset></div>
-    <button type="button" id="excsave">Enregistrer les exceptions</button>
+      ${x.punch_both ? `<fieldset class="exc"><legend>En <strong>${PM[pmOther]}</strong> <small class="muted">(les autres : ${PM[x.punch_mode]})</small></legend>${list('punch', pmOther)}</fieldset>` : ''}
+      <fieldset class="exc"><legend>Créneaux ajoutés en <strong>${PR[prOther]}</strong> <small class="muted">(règle générale : ${PR[x.proposal_mode]})</small></legend>${list('proposal', prOther)}</fieldset></div>
+    <button type="button" id="excsave">Enregistrer les règles par salarié</button>
     <p class="notice">Le compteur de repos d'un salarié passé en repos compensateur démarre le jour de l'exception. Les heures déjà payées ne sont pas reprises.</p>`;
   box.querySelector('#excsave').addEventListener('click', async () => {
     const pick = (k) => [...box.querySelectorAll(`[data-exc="${k}"]`)].filter((c) => c.checked).map((c) => Number(c.value));
-    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch') }); toast('Exceptions enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
+    try { await api('PUT', '/api/time-rules/exceptions', { overtime: pick('overtime'), punch: pick('punch'), proposal: pick('proposal') }); toast('Règles par salarié enregistrées'); timeExceptions(box); } catch (e) { toast(e.message); }
   });
 }
 

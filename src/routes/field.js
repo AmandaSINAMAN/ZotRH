@@ -93,7 +93,14 @@ function register(app, ctx) {
   // ---------- Propositions de créneaux par les salariés ----------
   app.get('/api/shifts/proposals', auth, role('admin', 'manager'), (req, res) => {
     res.json(q.all(`SELECT sh.*, e.first_name, e.last_name FROM shifts sh JOIN employees e ON e.id = sh.employee_id
-      WHERE sh.company_id = ? AND sh.proposed_by IS NOT NULL AND sh.published = 0 ORDER BY sh.date, sh.start_time`, req.user.company_id));
+      WHERE sh.company_id = ? AND sh.proposed_by IS NOT NULL AND (sh.published = 0 OR (sh.informed = 1 AND sh.seen_at IS NULL)) ORDER BY sh.date, sh.start_time`, req.user.company_id));
+  });
+
+  app.post('/api/shifts/:id/seen', auth, role('admin', 'manager'), (req, res) => {
+    const s = q.get('SELECT * FROM shifts WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!s) throw new HttpError(404, 'Créneau introuvable');
+    q.run("UPDATE shifts SET seen_at = datetime('now') WHERE id = ?", s.id);
+    res.json({ ok: true });
   });
 
   app.post('/api/shifts/:id/approve', auth, role('admin', 'manager'), (req, res) => {

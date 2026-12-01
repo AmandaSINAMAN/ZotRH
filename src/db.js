@@ -631,6 +631,12 @@ function migrate(db) {
   add('employee_records', 'returned_at', 'TEXT');
   add('employee_records', 'ack_at', 'TEXT');
   add('employee_records', 'ack_ip', 'TEXT');
+  add('companies', 'punch_both', 'INTEGER NOT NULL DEFAULT 0'); // les deux modes de pointage utilisés, répartis par salarié
+  db.exec('UPDATE companies SET punch_both = 1 WHERE punch_both = 0 AND EXISTS (SELECT 1 FROM employees e WHERE e.company_id = companies.id AND e.punch_mode_override IS NOT NULL)');
+  add('companies', 'proposal_mode', "TEXT NOT NULL DEFAULT 'approval'"); // créneau ajouté par un salarié : 'approval' (demande) ou 'inform' (information)
+  add('employees', 'proposal_mode_override', 'TEXT');
+  add('shifts', 'informed', 'INTEGER NOT NULL DEFAULT 0'); // créneau ajouté par le salarié en simple information
+  add('shifts', 'seen_at', 'TEXT'); // information vue par un responsable
   add('posts', 'status', "TEXT NOT NULL DEFAULT 'published'"); // 'pending' : annonce d'un salarié en attente de validation
   // Annonces : nouveaux types (formation, bienvenue / félicitations, petite annonce)
   const pt = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'posts'").get();

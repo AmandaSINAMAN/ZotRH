@@ -206,7 +206,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, punch_other_site: c.punch_other_site, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
@@ -260,6 +260,19 @@ function createApp(db, opts = {}) {
     q.run('UPDATE companies SET idcc=?, rcc_max_hours_year=?, overtime_quota_hours=?, comp_rate1=?, cp_sick_full_paid=? WHERE id=?',
       cc.idcc, cc.rcc_max_hours_year, cc.overtime_quota_hours, cc.comp_rate1, cc.cp_sick_full_paid ? 1 : 0, c.id);
     if (preset?.ot_tier1_hours) q.run('UPDATE companies SET ot_tier1_hours=? WHERE id=?', preset.ot_tier1_hours, c.id);
+    if (Array.isArray(b.punch_modes)) {
+      const modes = [...new Set(b.punch_modes)].filter((m) => ['free', 'validation'].includes(m));
+      if (!modes.length) throw bad('Choisissez au moins un mode de pointage');
+      if (modes.length === 1) {
+        // Un seul mode pour tous : plus d'exception individuelle de pointage
+        q.run('UPDATE companies SET punch_mode = ?, punch_both = 0 WHERE id = ?', modes[0], c.id);
+        q.run('UPDATE employees SET punch_mode_override = NULL WHERE company_id = ?', c.id);
+      } else q.run('UPDATE companies SET punch_both = 1 WHERE id = ?', c.id);
+    }
+    if (b.proposal_mode !== undefined) {
+      if (!['approval', 'inform'].includes(b.proposal_mode)) throw bad('Choix inconnu pour les créneaux ajoutés');
+      q.run('UPDATE companies SET proposal_mode = ? WHERE id = ?', b.proposal_mode, c.id);
+    }
     if (b.punch_other_site !== undefined) {
       if (!['own', 'validate', 'all'].includes(b.punch_other_site)) throw bad('Réglage des autres sites inconnu');
       q.run('UPDATE companies SET punch_other_site = ? WHERE id = ?', b.punch_other_site, c.id);
@@ -1111,8 +1124,12 @@ function createApp(db, opts = {}) {
     const s = validateShift(req, { ...b, employee_id: req.user.employee_id, site_id: null });
     if (s.date < R.localDate(clock())) throw bad('Impossible de proposer un créneau dans le passé');
     const sh = insertShift(req, s, req.user.id);
-    audit(req, 'shift.propose', { id: sh.id, date: sh.date });
-    res.status(201).json(sh);
+    // Selon l'entreprise (ou la personne) : demande d'accord, ou simple information du responsable
+    const c = q.get('SELECT proposal_mode FROM companies WHERE id = ?', req.user.company_id);
+    const mode = q.get('SELECT proposal_mode_override FROM employees WHERE id = ?', req.user.employee_id).proposal_mode_override || c.proposal_mode;
+    if (mode === 'inform') q.run('UPDATE shifts SET published = 1, informed = 1 WHERE id = ?', sh.id);
+    audit(req, mode === 'inform' ? 'shift.inform' : 'shift.propose', { id: sh.id, date: sh.date });
+    res.status(201).json(q.get('SELECT * FROM shifts WHERE id = ?', sh.id));
   });
 
   function ownShift(req, id) {
@@ -1725,6 +1742,8 @@ function createApp(db, opts = {}) {
       WHERE r.company_id = ? AND r.kind = 'equipment' AND (r.status IS NULL OR r.status IN ('remis','a_restituer'))
         AND (e.active = 0 OR (COALESCE(e.exit_date, e.end_date) IS NOT NULL AND COALESCE(e.exit_date, e.end_date) <= ?)) GROUP BY e.id`, c.id, R.addDays(today, 30));
     if (toReturn.length) push('medium', 'Matériel à récupérer (départ passé ou dans les 30 jours)', toReturn.map((x) => `${x.first_name} ${x.last_name} (${x.n})`).join(', '));
+    const informed = q.get('SELECT COUNT(*) AS n FROM shifts WHERE company_id = ? AND informed = 1 AND seen_at IS NULL', c.id).n;
+    if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
     const pendingPosts = q.get("SELECT COUNT(*) AS n FROM posts WHERE company_id = ? AND status = 'pending'", c.id).n;
     if (pendingPosts) push('medium', `${pendingPosts} annonce(s) de salarié à valider`, 'Communauté › Annonces');
     if (!sites.length) push('medium', 'Aucun site paramétré', 'Ajoutez vos sites pour activer le contrôle de zone au badgeage.');

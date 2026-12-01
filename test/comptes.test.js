@@ -83,3 +83,41 @@ test("inscription d'un administrateur externe : pas de fiche salarié", async (t
   assert.equal(me.user.role, 'admin'); assert.equal(me.employee, null);
   assert.equal((await call('GET', '/api/orgchart')).length, 0);
 });
+
+test('créneau ajouté par un salarié : demande ou simple information, modes de pointage répartis', async (t) => {
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b) => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: await r.json().catch(() => null) };
+  }; };
+  const admin = client(), lea = client();
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
+  const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'l@d.re', password: 'motdepasse-l1', role: 'employee' });
+  await lea('POST', '/api/login', { email: 'l@d.re', password: 'motdepasse-l1' });
+  const day = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  // Par défaut : demande, non publiée
+  let s = (await lea('POST', '/api/shifts/propose', { date: day, start_time: '18:00', end_time: '21:00', label: 'Salon apprentissage' })).data;
+  assert.equal(s.published, 0); assert.equal(s.informed, 0);
+  // Léa passe en « information » : créneau ajouté directement, responsable prévenu
+  await admin('PUT', '/api/time-rules/exceptions', { overtime: [], punch: [], proposal: [L.id] });
+  s = (await lea('POST', '/api/shifts/propose', { date: day, start_time: '12:00', end_time: '13:30', label: 'Déjeuner client' })).data;
+  assert.equal(s.published, 1); assert.equal(s.informed, 1);
+  assert.ok((await admin('GET', '/api/alerts')).data.some((a) => /pour information/.test(a.title)));
+  assert.equal((await admin('GET', '/api/shifts/proposals')).data.length, 2);
+  await admin('POST', `/api/shifts/${s.id}/seen`);
+  assert.equal((await admin('GET', '/api/shifts/proposals')).data.length, 1);
+  // Deux modes de pointage, répartis par salarié
+  await admin('PUT', '/api/company', { punch_modes: ['free', 'validation'], punch_mode: 'validation' });
+  await admin('PUT', '/api/time-rules/exceptions', { overtime: [], punch: [K.id], proposal: [L.id] });
+  const att = (await admin('GET', '/api/attendance')).data.rows;
+  assert.equal(att.find((r) => r.employee.id === K.id).punch_mode, 'free');
+  assert.equal(att.find((r) => r.employee.id === L.id).punch_mode, 'validation');
+  // Retour à un seul mode : les répartitions individuelles disparaissent
+  await admin('PUT', '/api/company', { punch_modes: ['validation'] });
+  assert.equal((await admin('GET', '/api/attendance')).data.rows.find((r) => r.employee.id === K.id).punch_mode, 'validation');
+});
