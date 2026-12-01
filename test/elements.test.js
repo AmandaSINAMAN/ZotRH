@@ -16,3 +16,24 @@ test('éléments variables dans le bulletin : avantage en nature, acompte, titre
   const expected = Math.round((s.totals.net_before_tax - s.totals.pas + 50 - 100 - 300 - 45) * 100) / 100;
   assert.equal(s.totals.net_paid, expected);
 });
+
+test('catalogue des éléments de paie : traitement selon le type (gain, heures majorées, non soumis, retenue)', async () => {
+  const company = { headcount: 5, at_rate: 1.2, tr_value_cents: 900, tr_employer_pct: 50, km_rate: 0.5 };
+  const employee = { base_salary_cents: 151667, weekly_hours: 35, contract_type: 'CDI', start_date: '2024-01-01', pas_rate: 0 };
+  const base = await computePayslip({ period: '2026-11', company, employee, vars: {} });
+  const items = [
+    { label: "Prime d'objectifs", treatment: 'brut', unit: '€', value: 200 },
+    { label: 'Majoration des heures de nuit', treatment: 'brut', unit: 'h', value: 10, rate_pct: 25 }, // 10 h × 10 €/h × 25 % = 25 €
+    { label: 'Prime de panier', treatment: 'frais', unit: 'nb', value: 4, unit_value: 7.5 }, // 30 €
+    { label: 'Saisie sur salaire', treatment: 'retenue_net', unit: '€', value: 50 },
+    { label: 'Retenue pour grève', treatment: 'retenue_brut', unit: '€', value: 40 },
+    { label: 'Prime sans montant', treatment: 'brut', unit: 'nb', value: 2 },
+  ];
+  const s = await computePayslip({ period: '2026-11', company, employee, vars: { items } });
+  assert.ok(s.gross.some((g) => g.label === "Prime d'objectifs" && g.amount === 200));
+  assert.ok(s.gross.some((g) => g.label === 'Majoration des heures de nuit' && Math.abs(g.amount - 25) < 0.02));
+  assert.ok(s.gross.some((g) => g.label === 'Retenue pour grève' && g.amount === -40));
+  assert.ok(Math.abs(s.brut - (base.brut + 200 + 25 - 40)) < 0.05);
+  assert.equal(s.totals.expenses, 30); assert.equal(s.totals.advance, 50);
+  assert.ok(s.warnings.some((w) => /Prime sans montant/.test(w)));
+});

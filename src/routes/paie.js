@@ -7,6 +7,7 @@ const { computePayslip, keyParameters } = require('../lib/payroll');
 const { renderBulletin } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
+const PI = require('../lib/payitems');
 
 const VARS = ['overtime_25', 'overtime_50', 'complementary', 'absence_hours_unpaid', 'sick_hours', 'sick_maintain_pct',
   'ijss_cents', 'bonus_cents', 'holiday_hours', 'entry_exit_hours', 'pas_rate', 'expenses_cents', 'stage_hours', 'rcc_maj_hours', 'aen_cents', 'advance_cents', 'meal_count', 'km'];
@@ -37,11 +38,14 @@ function register(app, ctx) {
       v.holiday_hours = varRow.holiday_hours || 0;
     }
     // Éléments saisis dans la préparation de la paie : primes et frais professionnels du mois
-    const KEY = { prime: ['bonus_cents', 100], frais: ['expenses_cents', 100], avantage: ['aen_cents', 100], acompte: ['advance_cents', 100], repas: ['meal_count', 1], km: ['km', 1] };
-    for (const r of q.all("SELECT kind, SUM(value) AS t FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais','avantage','acompte','repas','km') GROUP BY kind", e.id, period)) {
-      const [k, mult] = KEY[r.kind];
-      v[k] = mult === 100 ? Math.round(r.t * 100) : Math.round(r.t * 100) / 100; // montants en centimes, quantités telles quelles
+    // Éléments de paie saisis dans la préparation : chacun avec son traitement (catalogue de l'entreprise)
+    const cat = PI.companyItems(c).byCode;
+    const items = [];
+    for (const r of q.all('SELECT kind, label, value, comment FROM var_items WHERE employee_id = ? AND period = ? ORDER BY id', e.id, period)) {
+      const it = cat[r.kind]; if (!it || it.treatment === 'info') continue;
+      items.push({ code: it.code, label: r.label || it.label, treatment: it.treatment, unit: it.unit, value: r.value, rate_pct: it.rate_pct ?? null, unit_value: it.unit_value ?? null });
     }
+    if (items.length) v.items = items;
     if (v.sick_hours) {
       // Convention 1516 : maintien à 100 % après 1 an d'ancienneté (dans la limite des jours indemnisés)
       v.sick_maintain_pct = daysBetween(e.start_date, start) >= 365 ? 100 : 0;
@@ -193,6 +197,7 @@ function register(app, ctx) {
         v[k] = n;
       }
       if (b.reset) Object.assign(v, suggestedVars(c, e, period, variablesFor(c.id, period).rows.find((r) => r.employee_id === e.id)));
+      else if (cur) { try { const old = JSON.parse(cur.vars); if (old.items) v.items = old.items; } catch { /* anciennes variables illisibles */ } }
       await upsert(c, e, period, v);
       res.json(rowOut(q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period), e));
     } catch (err) { next(err); }

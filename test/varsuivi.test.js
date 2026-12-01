@@ -37,7 +37,7 @@ test('préparation de la paie : éléments, vérification, transmission, rectifi
   assert.equal(lea.checked, true); assert.equal(lea.items.length, 2);
   // Repris dans la paie à blanc
   const slip = (await call('PUT', `/api/paie/${P}/${L.id}`, { vars: { reset: true } })).data;
-  assert.equal(slip.vars.bonus_cents, 15050);
+  assert.deepEqual(slip.vars.items.map((i) => [i.code, i.treatment, i.value]), [['prime', 'brut', 150.5]]);
   // Transmission : fichier Excel, mois figé
   assert.equal((await call('POST', `/api/varsuivi/${P}/status`, { status: 'received' })).status, 400);
   await call('POST', `/api/varsuivi/${P}/status`, { status: 'verified' });
@@ -85,4 +85,30 @@ test('paie par l\'Urssaf (TTS / TESE) : une fiche par salarié dans le récapitu
   const sheet = wb.worksheets.find((w) => w.name.startsWith('Hoarau'));
   assert.ok(sheet, 'fiche du salarié');
   assert.ok(JSON.stringify(sheet.getSheetValues()).includes('Prime de Noël'));
+});
+
+test('catalogue des éléments de paie de l\'entreprise : activer, régler, créer', async (t) => {
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', base_salary: '2000' })).data;
+  let cat = (await call('GET', '/api/payitems')).data.items;
+  assert.ok(cat.find((x) => x.code === 'prime_objectifs').enabled);
+  assert.ok(!cat.find((x) => x.code === 'treizieme').enabled);
+  assert.equal((await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'treizieme', value: 2000 })).status, 400, 'non activé');
+  const enabled = [...cat.filter((x) => x.enabled).map((x) => x.code), 'treizieme', 'panier'];
+  cat = (await call('PUT', '/api/payitems', { enabled, params: { panier: { unit_value: '7,30' } }, custom: [{ label: 'Prime de jury CCN 1516', treatment: 'brut', unit: '€' }] })).data.items;
+  const perso = cat.find((x) => x.custom);
+  assert.ok(perso.enabled && perso.code.startsWith('perso_'));
+  assert.equal(cat.find((x) => x.code === 'panier').unit_value, 7.3);
+  await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'treizieme', value: 2000 });
+  await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: perso.code, value: 80 });
+  await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'panier', value: 10 });
+  const slip = (await call('PUT', `/api/paie/2026-11/${L.id}`, { vars: { reset: true } })).data;
+  const gross = slip.gross.map((g) => g.label);
+  assert.ok(gross.includes('Treizième mois') && gross.includes('Prime de jury CCN 1516'));
+  assert.equal(slip.totals.expenses, 73);
 });

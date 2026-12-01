@@ -83,7 +83,19 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   // Avantage en nature : soumis à cotisations et à l'impôt comme un salaire, puis déduit du net (il a été fourni en nature)
   const aen = (vars.aen_cents || 0) / 100;
   if (aen) gross.push({ label: 'Avantage en nature', amount: r2(aen) });
-  const bonus = prime + aen;
+  // Éléments du catalogue (préparation de la paie) : gains soumis, avantages en nature, retenues sur le brut
+  const itemList = Array.isArray(vars.items) ? vars.items : [];
+  const amt = (it) => (it.unit === '€' ? Number(it.value) : it.unit === 'h' && it.rate_pct != null ? r2(Number(it.value) * hourly * it.rate_pct / 100)
+    : it.unit === 'nb' && it.unit_value != null ? r2(Number(it.value) * it.unit_value) : null);
+  let itemBrut = 0, itemAen = 0;
+  for (const it of itemList) {
+    const a = amt(it);
+    if (a == null && ['brut', 'aen', 'retenue_brut', 'frais', 'retenue_net'].includes(it.treatment)) { warnings.push(`« ${it.label} » : montant à préciser (réglage de l'élément de paie)`); continue; }
+    if (it.treatment === 'brut') { gross.push({ label: it.label, amount: r2(a), ...(it.unit === 'h' ? { base: Number(it.value), unit: 'h' } : {}) }); itemBrut += a; }
+    else if (it.treatment === 'aen') { gross.push({ label: it.label, amount: r2(a) }); itemAen += a; }
+    else if (it.treatment === 'retenue_brut') gross.push({ label: it.label, amount: -r2(a) });
+  }
+  const bonus = prime + aen + itemBrut + itemAen;
   const holidayH = Number(vars.holiday_hours || 0);
   if (holidayH) gross.push({ label: 'Majoration jour férié travaillé (100 %)', base: holidayH, rate: r2(hourly * 10000) / 10000, amount: r2(holidayH * hourly) });
   // Repos compensateur « heure pour heure » (accord d'entreprise) : la majoration des heures converties reste payée
@@ -206,14 +218,18 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const pas = r2(pasBase * appliedRate / 100);
   // Frais professionnels remboursés (non soumis à cotisations ni à l'impôt) : ajoutés au net payé
   // Frais kilométriques (barème de l'entreprise) : remboursement non soumis, ajouté aux frais
-  const kmAmount = r2(Number(vars.km || 0) * Number(company.km_rate || 0));
-  if (vars.km && !company.km_rate) warnings.push('Frais kilométriques saisis sans tarif au km : renseignez-le dans les paramètres de paie.');
-  const expenses = r2((vars.expenses_cents || 0) / 100 + kmAmount);
+  const kmQty = Number(vars.km || 0) + itemList.filter((it) => it.treatment === 'km').reduce((s, it) => s + Number(it.value || 0), 0);
+  const kmAmount = r2(kmQty * Number(company.km_rate || 0));
+  if (kmQty && !company.km_rate) warnings.push('Frais kilométriques saisis sans tarif au km : renseignez-le dans les paramètres de paie.');
+  const itemFrais = itemList.filter((it) => it.treatment === 'frais').reduce((s, it) => s + (amt(it) || 0), 0);
+  const expenses = r2((vars.expenses_cents || 0) / 100 + kmAmount + itemFrais);
   // Retenues sur le net : acompte déjà versé, part salariale des titres-restaurant, avantage en nature déjà fourni
-  const advance = r2((vars.advance_cents || 0) / 100);
-  const meals = r2(Number(vars.meal_count || 0) * ((company.tr_value_cents || 0) / 100) * (1 - (company.tr_employer_pct ?? 50) / 100));
-  if (vars.meal_count && !company.tr_value_cents) warnings.push('Titres-restaurant saisis sans valeur du titre : renseignez-la dans les paramètres de paie.');
-  const netPaid = r2(netBefore - pas + expenses - aen - advance - meals);
+  const advance = r2((vars.advance_cents || 0) / 100 + itemList.filter((it) => it.treatment === 'retenue_net').reduce((s, it) => s + (amt(it) || 0), 0));
+  const mealCount = Number(vars.meal_count || 0) + itemList.filter((it) => it.treatment === 'tr').reduce((s, it) => s + Number(it.value || 0), 0);
+  const meals = r2(mealCount * ((company.tr_value_cents || 0) / 100) * (1 - (company.tr_employer_pct ?? 50) / 100));
+  if (mealCount && !company.tr_value_cents) warnings.push('Titres-restaurant saisis sans valeur du titre : renseignez-la dans les paramètres de paie.');
+  const aenTotal = r2(aen + itemAen);
+  const netPaid = r2(netBefore - pas + expenses - aenTotal - advance - meals);
   const netSocial = r2(v('salarié . rémunération . montant net social') - prevS);
 
   if (Math.abs(totalEmployee - r2(brut - netBefore)) > 0.05) warnings.push(`Contrôle : écart de ${r2(totalEmployee - (brut - netBefore))} € entre cotisations salariales et brut − net.`);
@@ -222,7 +238,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, km_amount: kmAmount, aen_deduction: aen, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },

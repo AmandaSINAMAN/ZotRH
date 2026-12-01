@@ -10,6 +10,7 @@ const path = require('node:path');
 const ExcelJS = require('exceljs');
 const { encryptBuffer, decryptBuffer, sha256, token } = require('../lib/secret');
 const R = require('../lib/reunion');
+const PI = require('../lib/payitems');
 
 const KINDS = {
   prime: { label: 'Prime', unit: '€' },
@@ -78,7 +79,7 @@ function register(app, ctx) {
     res.json({ period, payroll_mode: c.payroll_mode || 'zotrh', start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
       verified_at: pr.verified_at || null, sent_at: pr.sent_at || null, received_at: pr.received_at || null,
       changed_since_sent: Boolean(pr.sent_fingerprint) && pr.sent_fingerprint !== fingerprint(v, items),
-      overtime_mode: c.overtime_mode, kinds: KINDS, statuses: STATUS, rows, history });
+      overtime_mode: c.overtime_mode, kinds: Object.fromEntries(PI.companyItems(c).all.filter((x) => x.enabled).map((x) => [x.code, x])), categories: PI.CATEGORIES, statuses: STATUS, rows, history });
   });
 
   // ---------- Éléments saisis à la main ----------
@@ -86,8 +87,8 @@ function register(app, ctx) {
     const period = checkPeriod(req.params.period);
     const b = req.body || {};
     const e = ownEmployee(req, b.employee_id);
-    const k = KINDS[b.kind];
-    if (!k) throw bad("Type d'élément inconnu");
+    const k = PI.companyItems(q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id)).byCode[b.kind];
+    if (!k || !k.enabled) throw bad("Élément de paie inconnu ou non activé pour l'entreprise");
     const value = k.unit ? Number(String(b.value ?? '').replace(',', '.')) : null;
     if (k.unit && !(Number.isFinite(value) && value !== 0 && Math.abs(value) < 1e7)) throw bad('Montant ou quantité invalide');
     const label = String(b.label || k.label).trim().slice(0, 120);
@@ -149,7 +150,9 @@ function register(app, ctx) {
   async function workbook(c, period, version, rows, items) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Variables');
-    const kinds = Object.entries(KINDS).filter(([k]) => k !== 'commentaire');
+    const cat = PI.companyItems(c);
+    const KINDS = cat.byCode;
+    const kinds = cat.all.filter((x) => x.code !== 'commentaire' && (x.enabled || items.some((i) => i.kind === x.code))).map((x) => [x.code, x]);
     ws.addRow([`${c.name} — éléments variables de paie ${period}${version > 1 ? ` — RECTIFICATIF n°${version - 1}` : ''}`]).font = { bold: true, size: 13 };
     ws.addRow([`Transmis le ${today().split('-').reverse().join('/')} depuis ZotRH`]);
     ws.addRow([]);
@@ -164,7 +167,7 @@ function register(app, ctx) {
     ws.columns.forEach((col, i) => { col.width = i < 4 ? 16 : i === ws.columns.length - 1 ? 50 : 13; });
     const d = wb.addWorksheet('Détail des éléments');
     d.addRow(['Salarié', 'Élément', 'Libellé', 'Valeur', 'Unité', 'Commentaire', 'Ajouté après transmission']).font = { bold: true };
-    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind].label, i.label, i.value, KINDS[i.kind].unit || '', i.comment || '', i.after_sent ? 'oui' : '']);
+    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind]?.label || i.kind, i.label, i.value, KINDS[i.kind]?.unit || '', i.comment || '', i.after_sent ? 'oui' : '']);
     d.columns.forEach((col) => { col.width = 24; });
     // Paie par l'Urssaf (TTS / TESE) : une fiche par salarié, dans l'ordre de la saisie mensuelle
     if (c.payroll_mode === 'urssaf') {
@@ -179,7 +182,7 @@ function register(app, ctx) {
           ['Heures travaillées', r.hours_worked || 0], ['Heures supplémentaires à 25 %', r.overtime_25 || 0], ['Heures supplémentaires à 50 %', r.overtime_50 || 0],
           ['Heures complémentaires (1er palier)', r.complementary_1 || 0], ['Heures complémentaires à 25 %', r.complementary_2 || 0], ['Heures travaillées un jour férié', r.holiday_hours || 0], [],
           ['Absences et congés du mois'], ...(leaves.length ? leaves.map((l) => [`${LT[l.type] || l.type}`, `du ${fr(l.start_date)} au ${fr(l.end_date)}${l.hours ? ` (${l.hours} h)` : ''}`]) : [['Aucune']]), [],
-          ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind].unit ? `${i.value} ${KINDS[i.kind].unit}` : (i.comment || '')]) : [['Aucun']])];
+          ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind]?.unit ? `${i.value} ${KINDS[i.kind].unit}` : (i.comment || '')]) : [['Aucun']])];
         for (const l of lines) ws2.addRow(l);
         ws2.getRow(1).font = { bold: true, size: 13 }; ws2.getColumn(1).width = 42; ws2.getColumn(2).width = 40;
       }
@@ -220,9 +223,55 @@ function register(app, ctx) {
 
   /** Éléments manuels d'un salarié pour un mois : repris par la paie à blanc (prime, frais). */
   function itemsTotals(employeeId, period) {
-    const rows = q.all("SELECT kind, SUM(value) AS total FROM var_items WHERE employee_id = ? AND period = ? AND kind IN ('prime','frais') GROUP BY kind", employeeId, period);
-    return Object.fromEntries(rows.map((r) => [r.kind, Math.round(r.total * 100) / 100]));
+    const e = q.get('SELECT * FROM employees WHERE id = ?', employeeId);
+    const c = q.get('SELECT * FROM companies WHERE id = ?', e.company_id);
+    const cat = PI.companyItems(c).byCode, hourly = e.base_salary_cents ? e.base_salary_cents / 100 / (Number(e.weekly_hours || 35) * 52 / 12) : 0;
+    let prime = 0, frais = 0;
+    for (const i of q.all('SELECT kind, value FROM var_items WHERE employee_id = ? AND period = ?', employeeId, period)) {
+      const it = cat[i.kind]; if (!it) continue;
+      const a = PI.amountOf(it, i.value, hourly);
+      if (it.treatment === 'brut' && a != null) prime += a;
+      if (it.treatment === 'frais' && a != null) frais += a;
+      if (it.treatment === 'km') frais += i.value * Number(c.km_rate || 0);
+    }
+    return { prime: Math.round(prime * 100) / 100, frais: Math.round(frais * 100) / 100 };
   }
+
+  // ---------- Éléments de paie de l'entreprise (catalogue) ----------
+  app.get('/api/payitems', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    res.json({ items: PI.companyItems(c).all, treatments: PI.TREATMENTS, categories: PI.CATEGORIES });
+  });
+  app.put('/api/payitems', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    let cur = {}; try { cur = JSON.parse(c.pay_items || '{}'); } catch { cur = {}; }
+    const custom = Array.isArray(b.custom) ? b.custom : (cur.custom || []);
+    const catOf = (t) => (['retenue_net', 'retenue_brut', 'tr'].includes(t) ? 'retenues' : t === 'aen' ? 'aen' : t === 'brut' ? 'gains' : t === 'info' ? 'info' : 'frais');
+    const cleanCustom = custom.slice(0, 50).map((x, i) => {
+      const label = String(x.label || '').trim().slice(0, 80);
+      if (!label) throw bad("Nom de l'élément manquant");
+      if (!PI.TREATMENTS[x.treatment]) throw bad(`Traitement inconnu pour « ${label} »`);
+      const unit = ['€', 'h', 'nb', 'km', 'j'].includes(x.unit) ? x.unit : '€';
+      const code = /^perso_[a-z0-9]{4,16}$/.test(x.code || '') ? x.code : `perso_${Date.now().toString(36)}${i}`;
+      return { code, label, treatment: x.treatment, unit, cat: catOf(x.treatment) };
+    });
+    const known = new Set([...PI.CATALOG.map((x) => x.code), ...cleanCustom.map((x) => x.code)]);
+    const fresh = cleanCustom.filter((x, i) => x.code !== custom[i].code).map((x) => x.code); // éléments tout juste créés : activés d'office
+    const base = Array.isArray(b.enabled) ? b.enabled : (cur.enabled || PI.companyItems(c).all.filter((x) => x.enabled).map((x) => x.code));
+    const enabled = [...new Set([...base, ...fresh])].filter((x) => known.has(x));
+    const params = {};
+    for (const [code, p] of Object.entries(b.params || cur.params || {})) {
+      if (!known.has(code)) continue;
+      const o = {};
+      if (p.rate_pct !== undefined && p.rate_pct !== '' && p.rate_pct !== null) { const n = Number(p.rate_pct); if (!(n >= 0 && n <= 300)) throw bad('Pourcentage invalide'); o.rate_pct = n; }
+      if (p.unit_value !== undefined && p.unit_value !== '' && p.unit_value !== null) { const n = Number(String(p.unit_value).replace(',', '.')); if (!(n >= 0 && n <= 10000)) throw bad('Montant unitaire invalide'); o.unit_value = n; }
+      params[code] = o;
+    }
+    q.run('UPDATE companies SET pay_items = ? WHERE id = ?', JSON.stringify({ enabled, params, custom: cleanCustom }), c.id);
+    audit(req, 'payitems.update', { enabled: enabled ? enabled.length : null, custom: cleanCustom.length });
+    res.json({ items: PI.companyItems(q.get('SELECT * FROM companies WHERE id = ?', c.id)).all });
+  });
 
   /** Alerte quelques jours avant la date limite d'envoi au gestionnaire. */
   function cutoffAlert(c) {

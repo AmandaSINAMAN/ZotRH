@@ -1858,6 +1858,7 @@ async function viewPrepaPaie(v, period) {
         <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
       <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Primes, frais, frais kilométriques, avantages en nature, titres-restaurant et acomptes ajoutés ici sont repris dans les bulletins (réglez la valeur du titre-restaurant et le tarif au km dans les paramètres de paie). Une absence se saisit dans Congés et absences ; les heures particulières sont à reporter dans le détail du bulletin.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
+    <div class="card"><details id="ppcat"><summary><strong>Éléments de paie de l'entreprise</strong> <small class="muted">primes, avantages, indemnités, retenues : activez ceux qui vous concernent</small></summary><div id="ppcatbox"><p class="muted small">Chargement…</p></div></details></div>
     <div class="card"><details><summary><strong>Exports et réglages</strong> <small class="muted">fichier Excel (CSV), Openpaye, CP acquis</small></summary><div id="ppexports"></div></details></div>
     ${d.history.length ? `<div class="card"><h2>Historique</h2><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Statut</th><th>Transmis le</th><th></th></tr></thead><tbody>
       ${d.history.map((h) => `<tr><td>${monthLabel(h.period)}</td><td><span class="pp-status st-${h.status}">${esc(d.statuses[h.status])}</span>${h.version > 1 ? ` <small class="muted">${h.version - 1} rectificatif(s)</small>` : ''}</td><td>${h.sent_at ? dateTime(h.sent_at) : '—'}</td>
@@ -1890,6 +1891,39 @@ async function viewPrepaPaie(v, period) {
   v.querySelectorAll('[data-ppgo]').forEach((b) => b.addEventListener('click', () => viewPrepaPaie(v, b.dataset.ppgo)));
   v.querySelectorAll('[data-ppd]').forEach((b) => b.addEventListener('click', () => ppDetail(v, period, d, Number(b.dataset.ppd))));
   ppExports($('#ppexports'), period, re);
+  $('#ppcat').addEventListener('toggle', () => { if ($('#ppcat').open) payItemsPanel($('#ppcatbox'), re); }, { once: true });
+}
+
+/** Catalogue des éléments de paie : activer, régler (taux, montant unitaire), créer ses propres éléments. */
+async function payItemsPanel(box, after) {
+  const d = await api('GET', '/api/payitems');
+  const T = d.treatments, C = d.categories;
+  const UNIT = { '€': 'montant en €', h: 'heures', nb: 'nombre', km: 'kilomètres', j: 'jours' };
+  const row = (it) => `<label class="pi-row ${it.enabled ? 'on' : ''}"><input type="checkbox" data-pi="${esc(it.code)}" ${it.enabled ? 'checked' : ''}>
+    <span class="pi-main"><strong>${esc(it.label)}</strong>${it.custom ? ' <span class="pill">créé par vous</span>' : ''}<small class="muted">${esc(T[it.treatment])}${it.unit ? ` · saisie en ${UNIT[it.unit]}` : ''}${it.note ? ` · ${esc(it.note)}` : ''}</small></span>
+    ${it.unit === 'h' && it.treatment !== 'info' ? `<span class="pi-param">majoration <input type="number" min="0" max="300" data-rate="${esc(it.code)}" value="${it.rate_pct ?? ''}"> %</span>` : ''}
+    ${it.unit === 'nb' && it.treatment !== 'tr' ? `<span class="pi-param">montant unitaire <input inputmode="decimal" data-uv="${esc(it.code)}" value="${it.unit_value ?? ''}" placeholder="€"> €</span>` : ''}</label>`;
+  box.innerHTML = `<p class="small">Cochez les éléments qui existent dans votre entreprise (convention collective, accords, usages) : seuls ceux-là sont proposés dans « Détail / ajouter ». Le traitement indique comment l'élément est calculé sur le bulletin quand la paie est faite dans ZotRH.</p>
+    ${Object.entries(C).map(([k, l]) => `<h3>${esc(l)}</h3><div class="pi-list">${d.items.filter((it) => it.cat === k).map(row).join('')}</div>`).join('')}
+    <h3>Créer un élément</h3>
+    <form id="pinew" class="grid"><label>Nom<input name="label" required maxlength="80" placeholder="ex. Prime de jury CCN, Indemnité de tutorat…"></label>
+      <label>Traitement<select name="treatment">${Object.entries(T).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <label>Saisie en<select name="unit">${Object.entries(UNIT).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <div><button type="submit" class="ghost">Ajouter à la liste</button></div></form>
+    <button type="button" id="pisave">Enregistrer les éléments de paie</button>
+    <p class="notice">Un doute sur le traitement d'un élément (soumis ou non, plafonds d'exonération) ? Demandez à votre gestionnaire de paie ou à l'Urssaf. Les plafonds d'exonération (panier, télétravail, transport) sont à respecter : au-delà, le montant devient soumis.</p>`;
+  let custom = d.items.filter((it) => it.custom).map(({ code, label, treatment, unit }) => ({ code, label, treatment, unit }));
+  const collect = () => ({
+    enabled: [...box.querySelectorAll('[data-pi]')].filter((c) => c.checked).map((c) => c.dataset.pi),
+    params: Object.fromEntries(d.items.map((it) => [it.code, { rate_pct: box.querySelector(`[data-rate="${it.code}"]`)?.value ?? undefined, unit_value: box.querySelector(`[data-uv="${it.code}"]`)?.value ?? undefined }])),
+    custom,
+  });
+  onSubmit(box.querySelector('#pinew'), async (x) => {
+    custom = [...custom, { label: x.label, treatment: x.treatment, unit: x.unit }];
+    await api('PUT', '/api/payitems', collect());
+    toast('Élément ajouté et activé'); payItemsPanel(box, after);
+  });
+  box.querySelector('#pisave').addEventListener('click', async () => { try { await api('PUT', '/api/payitems', collect()); toast('Éléments de paie enregistrés'); after(); } catch (e) { toast(e.message); } });
 }
 
 /** Exports des variables (CSV, Openpaye), colonnes Openpaye et enregistrement des CP acquis. */
@@ -1926,7 +1960,7 @@ function ppDetail(v, period, d, empId) {
       ${r.prev_hours != null ? `<p class="small muted">Mois précédent : ${num(r.prev_hours)} h travaillées.</p>` : ''}
       ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
     <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
-      <form id="ppf" class="grid" style="margin-top:10px"><label>Type<select name="kind">${Object.entries(K).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</select></label>
+      <form id="ppf" class="grid" style="margin-top:10px"><label>Élément<select name="kind">${Object.entries(d.categories || {}).map(([ck, cl]) => { const opts = Object.entries(K).filter(([, x]) => x.cat === ck); return opts.length ? `<optgroup label="${esc(cl)}">${opts.map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>
         <label>Libellé<input name="label" maxlength="120" placeholder="ex. Prime de fin d'année" data-allow-empty="1"></label>
         <label id="ppvl">Montant (€)<input name="value" inputmode="decimal" data-allow-empty="1"></label>
         <label style="grid-column:1/-1">Commentaire pour le gestionnaire<input name="comment" maxlength="500" data-allow-empty="1"></label>
@@ -1935,7 +1969,7 @@ function ppDetail(v, period, d, empId) {
   const close = () => { box.remove(); viewPrepaPaie(v, period); };
   box.querySelector('#ppx').addEventListener('click', close);
   const f = box.querySelector('#ppf');
-  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Quantité'; f.elements.label.placeholder = k.label; };
+  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Nombre'; f.elements.label.placeholder = k.label; };
   f.elements.kind.addEventListener('change', unitLabel); unitLabel();
   onSubmit(f, async (x) => { await api('POST', `/api/varsuivi/${period}/items`, { employee_id: empId, ...x }); toast('Élément ajouté'); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); });
   box.querySelectorAll('[data-ppdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/varsuivi/items/${b.dataset.ppdel}`); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); }));
