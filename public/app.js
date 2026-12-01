@@ -1294,9 +1294,35 @@ async function viewAttendance(v) {
 
 // ---------------- Organigramme ----------------
 let ORG_EDIT = false;
+let ORG_VIEW = (() => { try { return localStorage.getItem('zotrh-org-view') || 'grid'; } catch { return 'grid'; } })();
+const ORG_LEVELS = { direction: 'Direction', responsable: 'Responsable', referent: 'Référent(e)', salarie: 'Salarié(e)' };
+/** Vue « services × sites » : structures et services en colonnes, sites en lignes, niveau en couleur. */
+function orgGrid(nodes, layout, edit) {
+  const dir = nodes.filter((n) => n.org_level === 'direction');
+  const rest = nodes.filter((n) => n.org_level !== 'direction');
+  const S = layout.structures || {};
+  const svcs = [...new Set(rest.map((n) => n.department || 'Autres'))]
+    .sort((a, b) => (S[a] || '~').localeCompare(S[b] || '~', 'fr') || (a === 'Autres') - (b === 'Autres') || a.localeCompare(b, 'fr'));
+  const sites = [...layout.sites.filter((s) => rest.some((n) => n.site_id === s.id)), ...(rest.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site' }] : [])];
+  const order = { responsable: 0, referent: 1, salarie: 2 };
+  const card = (n) => `<div class="og-card lvl-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''} title="${esc([n.job_title, n.phone, n.email].filter(Boolean).join(' · '))}">
+    <strong>${esc(n.first_name)} ${esc(n.last_name.toUpperCase())}</strong><span>${esc(n.job_title || '')}</span></div>`;
+  const groups = []; for (const s of svcs) { const st = S[s] || ''; if (groups.length && groups.at(-1).st === st) groups.at(-1).n++; else groups.push({ st, n: 1 }); }
+  let col = 2;
+  return `<div class="og-wrap"><div class="og" style="grid-template-columns: 130px repeat(${svcs.length}, minmax(175px, 1fr))">
+    ${dir.length ? `<div class="og-dir" style="grid-column: 2 / span ${svcs.length}">${dir.map((n) => `<div class="og-card lvl-direction" data-oid="${n.id}">${`<strong>${esc(n.first_name)} ${esc(n.last_name.toUpperCase())}</strong><span>${esc(n.job_title || 'Direction')}</span>`}</div>`).join('')}</div>` : ''}
+    ${groups.some((g) => g.st) ? groups.map((g) => { const html = `<div class="og-struct ${g.st ? '' : 'empty'}" style="grid-column: ${col} / span ${g.n}">${esc(g.st)}</div>`; col += g.n; return html; }).join('') : ''}
+    <div class="og-corner"></div>${svcs.map((s) => `<div class="og-svc">${esc(s)}</div>`).join('')}
+    ${sites.map((st) => `<div class="og-site">${esc(st.name)}</div>${svcs.map((s) => `<div class="og-cell">${rest.filter((n) => (n.site_id || null) === st.id && (n.department || 'Autres') === s)
+      .sort((a, b) => order[a.org_level] - order[b.org_level] || a.last_name.localeCompare(b.last_name, 'fr')).map(card).join('')}</div>`).join('')}`).join('')}
+  </div></div>
+  <div class="og-legend"><span><i class="lvl-responsable"></i>Responsable</span><span><i class="lvl-referent"></i>Référent(e)</span><span><i class="lvl-salarie"></i>Salarié(e)</span><span><i class="lvl-direction"></i>Direction</span>
+    <small class="muted">Service, site et niveau se règlent pour chaque personne${edit ? ' en cliquant sur sa carte' : ' (administrateur)'}.</small></div>`;
+}
+
 async function viewOrg(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
-  const nodes = await api('GET', '/api/orgchart');
+  const [nodes, layout] = await Promise.all([api('GET', '/api/orgchart'), api('GET', '/api/orgchart-layout')]);
   const me = nodes.find((n) => n.id === ME.employee?.id);
   const kids = (id) => nodes.filter((n) => n.manager_id === id);
   const edit = admin && ORG_EDIT;
@@ -1309,10 +1335,16 @@ async function viewOrg(v) {
   const pb = me ? photoBlock(`${me.first_name} ${me.last_name}`, () => viewOrg(v)) : null;
   v.innerHTML = `<h1>Organigramme</h1>
     <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. ${admin ? 'Les recrutements apparaissent dès la création de la fiche, les départs disparaissent à la sortie.' : ''}</span>
-      <span class="row">${admin ? `<button class="${edit ? '' : 'ghost'}" id="oedit">${edit ? 'Terminer la modification' : 'Modifier l\'organigramme'}</button>` : ''}
+      <span class="row"><div class="seg"><button type="button" class="small ${ORG_VIEW === 'grid' ? '' : 'ghost'}" data-ov="grid">Services × sites</button><button type="button" class="small ${ORG_VIEW === 'tree' ? '' : 'ghost'}" data-ov="tree">Hiérarchie</button></div>
+      ${admin ? `<button class="${edit ? '' : 'ghost'}" id="oedit">${edit ? 'Terminer la modification' : 'Modifier l\'organigramme'}</button>` : ''}
       ${ME.company.orgchart_file ? '<button class="ghost" id="ofile">Organigramme officiel</button>' : ''}<button class="ghost" id="dl">Télécharger (PDF)</button></span></div>
-    ${edit ? '<div class="alert info">Glissez une carte sur la personne dont elle dépend, ou sur la zone « Sans responsable » pour la placer tout en haut. Cliquez sur une carte pour changer son poste ou son service.</div>' : ''}
-    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>
+    ${ORG_VIEW === 'grid' ? `${edit ? '<div class="alert info">Cliquez sur une carte pour changer le service, le site, le niveau (responsable, référent, salarié) ou le poste de la personne.</div>' : ''}
+      <div class="card">${nodes.length ? orgGrid(nodes, layout, edit) : '<p class="muted">Aucun salarié</p>'}</div>
+      ${edit ? `<div class="card"><details><summary><strong>Regrouper les services par structure</strong> <small class="muted">ex. Service commercial → Centre de formation d'apprentis</small></summary>
+        <form id="ostf" class="grid">${[...new Set(nodes.map((n) => n.department).filter(Boolean))].sort().map((s) => `<label>${esc(s)}<input name="${esc(s)}" value="${esc(layout.structures[s] || '')}" placeholder="Structure (facultatif)" data-allow-empty="1"></label>`).join('') || '<p class="muted small">Renseignez d\'abord le service de chaque personne.</p>'}
+        <div><button type="submit">Enregistrer</button></div></form></details></div>` : ''}`
+    : `${edit ? '<div class="alert info">Glissez une carte sur la personne dont elle dépend, ou sur la zone « Sans responsable » pour la placer tout en haut. Cliquez sur une carte pour changer son poste ou son service.</div>' : ''}
+    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>`}
     ${admin ? `<div class="card"><details><summary><strong>Importer un organigramme existant</strong> <small class="muted">tableau Excel ou CSV, ou document PDF / image</small></summary>
       <h3>1. Depuis un tableau (recommandé)</h3>
       <p class="small muted">Une ligne par personne avec les colonnes <strong>Nom</strong>, <strong>Prénom</strong>, <strong>Responsable</strong> (prénom et nom), et si vous voulez <strong>Poste</strong> et <strong>Service</strong>. ZotRH retrouve chaque salarié déjà créé et refait les rattachements : l'organigramme reste ensuite modifiable ici.</p>
@@ -1331,8 +1363,13 @@ async function viewOrg(v) {
   });
   if (pb) pb.bind();
   if ($('#mc')) onSubmit($('#mc'), async (d) => { await api('PUT', '/api/me/contact', d); toast('Coordonnées enregistrées'); viewOrg(v); });
+  v.querySelectorAll('[data-ov]').forEach((b) => b.addEventListener('click', () => { ORG_VIEW = b.dataset.ov; try { localStorage.setItem('zotrh-org-view', ORG_VIEW); } catch { /* */ } viewOrg(v); }));
   if (!admin) return;
   $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; viewOrg(v); });
+  if (edit && ORG_VIEW === 'grid') {
+    v.querySelectorAll('.og-card[data-oid]').forEach((c) => c.addEventListener('click', () => orgDialog(v, nodes.find((n) => n.id === Number(c.dataset.oid)), nodes, null, layout)));
+    if ($('#ostf')) onSubmit($('#ostf'), async (d) => { await api('PUT', '/api/orgchart-layout', { structures: d }); toast('Structures enregistrées'); viewOrg(v); });
+  }
   const move = async (id, managerId) => { try { await api('PUT', `/api/orgchart/${id}`, { manager_id: managerId }); toast('Rattachement mis à jour'); viewOrg(v); } catch (e) { toast(e.message); } };
   if (edit) {
     let dragged = null;
@@ -1370,18 +1407,21 @@ async function viewOrg(v) {
   $('#ofdel')?.addEventListener('click', async () => { await api('DELETE', '/api/orgchart/file'); ME = null; router(); });
 }
 
-function orgDialog(v, n, nodes, move) {
+function orgDialog(v, n, nodes, move, layout) {
   const box = document.createElement('div'); box.className = 'overlay';
   box.innerHTML = `<div class="card dialog"><h2>${esc(n.first_name)} ${esc(n.last_name)}</h2><form id="odf">
     <label>Poste<input name="job_title" value="${esc(n.job_title || '')}" maxlength="80" data-allow-empty="1"></label>
-    <label>Service<input name="department" value="${esc(n.department || '')}" maxlength="80" data-allow-empty="1"></label>
+    <label>Service<input name="department" value="${esc(n.department || '')}" maxlength="80" data-allow-empty="1" list="osvcs"><datalist id="osvcs">${[...new Set(nodes.map((x) => x.department).filter(Boolean))].map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
+    ${layout ? `<label>Site<select name="site_id" data-allow-empty="1"><option value="">— Aucun —</option>${layout.sites.map((s) => `<option value="${s.id}" ${s.id === n.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+    <label>Niveau dans l'organigramme<select name="org_level">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === n.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Responsable<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>
       ${nodes.filter((x) => x.id !== n.id).map((x) => `<option value="${x.id}" ${x.id === n.manager_id ? 'selected' : ''}>${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="odx">Fermer</button></div></form></div>`;
   document.body.appendChild(box);
   box.querySelector('#odx').addEventListener('click', () => box.remove());
   onSubmit(box.querySelector('#odf'), async (d) => {
-    await api('PUT', `/api/orgchart/${n.id}`, { job_title: d.job_title || '', department: d.department || '', manager_id: d.manager_id ? Number(d.manager_id) : null });
+    await api('PUT', `/api/orgchart/${n.id}`, { job_title: d.job_title || '', department: d.department || '', manager_id: d.manager_id ? Number(d.manager_id) : null, org_level: d.org_level,
+      ...(layout ? { site_id: d.site_id ? Number(d.site_id) : null } : {}) });
     box.remove(); toast('Enregistré'); viewOrg(v);
   });
 }

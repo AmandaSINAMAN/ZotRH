@@ -473,23 +473,36 @@ function register(app, ctx) {
   function orgNodes(req, forDownload) {
     const admin = req.user.role === 'admin';
     const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
-      e.contact_visibility, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      e.contact_visibility, e.site_id, e.org_level, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY e.last_name`, req.user.company_id);
     const ids = new Set(rows.map((r) => r.id));
     return rows.map((r) => {
       const self = r.id === req.user.employee_id;
-      // 'none' : visible du seul service RH ; 'app' : visible dans l'appli, masqué au téléchargement
       // Coordonnées professionnelles : toujours visibles des collègues (jamais de coordonnées personnelles)
       const show = true;
       return {
         id: r.id, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, department: r.department,
-        site_name: r.site_name, manager_id: ids.has(r.manager_id) ? r.manager_id : null,
+        site_id: r.site_id, site_name: r.site_name, org_level: r.org_level || 'salarie', manager_id: ids.has(r.manager_id) ? r.manager_id : null,
         phone: show ? r.phone_pro : null, email: show ? r.email_pro : null,
       };
     });
   }
 
   app.get('/api/orgchart', auth, (req, res) => res.json(orgNodes(req, false)));
+  // Regroupement des services en structures (ex. CFA, organisme de formation) et liste des sites, pour la vue « services × sites »
+  app.get('/api/orgchart-layout', auth, (req, res) => {
+    const c = company(req.user.company_id);
+    let structures = {}; try { structures = JSON.parse(c.org_structures || '{}'); } catch { /* vide */ }
+    res.json({ structures, sites: q.all('SELECT id, name FROM sites WHERE company_id = ? ORDER BY name', c.id) });
+  });
+  app.put('/api/orgchart-layout', auth, role('admin'), (req, res) => {
+    const b = (req.body || {}).structures || {};
+    const out = {};
+    for (const [svc, st] of Object.entries(b).slice(0, 60)) { const k = String(svc).trim().slice(0, 80), v = String(st || '').trim().slice(0, 80); if (k && v) out[k] = v; }
+    q.run('UPDATE companies SET org_structures = ? WHERE id = ?', JSON.stringify(out), req.user.company_id);
+    audit(req, 'orgchart.layout', { services: Object.keys(out).length });
+    res.json({ structures: out });
+  });
 
   app.put('/api/me/contact', auth, (req, res) => {
     if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');

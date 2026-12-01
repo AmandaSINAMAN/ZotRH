@@ -645,3 +645,20 @@ tbody tr:hover td { background: color-mix(in srgb, var(--bordeaux-soft) 35%, tra
 .rules td select { min-width: 140px; margin: 0; }
 .rules-legend { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
 .imp-table td { white-space: normal; vertical-align: top; } .imp-table td:nth-child(3) { min-width: 220px; }
+/* Organigramme : services × sites */
+.og-wrap { overflow-x: auto; }
+.og { display: grid; gap: 8px; min-width: max-content; }
+.og-dir { display: flex; justify-content: center; gap: 10px; margin-bottom: 4px; }
+.og-dir .og-card { min-width: 260px; }
+.og-struct { background: var(--noir); color: #fff; border-radius: 10px; padding: 8px; text-align: center; font-weight: 700; font-size: .85rem; }
+.og-struct.empty { background: transparent; }
+.og-corner { }
+.og-svc { background: var(--bordeaux-dark); color: #fff; border-radius: 10px; padding: 10px 8px; text-align: center; font-weight: 700; font-size: .78rem; text-transform: uppercase; letter-spacing: .03em; }
+.og-site { background: var(--bordeaux); color: #fff; border-radius: 10px; padding: 10px; display: flex; align-items: center; justify-content: center; text-align: center; font-weight: 700; font-size: .8rem; text-transform: uppercase; }
+.og-cell { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 10px; background: color-mix(in srgb, var(--line) 35%, transparent); min-height: 60px; }
+.og-card { border-radius: 9px; padding: 8px 10px; color: #fff; text-align: center; line-height: 1.25; font-size: .78rem; }
+.og-card strong { display: block; font-size: .8rem; } .og-card span { opacity: .92; }
+.og-card[role="button"] { cursor: pointer; } .og-card[role="button"]:hover { outline: 3px solid var(--foret); }
+.lvl-responsable { background: var(--bordeaux); } .lvl-referent { background: var(--noir); } .lvl-salarie { background: var(--bleu); } .lvl-direction { background: var(--foret); }
+.og-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 12px; font-size: .8rem; }
+.og-legend i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; margin-right: 5px; vertical-align: -2px; }

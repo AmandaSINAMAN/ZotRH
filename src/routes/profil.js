@@ -92,7 +92,13 @@ function register(app, ctx) {
     const manager = b.manager_id === undefined ? e.manager_id : checkManager(req, b.manager_id || null, e.id);
     const job = b.job_title === undefined ? e.job_title : String(b.job_title || '').slice(0, 80) || null;
     const dep = b.department === undefined ? e.department : String(b.department || '').slice(0, 80) || null;
-    q.run('UPDATE employees SET manager_id = ?, job_title = ?, department = ? WHERE id = ?', manager, job, dep, e.id);
+    const lvl = b.org_level === undefined ? e.org_level : (['direction', 'responsable', 'referent', 'salarie'].includes(b.org_level) ? b.org_level : null);
+    let site = e.site_id;
+    if (b.site_id !== undefined) {
+      site = b.site_id ? Number(b.site_id) : null;
+      if (site && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', site, req.user.company_id)) throw bad('Site inconnu');
+    }
+    q.run('UPDATE employees SET manager_id = ?, job_title = ?, department = ?, org_level = ?, site_id = ? WHERE id = ?', manager, job, dep, lvl, site, e.id);
     audit(req, 'orgchart.move', { employee_id: e.id, manager_id: manager });
     res.json({ ok: true });
   });
@@ -116,6 +122,10 @@ function register(app, ctx) {
       const head = rows[0].map(norm);
       const col = (...names) => head.findIndex((h) => names.some((n) => h.includes(n)));
       const cNom = col('nom'), cPre = col('prenom'), cPoste = col('poste', 'fonction', 'intitule'), cServ = col('service', 'departement', 'pole'), cResp = col('responsable', 'manager', 'superieur', 'n1');
+      const cSite = col('site', 'etablissement', 'antenne'), cNiv = col('niveau', 'role', 'statut'), cStruct = col('structure', 'entite');
+      const sites = q.all('SELECT id, name FROM sites WHERE company_id = ?', req.user.company_id);
+      const LEVELS = { direction: 'direction', gerant: 'direction', dirigeant: 'direction', responsable: 'responsable', referent: 'referent', referente: 'referent', salarie: 'salarie' };
+      const structures = {};
       // « nom » est aussi contenu dans « prénom » : on prend la colonne « nom » exacte si elle existe
       const nomExact = head.findIndex((h) => h === 'nom');
       const iNom = nomExact >= 0 ? nomExact : cNom;
@@ -135,17 +145,25 @@ function register(app, ctx) {
         if (!e) { report.not_found.push(who); continue; }
         let manager;
         if (cResp >= 0 && r[cResp]) { const m = find(r[cResp]); if (m) manager = m.id; else report.manager_not_found.push(`${who} → ${r[cResp]}`); }
-        plan.push({ e, manager, job: cPoste >= 0 ? r[cPoste] : undefined, dep: cServ >= 0 ? r[cServ] : undefined });
+        const siteTxt = cSite >= 0 ? norm(r[cSite]) : '';
+        const site = siteTxt ? sites.find((s) => norm(s.name).includes(siteTxt) || siteTxt.includes(norm(s.name))) : null;
+        const lvlKey = cNiv >= 0 ? Object.keys(LEVELS).find((k) => norm(r[cNiv]).startsWith(k)) : null;
+        if (cStruct >= 0 && cServ >= 0 && r[cServ] && r[cStruct]) structures[String(r[cServ]).trim()] = String(r[cStruct]).trim();
+        plan.push({ e, manager, job: cPoste >= 0 ? r[cPoste] : undefined, dep: cServ >= 0 ? r[cServ] : undefined, site: site?.id, level: lvlKey ? LEVELS[lvlKey] : undefined });
       }
       for (const p of plan) {
         let manager = p.e.manager_id;
         if (p.manager !== undefined) {
           try { manager = checkManager(req, p.manager, p.e.id); } catch { report.loops.push(`${p.e.first_name} ${p.e.last_name}`); }
         }
-        q.run('UPDATE employees SET manager_id = ?, job_title = COALESCE(?, job_title), department = COALESCE(?, department) WHERE id = ?',
-          manager, p.job ? p.job.slice(0, 80) : null, p.dep ? p.dep.slice(0, 80) : null, p.e.id);
+        q.run('UPDATE employees SET manager_id = ?, job_title = COALESCE(?, job_title), department = COALESCE(?, department), site_id = COALESCE(?, site_id), org_level = COALESCE(?, org_level) WHERE id = ?',
+          manager, p.job ? p.job.slice(0, 80) : null, p.dep ? p.dep.slice(0, 80) : null, p.site || null, p.level || null, p.e.id);
         p.e.manager_id = manager;
         report.updated++;
+      }
+      if (Object.keys(structures).length) {
+        let cur = {}; try { cur = JSON.parse(q.get('SELECT org_structures FROM companies WHERE id = ?', req.user.company_id).org_structures || '{}'); } catch { /* vide */ }
+        q.run('UPDATE companies SET org_structures = ? WHERE id = ?', JSON.stringify({ ...cur, ...structures }), req.user.company_id);
       }
       audit(req, 'orgchart.import', { updated: report.updated });
       res.json(report);
