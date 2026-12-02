@@ -121,15 +121,17 @@ function register(app, ctx) {
     const E = require('../lib/equipement');
     const emps = q.all(`SELECT e.*, s.name AS site_name, s.siret AS site_siret FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.department, e.last_name`, req.user.company_id);
+    let IT = E.ITEMS; try { IT = E.itemsOf(JSON.parse(q.get('SELECT equipment_items FROM companies WHERE id = ?', req.user.company_id)?.equipment_items || 'null')); } catch { /* défaut */ }
     let grid = []; try { grid = q.all('SELECT g.* FROM equipment_grid g JOIN employees e ON e.id = g.employee_id WHERE e.company_id = ?', req.user.company_id); } catch { /* */ }
     const lastNote = (records, cat) => records.filter((r) => r.kind === 'note' && r.category === cat).map((r) => r.details || r.title).join(' — ') || null;
     return emps.map((e) => {
       const records = loadRecords(e.id), docs = loadDocs(e.id), cl = checklist(e, records, docs), iv = interviewStatus(e, records);
-      const eq = E.fromRecords(records.filter((r) => r.kind === 'equipment'));
+      const eq = E.fromRecords(records.filter((r) => r.kind === 'equipment'), IT);
       for (const g of grid.filter((x) => x.employee_id === e.id)) eq[g.item] = { state: g.state, ref: g.ref, note: g.note };
       const net = q.get('SELECT period, net_cents FROM payroll_nets WHERE employee_id = ? ORDER BY period DESC LIMIT 1', e.id);
-      const others = ['souris', 'badge', 'cle', 'rehausseur', 'tapis', 'pochette'].filter((k) => eq[k]?.state === 'oui').map((k) => E.ITEMS.find((x) => x.key === k).label);
-      const wants = ['souris', 'badge', 'cle', 'rehausseur', 'tapis', 'pochette'].filter((k) => eq[k]?.state === 'demande').map((k) => E.ITEMS.find((x) => x.key === k).label);
+      const acc = IT.filter((x) => !E.MAIN.includes(x.key));
+      const others = acc.filter((x) => eq[x.key]?.state === 'oui').map((x) => x.label);
+      const wants = acc.filter((x) => eq[x.key]?.state === 'demande').map((x) => x.label);
       return {
         id: e.id, department: e.department, job_title: e.job_title, name: `${e.last_name} ${e.first_name}`, siret: e.site_siret || null, site: e.site_name || null,
         net: net ? { amount: net.net_cents / 100, period: net.period } : e.net_reference ? { text: e.net_reference } : null, benefits: e.benefits,

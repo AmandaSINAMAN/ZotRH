@@ -1892,7 +1892,28 @@ function orgDialog(v, n, nodes, move, layout) {
 }
 
 // ---------------- Matériel professionnel ----------------
-let MAT_FILTER = { status: 'held', q: '' };
+let MAT_FILTER = { status: 'held', q: '' }, MAT_TAB = 'qui';
+/** Colonnes du tableau « Qui a quoi » : ajouter, renommer, retirer, réordonner. */
+async function matColumns(box, done) {
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  const d = await api('GET', '/api/materiel-tableau');
+  let cols = d.items.map((x) => ({ key: x.custom ? '' : x.key, label: x.label }));
+  const render = () => {
+    box.innerHTML = `<div class="mcols"><p class="small muted">Renommez, réordonnez ou retirez une colonne, ou ajoutez la vôtre (casque, véhicule, carte carburant…). Une colonne ajoutée reconnaît les mots de son nom dans votre tableau de suivi.</p>
+      ${cols.map((c, i) => `<div class="row mcol"><input data-mcl="${i}" value="${esc(c.label)}" maxlength="40"><button type="button" class="ghost small" data-mup="${i}" ${i ? '' : 'disabled'} title="Monter">↑</button><button type="button" class="ghost small" data-mrm="${i}">Retirer</button></div>`).join('')}
+      <div class="row"><input id="mcnew" placeholder="Nouvelle colonne (ex. Casque)" maxlength="40"><button type="button" class="ghost small" id="mcadd">Ajouter</button></div>
+      ${d.defaults.filter((x) => !cols.some((c) => c.key === x.key)).length ? `<p class="small">Remettre : ${d.defaults.filter((x) => !cols.some((c) => c.key === x.key)).map((x) => `<button type="button" class="ghost small" data-mre="${x.key}">${esc(x.label)}</button>`).join(' ')}</p>` : ''}
+      <div class="row"><button type="button" id="mcsave">Enregistrer les colonnes</button><button type="button" class="ghost" id="mcx">Annuler</button></div></div>`;
+    const read = () => { cols = cols.map((c, i) => ({ ...c, label: box.querySelector(`[data-mcl="${i}"]`).value.trim() })); };
+    box.querySelectorAll('[data-mrm]').forEach((b) => b.addEventListener('click', () => { read(); cols.splice(Number(b.dataset.mrm), 1); render(); }));
+    box.querySelectorAll('[data-mup]').forEach((b) => b.addEventListener('click', () => { read(); const i = Number(b.dataset.mup); [cols[i - 1], cols[i]] = [cols[i], cols[i - 1]]; render(); }));
+    box.querySelectorAll('[data-mre]').forEach((b) => b.addEventListener('click', () => { read(); cols.push({ ...d.defaults.find((x) => x.key === b.dataset.mre) }); render(); }));
+    box.querySelector('#mcadd').addEventListener('click', () => { read(); const l = box.querySelector('#mcnew').value.trim(); if (l) { cols.push({ key: '', label: l }); render(); } });
+    box.querySelector('#mcx').addEventListener('click', () => { box.innerHTML = ''; });
+    box.querySelector('#mcsave').addEventListener('click', async () => { read(); try { await api('PUT', '/api/materiel-colonnes', { items: cols.filter((c) => c.label) }); toast('Colonnes enregistrées'); done(); } catch (e) { toast(e.message); } });
+  };
+  render();
+}
 async function matGrid(box) {
   const d = await api('GET', '/api/materiel-tableau');
   const cls = { oui: 'ok', non: '', demande: 'warn', perso: '', autre: '' };
@@ -1908,21 +1929,27 @@ async function viewMateriel(v) {
   const [inv, emps] = await Promise.all([api('GET', '/api/materiel'), api('GET', '/api/employees')]);
   const C = inv.categories, S = inv.statuses;
   const held = (m) => ['remis', 'a_restituer'].includes(m.status);
-  const list = inv.items.filter((m) => (MAT_FILTER.status === 'all' || (MAT_FILTER.status === 'held' ? held(m) : m.status === MAT_FILTER.status))
-    && (!MAT_FILTER.q || `${m.title} ${m.ref || ''} ${m.first_name} ${m.last_name} ${C[m.category]}`.toLowerCase().includes(MAT_FILTER.q)));
-  const total = inv.items.filter(held).reduce((a, m) => a + (m.value || 0), 0);
+  const list = inv.items.filter((m) => MAT_FILTER.status === 'all' || (MAT_FILTER.status === 'held' ? held(m) : m.status === MAT_FILTER.status));
   const toReturn = inv.items.filter((m) => held(m) && (m.status === 'a_restituer' || !m.active || (m.exit_date && m.exit_date <= addDaysStr(today(), 30))));
+  const unsigned = inv.items.filter((m) => held(m) && m.bon && !m.ack_at);
   const empOpts = (sel) => emps.filter((e) => e.active).map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  const tab = (k, l) => `<button type="button" class="btnlike small ${MAT_TAB === k ? '' : 'ghost'}" data-mtab="${k}">${l}</button>`;
+  const reception = (m) => (m.ack_at ? `<span class="pill ok">signé le ${fr(m.ack_at.slice(0, 10))}</span>`
+    : !held(m) ? '—' : m.bon ? '<span class="pill warn" title="Le bon de remise attend la signature du salarié dans son coffre-fort">bon à signer</span>'
+      : `<button type="button" class="ghost small" data-mbon="${m.id}" title="Envoyer au salarié le bon de remise à signer dans son coffre-fort">Envoyer le bon</button>`);
   v.innerHTML = `<h1>Matériel professionnel</h1>
+    ${modeEmploi('materiel', ['<strong>Qui a quoi</strong> : une ligne par salarié, une colonne par matériel (Oui, Non, Demandé, Perso). Ajoutez, renommez ou retirez des colonnes avec « Gérer les colonnes ». C\'est la vue rapide, reprise de votre tableau de suivi.',
+      '<strong>Inventaire détaillé</strong> : chaque objet remis avec sa référence (n° de série), sa date, sa valeur et son état. Changez le statut à la restitution, en cas de perte ou de panne.',
+      '<strong>Bon de remise</strong> : en remettant un matériel, ZotRH envoie un bon à signer dans le coffre-fort du salarié ; sa signature vaut accusé de réception. Pour le matériel repris de votre tableau, cliquez sur « Envoyer le bon » si vous voulez cette preuve.',
+      'Au départ d\'un salarié, son matériel passe « à récupérer » et apparaît dans les alertes.'])}
     <div class="grid">
-      <div class="card"><div class="muted small">Matériel actuellement remis</div><div class="kpi">${inv.items.filter(held).length}</div><div class="small muted">valeur déclarée ${num(Math.round(total))} €</div></div>
-      <div class="card"><div class="muted small">Réception non confirmée</div><div class="kpi">${inv.items.filter((m) => held(m) && !m.ack_at).length}</div><div class="small muted">le salarié confirme dans son coffre-fort</div></div>
+      <div class="card"><div class="muted small">Matériel remis</div><div class="kpi">${inv.items.filter(held).length}</div><div class="small muted">objets chez les salariés</div></div>
+      <div class="card"><div class="muted small">Bons à faire signer</div><div class="kpi">${unsigned.length}</div><div class="small muted">en attente dans le coffre-fort</div></div>
       <div class="card"><div class="muted small">À récupérer</div><div class="kpi" style="color:${toReturn.length ? 'var(--danger)' : 'var(--ok)'}">${toReturn.length}</div><div class="small muted">départs passés ou dans les 30 jours</div></div>
     </div>
-    <div class="card"><h2>Qui a quoi</h2><p class="small muted">Oui / Non pour chaque matériel, repris de votre tableau de suivi (« OK », « Veut souris », « à tout »…). Modifiez une case directement ; le n° de série s'affiche sous la case.</p><div id="matgrid" class="muted small">Chargement…</div></div>
-    <div class="card row" style="justify-content:space-between"><span class="small"><strong>Vous avez déjà un tableau de suivi ?</strong> Importez-le (Excel ou CSV) : colonnes « Salarié », « Matériel », et si possible « Catégorie », « Référence », « Date de remise », « Valeur », « État », « Restitué le ».</span>
-      <label class="ghost-file"><input type="file" id="matimp" accept=".xlsx,.csv" hidden><span class="btnlike ghost">Importer un inventaire existant</span></label></div><div id="matimpres"></div>
-    <div class="card"><details ${inv.items.length ? '' : 'open'}><summary><strong>Remettre du matériel</strong></summary>
+    <div class="tabs">${tab('qui', 'Qui a quoi')}${tab('inv', `Inventaire détaillé (${inv.items.filter(held).length})`)}${tab('remettre', 'Remettre du matériel')}${tab('importer', 'Importer')}</div>
+    ${MAT_TAB === 'qui' ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Qui a quoi</h2><button type="button" class="ghost small" id="mcols">Gérer les colonnes</button></div><div id="mcolsbox"></div><div id="matgrid" class="muted small">Chargement…</div></div>` : ''}
+    ${MAT_TAB === 'remettre' ? `<div class="card"><h2>Remettre du matériel</h2>
       <form id="matf"><div class="grid">
         <label>Salarié<select name="employee_id" required><option value="">— Choisir —</option>${empOpts()}</select></label>
         <label>Catégorie<select name="category">${Object.entries(C).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
@@ -1933,24 +1960,48 @@ async function viewMateriel(v) {
         <label style="grid-column:1/-1">État à la remise<input name="condition" maxlength="200" data-allow-empty="1" placeholder="Neuf, rayure sur le capot…"></label>
       </div><label class="row small"><input type="checkbox" name="bon" checked style="width:auto"> Envoyer le bon de remise à signer dans le coffre-fort du salarié</label>
       <button type="submit">Enregistrer la remise</button></form>
-      <p class="small muted">Le bon de remise (PDF à votre logo) arrive dans le coffre-fort du salarié, dossier « Matériel » : sa signature vaut accusé de réception. À la restitution (ou en cas de perte, de panne), un bon de restitution est créé de la même façon.</p></details></div>
-    <div class="card"><div class="row" style="justify-content:space-between">
-      <div class="row">${[['held', 'Remis'], ['restitue', 'Restitués'], ['perdu', 'Perdus / volés'], ['hs', 'Hors service'], ['all', 'Tout']].map(([k, l]) => `<button type="button" class="small ${MAT_FILTER.status === k ? '' : 'ghost'}" data-mf="${k}">${l}</button>`).join('')}</div>
-      <span class="row"><input id="mq" placeholder="Rechercher" value="${esc(MAT_FILTER.q)}" style="width:auto"><button type="button" class="ghost small" id="mcsv">Exporter (CSV)</button></span></div>
-      <div class="table-wrap"><table id="mhist"><thead><tr><th>Salarié</th><th>Matériel</th><th>Référence</th><th>Remis le</th><th class="num">Valeur</th><th>Réception</th><th>Statut</th><th></th></tr></thead><tbody>
+      <p class="small muted">Le bon de remise (PDF à votre logo) arrive dans le coffre-fort du salarié, dossier « Matériel » : sa signature vaut accusé de réception.</p></div>` : ''}
+    ${MAT_TAB === 'importer' ? `<div class="card"><h2>Importer un inventaire existant</h2><p class="small">Excel ou CSV avec les colonnes « Salarié », « Matériel », et si possible « Catégorie », « Référence », « Date de remise », « Valeur », « État », « Restitué le ». Le matériel de votre tableau de suivi RH (colonnes Téléphone, Ordinateur, Autre matériel pro) est déjà repris automatiquement.</p>
+      <label class="ghost-file"><input type="file" id="matimp" accept=".xlsx,.csv" hidden><span class="btnlike ghost">Choisir le fichier</span></label><div id="matimpres"></div></div>` : ''}
+    ${MAT_TAB === 'inv' ? `<div class="card"><div class="row">${[['held', 'Remis'], ['restitue', 'Restitués'], ['perdu', 'Perdus / volés'], ['hs', 'Hors service'], ['all', 'Tout']].map(([k, l]) => `<button type="button" class="small ${MAT_FILTER.status === k ? '' : 'ghost'}" data-mf="${k}">${l}</button>`).join('')}</div>
+      <div class="table-wrap"><table id="mhist"><thead><tr><th>Salarié</th><th>Matériel</th><th>N° de série</th><th>Remis le</th><th class="num">Valeur</th><th title="Signature du bon de remise par le salarié">Bon de remise</th><th>Statut</th><th></th></tr></thead><tbody>
       ${list.map((m) => `<tr data-emp="${m.employee_id}" data-type="${m.category}" data-from="${m.date || ''}" data-to="${m.returned_at || ''}" data-name="${esc(`${m.last_name} ${m.first_name} ${m.title} ${m.ref || ''}`)}"><td>${esc(m.last_name)} ${esc(m.first_name)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
         <td><strong>${esc(m.title)}</strong><small class="muted" style="display:block">${esc(C[m.category] || '')}${m.condition ? ` · ${esc(m.condition)}` : ''}</small></td>
-        <td>${esc(m.ref || '—')}</td><td>${fr(m.date)}</td><td class="num">${m.value != null ? `${num(m.value)} €` : '—'}</td>
-        <td>${m.ack_at ? `<span class="pill ok">confirmée le ${fr(m.ack_at.slice(0, 10))}</span>` : held(m) ? '<span class="pill warn">en attente</span>' : '—'}</td>
+        <td>${esc(m.ref || '—')}</td><td>${fr(m.date) || '—'}</td><td class="num">${m.value != null ? `${num(m.value)} €` : '—'}</td>
+        <td>${reception(m)}</td>
         <td><select data-mst="${m.id}" style="width:auto">${Object.entries(S).map(([k, l]) => `<option value="${k}" ${k === m.status ? 'selected' : ''}>${l}</option>`).join('')}</select>${m.returned_at ? `<small class="muted" style="display:block">le ${fr(m.returned_at)}</small>` : ''}</td>
-        <td><div class="acts"><button type="button" class="ghost small" data-mfiche="${m.employee_id}">Fiche de remise</button><button type="button" class="ghost small" data-mmove="${m.id}">Réattribuer</button><button type="button" class="ghost small" data-mdel="${m.id}" title="Supprimer la ligne">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel pour ce filtre.</td></tr>'}</tbody></table></div>
-      <p class="notice">Au départ d'un salarié, son matériel passe « à restituer » et apparaît dans les alertes. Aucune retenue sur salaire n'est possible pour du matériel abîmé, sauf faute lourde.</p></div>`;
+        <td><div class="vacts"><button type="button" class="ghost small" data-medit="${m.id}">Modifier</button><button type="button" class="ghost small" data-mmove="${m.id}">Réattribuer</button><button type="button" class="ghost small" data-mdel="${m.id}">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel</td></tr>'}</tbody></table></div>
+      <div class="row"><button type="button" class="ghost small" data-mfiche-all="1">Fiche de remise d'un salarié (PDF)</button></div>
+      <p class="notice">Aucune retenue sur salaire n'est possible pour du matériel abîmé, sauf faute lourde.</p></div>` : ''}`;
+  v.querySelectorAll('[data-mtab]').forEach((b) => b.addEventListener('click', () => { MAT_TAB = b.dataset.mtab; viewMateriel(v); }));
+  if (MAT_TAB === 'qui') {
+    matGrid($('#matgrid')).catch((e) => { $('#matgrid').textContent = e.message; });
+    $('#mcols').addEventListener('click', () => matColumns($('#mcolsbox'), () => viewMateriel(v)));
+  }
+  v.querySelectorAll('[data-mbon]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/materiel/${b.dataset.mbon}/bon`); toast('Bon de remise envoyé à signer'); viewMateriel(v); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-medit]').forEach((b) => b.addEventListener('click', () => {
+    const m = inv.items.find((x) => x.id === Number(b.dataset.medit));
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>${esc(m.title)}</h2><form id="mef" class="grid"><label>Désignation<input name="title" value="${esc(m.title)}" required></label>
+      <label>Catégorie<select name="category">${Object.entries(C).map(([k, l]) => `<option value="${k}" ${k === m.category ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>N° de série<input name="ref" value="${esc(m.ref || '')}" data-allow-empty="1"></label><label>Remis le<input type="date" name="date" value="${m.date || ''}" data-allow-empty="1"></label>
+      <label>Valeur (€)<input name="value" value="${m.value ?? ''}" data-allow-empty="1"></label><label>État<input name="condition" value="${esc(m.condition || '')}" data-allow-empty="1"></label>
+      <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="mex">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#mex').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#mef'), async (d) => { await api('PUT', `/api/materiel/${m.id}`, d); box.remove(); toast('Enregistré'); viewMateriel(v); });
+  }));
+  $('[data-mfiche-all]')?.addEventListener('click', () => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Fiche de remise</h2><label>Salarié<select id="mfsel">${empOpts()}</select></label><div class="row"><button type="button" id="mfgo">Télécharger</button><button type="button" class="ghost" id="mfx">Fermer</button></div></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#mfx').addEventListener('click', () => box.remove());
+    box.querySelector('#mfgo').addEventListener('click', () => download(`/api/materiel/fiche/${box.querySelector('#mfsel').value}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message)));
+  });
   v.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { MAT_FILTER.status = b.dataset.mf; viewMateriel(v); }));
-  tableFilters($('#mhist'), { name: 'materiel', types: C, typeLabel: 'Toutes les catégories' });
-  let t; $('#mq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { MAT_FILTER.q = ev.target.value.trim().toLowerCase(); viewMateriel(v).then(() => { const x = $('#mq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 300); });
-  onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); d.bon = Boolean(d.bon); const r = await api('POST', '/api/materiel', d); toast(r.document_id ? 'Remise enregistrée : bon de remise envoyé pour signature' : 'Remise enregistrée'); viewMateriel(v); });
-  matGrid($('#matgrid')).catch((e) => { $('#matgrid').textContent = e.message; });
-  $('#matimp').addEventListener('change', async (ev) => {
+  if ($('#mhist')) tableFilters($('#mhist'), { name: 'materiel', types: C, typeLabel: 'Toutes les catégories' });
+  if ($('#matf')) onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); d.bon = Boolean(d.bon); const r = await api('POST', '/api/materiel', d); toast(r.document_id ? 'Remise enregistrée : bon de remise envoyé pour signature' : 'Remise enregistrée'); viewMateriel(v); });
+  $('#matimp')?.addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     const res = await fetch('/api/materiel/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
     const r = await res.json().catch(() => ({}));
@@ -1959,7 +2010,6 @@ async function viewMateriel(v) {
     $('#matimpres').innerHTML = `<div class="alert ${r.skipped.length ? 'medium' : 'info'}">${r.created} matériel(s) repris.${r.skipped.length ? `<small>Non repris : ${r.skipped.slice(0, 15).map(esc).join(' · ')}${r.skipped.length > 15 ? '…' : ''}</small>` : ''}</div>`;
   });
   v.querySelectorAll('[data-mst]').forEach((s) => s.addEventListener('change', async () => { try { const r = await api('PUT', `/api/materiel/${s.dataset.mst}`, { status: s.value }); toast(r.document_id ? 'Statut mis à jour : bon de restitution envoyé au salarié' : 'Statut mis à jour'); viewMateriel(v); } catch (e) { toast(e.message); } }));
-  v.querySelectorAll('[data-mfiche]').forEach((b) => b.addEventListener('click', () => download(`/api/materiel/fiche/${b.dataset.mfiche}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cette ligne de l\'inventaire ? (pour une restitution, changez plutôt le statut)')) return; await api('DELETE', `/api/materiel/${b.dataset.mdel}`); viewMateriel(v); }));
   v.querySelectorAll('[data-mmove]').forEach((b) => b.addEventListener('click', () => {
     const m = inv.items.find((x) => x.id === Number(b.dataset.mmove));
@@ -1972,13 +2022,6 @@ async function viewMateriel(v) {
     box.querySelector('#mmx').addEventListener('click', () => box.remove());
     onSubmit(box.querySelector('#mmf'), async (d) => { await api('PUT', `/api/materiel/${m.id}`, { ...d, employee_id: Number(d.employee_id), status: 'remis' }); box.remove(); toast('Matériel réattribué'); viewMateriel(v); });
   }));
-  $('#mcsv').addEventListener('click', () => {
-    const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
-    const rows = [['Salarié', 'Catégorie', 'Matériel', 'Référence', 'Remis le', 'Valeur (€)', 'État', 'Statut', 'Restitué le', 'Réception confirmée'],
-      ...inv.items.map((m) => [`${m.last_name} ${m.first_name}`, C[m.category], m.title, m.ref, fr(m.date), m.value, m.condition, S[m.status], fr(m.returned_at), m.ack_at ? fr(m.ack_at.slice(0, 10)) : ''])];
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv' }));
-    a.download = 'inventaire-materiel.csv'; a.click();
-  });
 }
 
 /** Bloc « Mon matériel » du salarié : ce qui lui est remis, confirmation de réception, fiche à télécharger. */

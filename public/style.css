@@ -954,3 +954,4 @@ button.danger-t, .btnlike.danger-t { color: var(--danger); border-color: color-m
 .oe-svc .oe-row { flex-direction: column; }
 @media (max-width: 900px) { .org-editor { grid-template-columns: 1fr; } .org-todo { position: static; max-height: none; } }
 .absent > .pill { white-space: nowrap; flex-shrink: 0; align-self: center; }
+.mcols { border: 1px dashed var(--line); border-radius: var(--radius); padding: 10px; margin: 8px 0 12px; } .mcol input { max-width: 260px; } .mcols .row { gap: 6px; margin: 4px 0; }

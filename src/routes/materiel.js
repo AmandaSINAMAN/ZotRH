@@ -22,7 +22,7 @@ function register(app, ctx) {
   const today = () => R.localDate(clock());
   const out = (r) => ({ id: r.id, employee_id: r.employee_id, title: r.title, category: r.category || 'autre', status: r.status || 'remis', date: r.date,
     ref: r.ref, value: r.value_cents != null ? r.value_cents / 100 : null, condition: r.condition, returned_at: r.returned_at, ack_at: r.ack_at,
-    details: r.details, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, active: r.active, exit_date: r.exit_date || null });
+    details: r.details, bon: Boolean(r.remise_doc_id), first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, active: r.active, exit_date: r.exit_date || null });
 
   function clean(b, cur = {}) {
     const title = str(b.title ?? cur.title, 150);
@@ -179,6 +179,18 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // Bon de remise pour du matériel déjà enregistré (ex. repris d'un tableau) : envoyé à signer dans le coffre-fort
+  app.post('/api/materiel/:id/bon', auth, role('admin'), async (req, res, next) => {
+    try {
+      const r = q.get("SELECT * FROM employee_records WHERE id = ? AND company_id = ? AND kind = 'equipment'", req.params.id, req.user.company_id);
+      if (!r) throw new HttpError(404, 'Matériel introuvable');
+      if (r.ack_at) throw bad('Réception déjà confirmée');
+      const docId = await sendBon(req, 'remise', r, r.date || today());
+      audit(req, 'materiel.bon', { id: r.id, document_id: docId });
+      res.status(201).json({ document_id: docId });
+    } catch (err) { next(err); }
+  });
+
   const own = (req) => {
     const r = q.get("SELECT * FROM employee_records WHERE id = ? AND company_id = ? AND kind = 'equipment'", req.params.id, req.user.company_id);
     if (!r) throw new HttpError(404, 'Matériel introuvable');
@@ -276,21 +288,68 @@ function register(app, ctx) {
   const E = require('../lib/equipement');
   q.run(`CREATE TABLE IF NOT EXISTS equipment_grid (employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, item TEXT NOT NULL,
     state TEXT NOT NULL, ref TEXT, note TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (employee_id, item))`);
+  try { q.run('ALTER TABLE companies ADD COLUMN equipment_items TEXT'); } catch { /* déjà présente */ }
+  const itemsFor = (cid) => { try { return E.itemsOf(JSON.parse(q.get('SELECT equipment_items FROM companies WHERE id = ?', cid)?.equipment_items || 'null')); } catch { return E.ITEMS; } };
+  /** Colonnes du tableau « Qui a quoi » : ajout, retrait, renommage, ordre. */
+  app.put('/api/materiel-colonnes', auth, role('admin'), (req, res) => {
+    const list = (Array.isArray(req.body?.items) ? req.body.items : []).map((x) => ({ key: str(String(x.key || ''), 30), label: str(String(x.label || ''), 40) })).filter((x) => x.label).slice(0, 20);
+    if (!list.length) throw bad('Gardez au moins une colonne');
+    const items = E.itemsOf(list);
+    if (new Set(items.map((i) => i.key)).size !== items.length) throw bad('Deux colonnes portent le même nom');
+    q.run('UPDATE companies SET equipment_items = ? WHERE id = ?', JSON.stringify(items.map((i) => ({ key: i.key, label: i.label }))), req.user.company_id);
+    audit(req, 'materiel.colonnes', { n: items.length });
+    res.json({ items: items.map(({ key, label }) => ({ key, label })) });
+  });
+
+  // Matériel repris d'un tableau de suivi (« Ordinateur : OK - S4N0… », « Badge portail / Clef / Veut souris ») :
+  // remis en ordre une fois pour toutes, une ligne par objet avec sa référence ; « Perso » et « Veut … »
+  // ne sont pas du matériel remis et passent dans le tableau « Qui a quoi ».
+  function tidyImported(companyId) {
+    const CAT = { souris: 'ecran', rehausseur: 'ecran', tapis: 'ecran', pochette: 'ecran', badge: 'badge', cle: 'badge', telephone: 'telephone', ordinateur: 'ordinateur' };
+    const gridSet = (empId, item, st) => q.run(`INSERT INTO equipment_grid (employee_id, item, state, ref, note) VALUES (?,?,?,?,?)
+      ON CONFLICT(employee_id, item) DO NOTHING`, empId, item, st.state, st.ref || null, st.note || null);
+    let n = 0;
+    for (const r of q.all("SELECT * FROM employee_records WHERE company_id = ? AND kind = 'equipment' AND remise_doc_id IS NULL AND ack_at IS NULL", companyId)) {
+      const t = String(r.title || '');
+      const main = /^(t[eé]l[eé]phone|ordinateur)\s*:\s*(.*)$/is.exec(t);
+      if (main) {
+        const item = /^ordi/i.test(main[1]) ? 'ordinateur' : 'telephone', c = E.mainCell(main[2]);
+        if (!c || c.state === 'perso' || c.state === 'non' || c.state === 'autre') { if (c) gridSet(r.employee_id, item, c); q.run('DELETE FROM employee_records WHERE id = ?', r.id); n++; continue; }
+        q.run('UPDATE employee_records SET title = ?, category = ?, ref = COALESCE(ref, ?), condition = COALESCE(condition, ?) WHERE id = ?', item === 'ordinateur' ? 'Ordinateur' : 'Téléphone', item, c.ref || null, c.note || null, r.id);
+        n++; continue;
+      }
+      if (r.category === 'autre' && /[\n/]|\bveut\b|\ba tout\b|à tout/i.test(t)) {
+        const parts = E.otherCell(t);
+        for (const [k, st] of Object.entries(parts)) {
+          const it = E.ITEMS.find((x) => x.key === k);
+          if (st.state === 'oui') q.run(`INSERT INTO employee_records (company_id, employee_id, kind, category, title, status, date, details, created_by) VALUES (?,?,'equipment',?,?,?,?,?,?)`,
+            companyId, r.employee_id, CAT[k] || 'autre', it.label, r.status || 'remis', r.date, st.note ? `(${st.note})` : null, r.created_by);
+          else gridSet(r.employee_id, k, st);
+        }
+        if (Object.keys(parts).length) { q.run('DELETE FROM employee_records WHERE id = ?', r.id); n++; }
+      }
+    }
+    return n;
+  }
+  for (const c of q.all('SELECT id FROM companies')) { try { tidyImported(c.id); } catch { /* données atypiques : laissées telles quelles */ } }
+
   app.get('/api/materiel-tableau', auth, role('admin'), (req, res) => {
+    tidyImported(req.user.company_id);
+    const ITEMS = itemsFor(req.user.company_id);
     const emps = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.contract_type, s.name AS site FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.last_name, e.first_name`, req.user.company_id);
     const recs = q.all("SELECT employee_id, title, category, status, ref FROM employee_records WHERE company_id = ? AND kind = 'equipment'", req.user.company_id);
     const grid = q.all('SELECT g.* FROM equipment_grid g JOIN employees e ON e.id = g.employee_id WHERE e.company_id = ?', req.user.company_id);
-    res.json({ items: E.ITEMS.map(({ key, label }) => ({ key, label })), states: E.STATES,
+    res.json({ items: ITEMS.map(({ key, label, custom }) => ({ key, label, custom: Boolean(custom) })), defaults: E.ITEMS.map(({ key, label }) => ({ key, label })), states: E.STATES,
       rows: emps.map((e) => {
-        const st = E.fromRecords(recs.filter((r) => r.employee_id === e.id));
-        for (const g of grid.filter((x) => x.employee_id === e.id)) st[g.item] = { state: g.state, ref: g.ref, note: g.note, manual: true };
-        return { ...e, items: Object.fromEntries(E.ITEMS.map((it) => [it.key, st[it.key] || { state: 'non' }])) };
+        const st = E.fromRecords(recs.filter((r) => r.employee_id === e.id), ITEMS);
+        for (const g of grid.filter((x) => x.employee_id === e.id)) st[g.item] = { state: g.state, ref: g.ref || st[g.item]?.ref, note: g.note, manual: true };
+        return { ...e, items: Object.fromEntries(ITEMS.map((it) => [it.key, st[it.key] || { state: 'non' }])) };
       }) });
   });
   app.put('/api/materiel-tableau', auth, role('admin'), (req, res) => {
     const { employee_id, item, state, ref, note } = req.body || {};
-    if (!E.ITEMS.some((x) => x.key === item)) throw bad('Matériel inconnu');
+    if (!itemsFor(req.user.company_id).some((x) => x.key === item)) throw bad('Matériel inconnu');
     if (!E.STATES[state]) throw bad('État inconnu');
     if (!ownEmployee(req, employee_id)) throw new HttpError(404, 'Salarié introuvable');
     q.run(`INSERT INTO equipment_grid (employee_id, item, state, ref, note) VALUES (?,?,?,?,?)
