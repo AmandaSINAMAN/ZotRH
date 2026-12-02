@@ -468,7 +468,20 @@ async function doPunch(s) {
   return r;
 }
 
+/** Nouvel embauché : son contrat attend son choix de mutuelle. Avis affiché en haut de ses pages. */
+async function parcoursBanner(v, onMutuelle = false) {
+  if (!ME.employee) return;
+  let r; try { r = await api('GET', '/api/me/parcours'); } catch { return; }
+  if (!r.waiting_mutuelle) return;
+  for (let i = 0; i < 40 && !v.querySelector('h1'); i++) await new Promise((ok) => setTimeout(ok, 50));
+  const h1 = v.querySelector('h1'); if (!h1 || v.querySelector('.pbanner')) return;
+  h1.insertAdjacentHTML('afterend', `<div class="alert high pbanner"><strong>Avant de recevoir votre contrat : faites votre choix de mutuelle</strong>
+    <small>Votre ${esc((r.contract || 'contrat').toLowerCase())} est prêt et déjà signé par l'employeur. Il arrivera dans votre coffre-fort dès que vous aurez adhéré à la mutuelle de l'entreprise ou demandé une dispense${onMutuelle ? ' (ci-dessous)' : ''}.</small>
+    ${onMutuelle ? '' : '<a class="btnlike" href="#/mutuelle">Faire mon choix de mutuelle</a>'}</div>`);
+}
+
 async function viewPunch(v) {
+  parcoursBanner(v);
   const s = await api('GET', '/api/punch/status');
   const isIn = s.next === 'in';
   const pendingEarly = s.requests_today.find((r) => r.kind === 'EARLY_START' && r.status === 'pending');
@@ -982,6 +995,7 @@ function folderTree(docs, render, extraFolders = []) {
 }
 
 async function viewVault(v) {
+  parcoursBanner(v);
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
   KINDS = kinds;
@@ -2055,7 +2069,7 @@ async function viewModeles(v) {
   const active = emps.filter((e) => e.active && !e.hors_effectif);
   v.innerHTML = `<h1>Modèles de documents</h1>
     ${d.has_logo ? '' : '<div class="alert low">Ajoutez le logo de l\'entreprise (Paramètres › Logo) pour qu\'il apparaisse sur vos documents.</div>'}
-    <div class="card"><div class="row"><button type="button" id="mnew">Nouveau modèle</button><button type="button" class="ghost" id="mri">Règlement intérieur (modèle de départ)</button>
+    <div class="card"><div class="row"><button type="button" id="mnew">Nouveau modèle</button><button type="button" class="ghost" id="mri">Règlement intérieur (modèle de départ)</button><button type="button" class="ghost" data-mpre="charte">Charte informatique (modèle de départ)</button><button type="button" class="ghost" data-mpre="droit_image">Droit à l'image (modèle de départ)</button>
       <label class="ghost-file"><input type="file" id="mimp" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden><span class="btnlike ghost">Importer un Word ou un PDF</span></label></div>
       <p class="small muted">Un modèle se remplit automatiquement pour chaque salarié (nom, poste, date d'entrée…) et part dans son coffre-fort : à signer, à lire avec accusé de lecture, ou pour information. Un Word importé devient un modèle modifiable ; un PDF est envoyé tel quel.</p></div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Modèle</th><th>Type</th><th>Envoi</th><th class="num">Envoyés</th><th class="num">Signés / lus</th><th></th></tr></thead><tbody>
@@ -2118,6 +2132,7 @@ async function viewModeles(v) {
     onSubmit(box.querySelector('#msf'), (x) => send(x, false));
   };
   $('#mnew').addEventListener('click', () => editor(null));
+  v.querySelectorAll('[data-mpre]').forEach((b) => b.addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: b.dataset.mpre }); toast('Modèle créé : complétez les passages « [à compléter] »'); editor(r.id); }));
   $('#mri').addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: 'reglement' }); toast('Modèle de règlement intérieur créé : complétez les passages « [à compléter] »'); editor(r.id); });
   $('#mimp').addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
@@ -3732,6 +3747,7 @@ function bindMutuelleDocs(v, reload) {
 }
 
 async function viewMutuelle(v) {
+  parcoursBanner(v, true);
   const m = await api('GET', '/api/mutuelle');
   const i = m.info, pending = m.requests.find((r) => r.status === 'submitted');
   v.innerHTML = `<h1>Ma mutuelle</h1>
@@ -4297,8 +4313,52 @@ async function viewAffichage(v) {
 }
 
 /* ---------- Contrats et avenants ---------- */
+const PSTEP_ICON = { fait: '✓', attente: '⏳', a_faire: '•', facultatif: '○', apres: '…' };
 const CT_STATUS = { draft: '<span class="pill">projet</span>', sent: '<span class="pill warn">signé par l\'employeur, en attente du salarié</span>', signed: '<span class="pill ok">signé</span>' };
 let CT_EDIT = null; // { id, kind, employee_id, data } quand un projet est en cours de modification
+
+/** Lien d'invitation d'un nouvel embauché, à transmettre (e-mail, SMS, WhatsApp). */
+function inviteDialog(url, first, email) {
+  const msg = `Bonjour ${first}, bienvenue ! Voici le lien pour créer votre espace ZotRH (valable 7 jours). Vous y ferez votre choix de mutuelle, puis vous signerez votre contrat : ${url}`;
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>Fiche de ${esc(first)} créée</h2>
+    <p class="small">Transmettez-lui ce lien : elle ou il crée son espace, fait son choix de mutuelle, puis signe son contrat dans son coffre-fort.</p>
+    <div class="calurl"><input readonly value="${esc(url)}"><button type="button" class="small" id="ivc">Copier</button></div>
+    <div class="row small"><a href="mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">Envoyer par e-mail</a>
+      <a href="sms:?&body=${encodeURIComponent(msg)}">SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div>
+    <div class="row"><button type="button" class="ghost" id="ivx">Fermer</button></div></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#ivx').addEventListener('click', () => box.remove());
+  box.querySelector('#ivc').addEventListener('click', async () => { try { await navigator.clipboard.writeText(url); toast('Lien copié'); } catch { box.querySelector('input').select(); } });
+}
+
+/** Réglages du parcours d'embauche : mutuelle avant le contrat, documents envoyés après sa signature. */
+async function parcoursCard(box, reload) {
+  const cfg = await api('GET', '/api/contrats/parcours');
+  const has = (re) => cfg.templates.some((t) => re.test(t.title));
+  box.innerHTML = `<h2>Parcours d'embauche</h2>
+    <ol class="small steps"><li><strong>Accès salarié</strong> : le nouvel embauché reçoit son lien d'invitation.</li>
+      <li><strong>Mutuelle d'abord</strong> : il adhère ou demande une dispense dans son espace.</li>
+      <li><strong>Contrat</strong> : signé par vous, il part tout seul dans son coffre-fort dès que la mutuelle est faite.</li>
+      <li><strong>Documents après la signature</strong> : envoyés automatiquement (règlement intérieur, charte, droit à l'image…).</li></ol>
+    <form id="pcf"><label class="row small"><input type="checkbox" name="mutuelle_avant" ${cfg.mutuelle_avant ? 'checked' : ''} style="width:auto"> Demander la mutuelle (adhésion ou dispense) <strong>avant</strong> d'envoyer le contrat</label>
+      <p class="small muted">Alternance (apprentissage, professionnalisation) : mutuelle facultative, jamais bloquante. Stage : pas de mutuelle. Vous pouvez toujours envoyer un contrat sans attendre.</p>
+      <h3>Documents envoyés après la signature du contrat</h3>
+      ${cfg.templates.length ? cfg.templates.map((t) => `<label class="row small"><input type="checkbox" name="d${t.id}" ${cfg.docs.includes(t.id) ? 'checked' : ''} style="width:auto"> ${esc(t.title)} <span class="muted">(${{ sign: 'à signer', ack: 'à lire', none: 'pour information' }[t.action]})</span></label>`).join('')
+        : '<p class="small muted">Aucun modèle pour le moment.</p>'}
+      <div class="row">${has(/règlement/i) ? '' : '<button type="button" class="ghost small" data-pp="reglement">Créer le règlement intérieur</button>'}
+        ${has(/charte/i) ? '' : '<button type="button" class="ghost small" data-pp="charte">Créer la charte informatique</button>'}
+        ${has(/image/i) ? '' : '<button type="button" class="ghost small" data-pp="droit_image">Créer l\'autorisation de droit à l\'image</button>'}
+        <a class="btnlike ghost small" href="#/modeles">Mes modèles ›</a></div>
+      <button type="submit">Enregistrer le parcours</button></form>`;
+  box.querySelectorAll('[data-pp]').forEach((b) => b.addEventListener('click', async () => {
+    await api('POST', '/api/modeles', { preset: b.dataset.pp }); toast('Modèle créé : relisez-le dans « Modèles » et complétez les passages « [à compléter] »'); parcoursCard(box, reload);
+  }));
+  onSubmit(box.querySelector('#pcf'), async (d) => {
+    await api('PUT', '/api/contrats/parcours', { mutuelle_avant: Boolean(d.mutuelle_avant), docs: cfg.templates.filter((t) => d[`d${t.id}`]).map((t) => t.id) });
+    toast('Parcours enregistré : il s\'applique aux prochains contrats');
+  });
+}
 
 async function viewContrats(v) {
   const [list, opt] = await Promise.all([api('GET', '/api/contrats'), api('GET', '/api/contrats/options')]);
@@ -4306,21 +4366,30 @@ async function viewContrats(v) {
     <div class="card"><h2>Contrats en cours</h2>
       ${list.map((c) => `<div class="absent"><span><strong>${esc(c.last_name)} ${esc(c.first_name)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
           <small class="muted" style="display:block">effet le ${fr(c.effective_date)} · créé le ${fr(c.created_at)}${c.employer_signed_at ? ` · signé employeur le ${fr(c.employer_signed_at)}` : ''}${c.status === 'sent' ? (c.first_viewed_at ? ' · ouvert par le salarié' : ' · pas encore ouvert par le salarié') : ''}${c.signed_at ? ` · signé salarié le ${fr(c.signed_at)}` : ''}</small>
-          ${c.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(a)}</small>`).join('')}</span>
+          ${c.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(a)}</small>`).join('')}
+          ${c.steps ? `<div class="psteps">${c.steps.map((st) => `<span class="pstep ${st.state}" title="${esc(st.detail)}">${PSTEP_ICON[st.state]} ${esc(st.label)}<small>${esc(st.detail)}</small></span>`).join('')}</div>` : ''}</span>
         <span class="row">${c.status === 'draft' ? (c.officiel ? `<button class="ghost small" data-cprev="${c.id}">Fiche de préparation</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-coff="${c.id}"><span class="btnlike small">Déposer le document signé</span></label>`
-          : `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><button class="small" data-csend="${c.id}">Signer et envoyer</button>`) : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>${c.kind === 'stage' ? `<button class="ghost small" data-catt="${c.id}">Attestation de fin de stage</button>` : ''}`}
+          : `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button>${c.waiting_mutuelle ? `<button class="ghost small" data-cforce="${c.id}">Envoyer sans attendre la mutuelle</button>` : `<button class="small" data-csend="${c.id}">Signer et envoyer</button>`}`) : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>${c.kind === 'stage' ? `<button class="ghost small" data-catt="${c.id}">Attestation de fin de stage</button>` : ''}`}
+          ${c.alternance && c.steps?.find((st) => st.key === 'cfa')?.state === 'a_faire' ? `<label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-ccfa="${c.id}"><span class="btnlike ghost small">Déposer la convention du CFA</span></label>` : ''}
           ${c.status !== 'signed' ? `<button class="ghost small" data-cdel="${c.id}">Annuler</button>` : ''}</span></div>`).join('') || '<p class="muted">Aucun contrat rédigé dans ZotRH pour le moment.</p>'}</div>
     <div class="card"><h2>${CT_EDIT ? 'Modifier le projet' : 'Rédiger un contrat ou un avenant'}</h2>
-      <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option>${opt.employees.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
+      <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option><option value="new">＋ Nouveau salarié (fiche créée avec le contrat)</option>${opt.employees.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
         <label>Document<select id="ckind" ${CT_EDIT ? 'disabled' : ''}>${Object.entries(opt.kinds).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</select></label></div>
-      <p class="small muted">Nouvel embauché : créez d'abord sa fiche (RH › Salariés), puis rédigez son contrat ici. Pensez à la déclaration préalable à l'embauche (DPAE) sur net-entreprises avant le premier jour.
+      <div id="cnew" class="grid" hidden><label>Prénom<input id="cnfirst" maxlength="60"></label><label>Nom<input id="cnlast" maxlength="60"></label>
+        <label>E-mail personnel (facultatif)<input id="cnmail" type="email" maxlength="120" placeholder="pour lui envoyer son invitation"></label></div>
+      <p class="small muted">Nouvel embauché : choisissez « Nouveau salarié », sa fiche est créée et remplie à partir du contrat, et un lien d'invitation est prêt à lui transmettre. Pensez à la déclaration préalable à l'embauche (DPAE) sur net-entreprises avant le premier jour.
         Contrat d'apprentissage : formulaire officiel (Cerfa) transmis à l'OPCO ; convention de stage : fournie par l'établissement. Une fois signés, déposez-les dans le coffre-fort.</p>
-      <form id="cform"></form></div>`;
+      <form id="cform"></form></div>
+    <div class="card" id="pcfg"></div>`;
+  parcoursCard($('#pcfg'), () => viewContrats(v));
   const emp = $('#cemp'), kind = $('#ckind'), form = $('#cform');
   const draw = async () => {
+    const isNew = emp.value === 'new';
+    $('#cnew').hidden = !isNew;
     if (!emp.value) { form.innerHTML = '<p class="muted small">Choisissez un salarié.</p>'; return; }
-    const o = await api('GET', `/api/contrats/options?employee_id=${emp.value}`);
-    const p = CT_EDIT ? { ...CT_EDIT.data, salaire: CT_EDIT.data.salaire_cents != null ? CT_EDIT.data.salaire_cents / 100 : '' } : o.prefill;
+    if (isNew && kind.value === 'avenant') { form.innerHTML = '<p class="muted small">Un avenant concerne un salarié déjà présent : choisissez un contrat.</p>'; return; }
+    const o = await api('GET', isNew ? '/api/contrats/options' : `/api/contrats/options?employee_id=${emp.value}`);
+    const p = CT_EDIT ? { ...CT_EDIT.data, salaire: CT_EDIT.data.salaire_cents != null ? CT_EDIT.data.salaire_cents / 100 : '' } : (o.prefill || { heures: 35, categorie: 'employe', date_fin: '', renouvellements_precedents: 0 });
     const k = kind.value;
     const f = (name, label, attrs = '', val = p[name] ?? '') => `<label>${label}<input name="${name}" value="${esc(val)}" ${attrs}></label>`;
     const sel = (name, label, opts, val = p[name]) => `<label>${label}<select name="${name}">${Object.entries(opts).map(([key, l]) => `<option value="${key}" ${String(val) === key ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
@@ -4398,8 +4467,11 @@ async function viewContrats(v) {
     for (const el of form.elements) if (el.name) data[el.name] = el.type === 'checkbox' ? el.checked : el.value;
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      const r = CT_EDIT ? await api('PUT', `/api/contrats/${CT_EDIT.id}`, { data }) : await api('POST', '/api/contrats', { employee_id: Number(emp.value), kind: kind.value, data });
+      const r = CT_EDIT ? await api('PUT', `/api/contrats/${CT_EDIT.id}`, { data })
+        : await api('POST', '/api/contrats', emp.value === 'new' ? { new_employee: { first_name: $('#cnfirst').value, last_name: $('#cnlast').value, email: $('#cnmail').value }, kind: kind.value, data }
+          : { employee_id: Number(emp.value), kind: kind.value, data });
       CT_EDIT = null;
+      if (r.invite_url) inviteDialog(r.invite_url, $('#cnfirst').value, $('#cnmail').value);
       if (r.info?.pct) toast(`Préparé. Minimum légal : ${r.info.pct} % du SMIC${r.info.min_cents ? `, soit ${euros(r.info.min_cents)}` : ''}`);
       if (r.warnings?.length) alert(`Projet enregistré. Points à vérifier :\n\n- ${r.warnings.join('\n- ')}`);
       else if (!r.info?.pct) toast('Projet enregistré : vérifiez l\'aperçu puis signez');
@@ -4434,7 +4506,21 @@ async function viewContrats(v) {
       <div class="row"><button type="submit">Signer et envoyer</button><button type="button" class="ghost" id="cx">Annuler</button></div></form></div>`;
     document.body.appendChild(box);
     box.querySelector('#cx').addEventListener('click', () => box.remove());
-    onSubmit(box.querySelector('#csg'), async (d) => { await api('POST', `/api/contrats/${b.dataset.csend}/send`, d); box.remove(); toast('Envoyé au salarié pour signature'); viewContrats(v); });
+    onSubmit(box.querySelector('#csg'), async (d) => {
+      const r = await api('POST', `/api/contrats/${b.dataset.csend}/send`, d); box.remove();
+      if (r.waiting_mutuelle) alert(`Contrat signé pour l'employeur.\n\nIl partira automatiquement dans le coffre-fort du salarié dès qu'il aura fait son choix de mutuelle (adhésion ou dispense)${r.has_account ? '' : ", ce qu'il pourra faire une fois son accès créé avec le lien d'invitation"}.`);
+      else toast('Envoyé au salarié pour signature');
+      viewContrats(v);
+    });
+  }));
+  v.querySelectorAll('[data-cforce]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm("Envoyer le contrat maintenant, sans attendre le choix de mutuelle du salarié ?")) return;
+    const pw = prompt('Votre mot de passe ZotRH, pour confirmer :'); if (!pw) return;
+    try { await api('POST', `/api/contrats/${b.dataset.cforce}/send`, { password: pw, sans_mutuelle: true }); toast('Contrat envoyé au salarié'); viewContrats(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-ccfa]').forEach((inp) => inp.addEventListener('change', async () => {
+    const file = inp.files[0]; if (!file) return;
+    try { const res = await fetch(`/api/contrats/${inp.dataset.ccfa}/cfa`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Convention du CFA rangée dans « Alternance »'); viewContrats(v); } catch (e) { toast(e.message); }
   }));
 }
 

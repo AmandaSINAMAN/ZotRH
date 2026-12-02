@@ -3,7 +3,7 @@ const Logo = require('../lib/logo');
 // Contrats et avenants : rédaction pré-remplie, contrôles légaux, signature de l'employeur (mot de passe),
 // dépôt dans le coffre-fort du salarié pour signature, puis mise à jour de sa fiche à la date d'effet.
 
-const { encrypt, decrypt, verifyPassword, sha256 } = require('../lib/secret');
+const { encrypt, decrypt, verifyPassword, sha256, token } = require('../lib/secret');
 const C = require('../lib/contrats');
 const R = require('../lib/reunion');
 
@@ -45,7 +45,8 @@ function clean(kind, b) {
 }
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks } = ctx;
+  const { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, sendTemplate } = ctx;
+  for (const sql of ['ALTER TABLE contracts ADD COLUMN parcours TEXT', 'ALTER TABLE companies ADD COLUMN onboarding_cfg TEXT']) { try { q.run(sql); } catch { /* déjà présente */ } }
   const today = () => R.localDate(clock());
   let params = null; // SMIC horaire et plafond horaire de la Sécurité sociale (moteur officiel), chargés une fois
   const loadParams = async () => {
@@ -75,20 +76,26 @@ function register(app, ctx) {
     : { cdi: 'Contrat de travail (CDI)', cdd: 'Contrat de travail (CDD)', cdii: 'Contrat de travail intermittent (CDI)', pec: 'Contrat aidé (PEC)',
       apprentissage: "Contrat d'apprentissage (Cerfa signé)", professionnalisation: 'Contrat de professionnalisation (Cerfa signé)', stage: 'Convention de stage signée' }[c.kind]) + ` - ${e.first_name} ${e.last_name}`;
 
+  /** Champs de la fiche salarié tirés d'un contrat (embauche). */
+  function ficheOf(kind, d) {
+    const set = {}, sal = d.salaire_cents, cat = d.categorie;
+    const c = { kind };
+    const fixedTerm = (c.kind === 'cdd' && d.terme === 'precis') || (c.kind === 'pec' && d.pec_nature === 'cdd') || c.kind === 'apprentissage' || c.kind === 'stage' || (c.kind === 'professionnalisation' && d.pro_nature === 'cdd');
+    const type = { cdi: 'CDI', cdii: 'CDI', cdd: 'CDD', pec: d.pec_nature === 'cdd' ? 'CDD' : 'CDI', apprentissage: 'APPRENTISSAGE', stage: 'STAGE', professionnalisation: d.pro_nature === 'cdi' ? 'CDI' : 'CDD' }[c.kind];
+    const reason = { cdd: `${C.MOTIFS[d.motif]}${d.motif === 'remplacement' ? ` : ${d.remplace_nom}` : ''}`, pec: 'Contrat aidé (parcours emploi compétences)', professionnalisation: 'Contrat de professionnalisation' }[c.kind];
+    const monthlyGratif = c.kind === 'stage' && d.gratif_horaire ? Math.round(d.gratif_horaire * (d.heures || 35) * 52 / 12 * 100) : null;
+    Object.assign(set, { contract_type: type, start_date: d.date_debut, end_date: fixedTerm ? d.date_fin : null, cdd_reason: reason ? reason.slice(0, 200) : null,
+      job_title: d.poste, weekly_hours: d.heures || 35, base_salary_cents: c.kind === 'stage' ? monthlyGratif : sal, classification: d.classification || null, cadre: cat === 'cadre' ? 1 : 0 });
+    if (d.site_id) set.site_id = d.site_id;
+    return set;
+  }
+
   /** Reporte sur la fiche salarié les contrats signés dont la date d'effet est arrivée. */
   function applyDue(companyId) {
     for (const c of q.all("SELECT * FROM contracts WHERE company_id = ? AND status = 'signed' AND applied_at IS NULL AND effective_date <= ?", companyId, today())) {
       const d = dataOf(c), set = {};
       const sal = d.salaire_cents, cat = d.categorie;
-      if (c.kind !== 'avenant') {
-        const fixedTerm = (c.kind === 'cdd' && d.terme === 'precis') || (c.kind === 'pec' && d.pec_nature === 'cdd') || c.kind === 'apprentissage' || c.kind === 'stage' || (c.kind === 'professionnalisation' && d.pro_nature === 'cdd');
-        const type = { cdi: 'CDI', cdii: 'CDI', cdd: 'CDD', pec: d.pec_nature === 'cdd' ? 'CDD' : 'CDI', apprentissage: 'APPRENTISSAGE', stage: 'STAGE', professionnalisation: d.pro_nature === 'cdi' ? 'CDI' : 'CDD' }[c.kind];
-        const reason = { cdd: `${C.MOTIFS[d.motif]}${d.motif === 'remplacement' ? ` : ${d.remplace_nom}` : ''}`, pec: 'Contrat aidé (parcours emploi compétences)', professionnalisation: 'Contrat de professionnalisation' }[c.kind];
-        const monthlyGratif = c.kind === 'stage' && d.gratif_horaire ? Math.round(d.gratif_horaire * (d.heures || 35) * 52 / 12 * 100) : null;
-        Object.assign(set, { contract_type: type, start_date: d.date_debut, end_date: fixedTerm ? d.date_fin : null, cdd_reason: reason ? reason.slice(0, 200) : null,
-          job_title: d.poste, weekly_hours: d.heures || 35, base_salary_cents: c.kind === 'stage' ? monthlyGratif : sal, classification: d.classification || null, cadre: cat === 'cadre' ? 1 : 0 });
-        if (d.site_id) set.site_id = d.site_id;
-      }
+      if (c.kind !== 'avenant') Object.assign(set, ficheOf(c.kind, d));
       else if (d.avenant_type === 'cdi_transfo') { set.contract_type = 'CDI'; set.end_date = null; set.cdd_reason = null; if (sal) set.base_salary_cents = sal; } else if (d.avenant_type === 'remuneration') set.base_salary_cents = sal;
       else if (d.avenant_type === 'duree') { set.weekly_hours = d.heures; if (sal) set.base_salary_cents = sal; }
       else if (d.avenant_type === 'poste') { set.job_title = d.poste; if (d.classification) set.classification = d.classification; if (cat) set.cadre = cat === 'cadre' ? 1 : 0; if (sal) set.base_salary_cents = sal; }
@@ -106,12 +113,125 @@ function register(app, ctx) {
     if (!c) return;
     q.run("UPDATE contracts SET status = 'signed', signed_at = datetime('now') WHERE id = ?", c.id);
     applyDue(c.company_id);
+    sendAfter(c.id).catch(() => {});
   });
   // Les avenants à effet futur sont appliqués au premier passage après leur date
   const lastRun = new Map();
   ctx.authHooks.push((user) => {
     const cid = user.company_id;
-    if (Date.now() - (lastRun.get(cid) || 0) > 60000) { lastRun.set(cid, Date.now()); applyDue(cid); }
+    if (Date.now() - (lastRun.get(cid) || 0) > 60000) { lastRun.set(cid, Date.now()); applyDue(cid); releaseReady(cid).catch(() => {}); }
+  });
+
+
+  // ---------- Parcours d'embauche : accès salarié → mutuelle → contrat → documents ----------
+  const ALTERNANCE = ['apprentissage', 'professionnalisation'];
+  const cfgOf = (companyId) => { let x = {}; try { x = JSON.parse(q.get('SELECT onboarding_cfg FROM companies WHERE id = ?', companyId).onboarding_cfg || '{}'); } catch { x = {}; }
+    return { mutuelle_avant: x.mutuelle_avant !== false, docs: Array.isArray(x.docs) ? x.docs.map(Number).filter(Boolean) : [] }; };
+  const parcoursOf = (c) => { try { return JSON.parse(c.parcours || 'null'); } catch { return null; } };
+  const mutuelleDone = (e) => ['adherent', 'dispense'].includes(e.mutuelle);
+  /** Règle du parcours fixée à la création du contrat. */
+  // « Mutuelle d'abord » pour une embauche : salarié qui commence au plus tôt il y a 30 jours (pas un salarié déjà en poste)
+  function newParcours(companyId, kind, startDate) {
+    if (kind === 'avenant') return null;
+    const cfg = cfgOf(companyId);
+    const embauche = !startDate || startDate >= R.addDays(today(), -30);
+    return { mutuelle: kind === 'stage' ? 'aucune' : ALTERNANCE.includes(kind) || !embauche ? 'facultative' : cfg.mutuelle_avant ? 'avant' : 'facultative', docs: kind === 'stage' ? [] : cfg.docs, sent: [], waiting: false };
+  }
+  const saveParcours = (id, p) => q.run('UPDATE contracts SET parcours = ? WHERE id = ?', JSON.stringify(p), id);
+  const actorOf = (companyId, userId) => ({ user: { company_id: companyId, id: userId, employee_id: null } });
+
+  /** Contrat signé par l'employeur → coffre-fort du salarié, à signer. */
+  async function release(c, signer, at, actorReq) {
+    const d = dataOf(c), e = q.get('SELECT * FROM employees WHERE id = ?', c.employee_id);
+    const buf = await Logo.apply(c.company_id, await C.render(c.kind, d, ctxFor(c.company_id, e, d, { employerSigned: { name: signer, at }, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '', signatory: signer })));
+    const docId = storeDocument(actorReq, e.id, c.kind === 'avenant' ? 'avenant' : 'contrat', c.effective_date.slice(0, 7), titleOf(c, d, e), buf);
+    q.run("UPDATE documents SET action = 'sign' WHERE id = ?", docId);
+    q.run("UPDATE contracts SET status = 'sent', document_id = ?, employer_signed_by = ?, employer_signed_at = ? WHERE id = ?", docId, actorReq.user.id, at, c.id);
+    const p = parcoursOf(c);
+    if (p) saveParcours(c.id, { ...p, waiting: false });
+    return { docId, buf };
+  }
+  /** Contrats qui attendaient la mutuelle : envoyés dès que l'adhésion ou la dispense est faite. */
+  const releasing = new Set();
+  async function releaseReady(companyId, employeeId = null) {
+    const rows = q.all(`SELECT c.* FROM contracts c JOIN employees e ON e.id = c.employee_id WHERE c.company_id = ? AND c.status = 'draft' AND c.parcours LIKE '%"waiting":true%'
+      AND e.mutuelle IN ('adherent','dispense')${employeeId ? ' AND c.employee_id = ?' : ''}`, ...(employeeId ? [companyId, employeeId] : [companyId]));
+    for (const c of rows) {
+      if (releasing.has(c.id)) continue;
+      releasing.add(c.id);
+      try { const p = parcoursOf(c); await release(c, p.signer, c.employer_signed_at, actorOf(companyId, c.employer_signed_by)); } finally { releasing.delete(c.id); }
+    }
+  }
+  /** Contrat signé → documents d'après (règlement intérieur, charte, droit à l'image…). */
+  async function sendAfter(contractId) {
+    const c = q.get('SELECT * FROM contracts WHERE id = ?', contractId), p = c && parcoursOf(c);
+    if (!p || !sendTemplate) return;
+    const e = q.get('SELECT * FROM employees WHERE id = ?', c.employee_id);
+    for (const id of p.docs) {
+      if (p.sent.some((x) => x.template_id === id)) continue;
+      const r = await sendTemplate({ company_id: c.company_id, id: c.created_by }, id, e);
+      if (r) p.sent.push({ template_id: id, document_id: r.document_id, title: r.title });
+    }
+    saveParcours(c.id, p);
+  }
+  (ctx.mutuelleHooks || []).push((e) => releaseReady(e.company_id, e.id));
+
+  /** Étapes du parcours pour l'affichage. */
+  function stepsOf(c, p) {
+    const e = q.get('SELECT * FROM employees WHERE id = ?', c.employee_id);
+    const account = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
+    const invited = !account && q.get('SELECT 1 FROM invitations WHERE employee_id = ? AND used_at IS NULL AND expires_at > ?', e.id, new Date().toISOString());
+    const steps = [{ key: 'acces', label: 'Accès salarié', state: account ? 'fait' : invited ? 'attente' : 'a_faire', detail: account ? 'compte créé' : invited ? 'invitation envoyée, pas encore acceptée' : 'à inviter (Salariés › Accès)' }];
+    if (p.mutuelle !== 'aucune') {
+      steps.push({ key: 'mutuelle', label: p.mutuelle === 'avant' ? 'Mutuelle (avant le contrat)' : 'Mutuelle (facultative)',
+        state: mutuelleDone(e) ? 'fait' : p.mutuelle === 'avant' ? 'attente' : 'facultatif', detail: e.mutuelle === 'adherent' ? 'adhésion signée' : e.mutuelle === 'dispense' ? 'dispense signée' : 'adhésion ou dispense à faire par le salarié' });
+    }
+    if (ALTERNANCE.includes(c.kind)) steps.push({ key: 'cfa', label: 'Convention de formation (CFA)', state: p.cfa_document_id ? 'fait' : 'a_faire', detail: p.cfa_document_id ? 'déposée' : 'à déposer' });
+    steps.push({ key: 'contrat', label: 'Contrat', state: c.status === 'signed' ? 'fait' : c.status === 'sent' || p.waiting ? 'attente' : 'a_faire',
+      detail: c.status === 'signed' ? 'signé' : c.status === 'sent' ? 'à signer par le salarié' : p.waiting ? 'signé par vous, envoyé dès que la mutuelle est faite' : 'à signer par vous' });
+    for (const id of p.docs) {
+      const s = p.sent.find((x) => x.template_id === id);
+      const t = q.get('SELECT title FROM doc_templates WHERE id = ?', id);
+      const d = s && q.get('SELECT action, action_done_at FROM documents WHERE id = ?', s.document_id);
+      steps.push({ key: `doc${id}`, label: s?.title || t?.title || 'Document', state: !s ? 'apres' : !d?.action || d.action_done_at ? 'fait' : 'attente',
+        detail: !s ? 'envoyé après la signature du contrat' : !d?.action ? 'remis' : d.action_done_at ? (d.action === 'sign' ? 'signé' : 'lu') : d.action === 'sign' ? 'à signer' : 'à lire' });
+    }
+    return steps;
+  }
+
+  app.get('/api/contrats/parcours', auth, role('admin'), (req, res) => {
+    res.json({ ...cfgOf(req.user.company_id), templates: q.all('SELECT id, title, action FROM doc_templates WHERE company_id = ? ORDER BY title', req.user.company_id) });
+  });
+  app.put('/api/contrats/parcours', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const docs = (Array.isArray(b.docs) ? b.docs : []).map(Number).filter((id) => q.get('SELECT 1 FROM doc_templates WHERE id = ? AND company_id = ?', id, req.user.company_id)).slice(0, 10);
+    q.run('UPDATE companies SET onboarding_cfg = ? WHERE id = ?', JSON.stringify({ mutuelle_avant: b.mutuelle_avant !== false, docs }), req.user.company_id);
+    audit(req, 'contrats.parcours', { docs: docs.length });
+    res.json(cfgOf(req.user.company_id));
+  });
+
+  /** Espace salarié : contrat en attente de son choix de mutuelle. */
+  app.get('/api/me/parcours', auth, (req, res) => {
+    if (!req.user.employee_id) return res.json({ waiting_mutuelle: false });
+    const c = q.get(`SELECT kind FROM contracts WHERE employee_id = ? AND status = 'draft' AND parcours LIKE '%"waiting":true%'`, req.user.employee_id);
+    res.json({ waiting_mutuelle: Boolean(c), contract: c ? C.KINDS[c.kind].label : null });
+  });
+
+  // Convention de formation du CFA (alternance) : rangée dans « Alternance »
+  app.post('/api/contrats/:id/cfa', auth, role('admin'), require('express').raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '15mb' }), async (req, res, next) => {
+    try {
+      const c = contractOf(req), p = parcoursOf(c);
+      if (!ALTERNANCE.includes(c.kind) || !p) throw bad("Réservé aux contrats d'alternance");
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw bad('Fichier attendu : PDF ou photo');
+      let pdf;
+      try { pdf = await require('./mutuelle').toPdf(req.body, req.get('content-type').split(';')[0]); } catch { throw bad('Fichier illisible'); }
+      const e = employeeOf(req, c.employee_id);
+      const docId = storeDocument(req, e.id, 'formation', c.effective_date.slice(0, 7), `Convention de formation (CFA) - ${e.first_name} ${e.last_name}`, pdf);
+      q.run("UPDATE documents SET folder = 'Alternance' WHERE id = ?", docId);
+      saveParcours(c.id, { ...p, cfa_document_id: docId });
+      audit(req, 'contrat.cfa', { id: c.id });
+      res.json({ ok: true, document_id: docId });
+    } catch (err) { next(err); }
   });
 
   app.get('/api/contrats/options', auth, role('admin'), async (req, res, next) => {
@@ -129,9 +249,11 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
-  app.get('/api/contrats', auth, role('admin'), (req, res) => {
+  app.get('/api/contrats', auth, role('admin'), async (req, res, next) => {
+   try {
     applyDue(req.user.company_id);
-    const rows = q.all(`SELECT c.id, c.employee_id, c.kind, c.avenant_type, c.effective_date, c.status, c.document_id, c.created_at, c.employer_signed_at, c.signed_at, c.applied_at,
+    await releaseReady(req.user.company_id);
+    const rows = q.all(`SELECT c.id, c.employee_id, c.kind, c.avenant_type, c.effective_date, c.status, c.document_id, c.created_at, c.employer_signed_at, c.signed_at, c.applied_at, c.parcours, c.company_id,
         e.first_name, e.last_name, d.first_viewed_at FROM contracts c JOIN employees e ON e.id = c.employee_id LEFT JOIN documents d ON d.id = c.document_id
       WHERE c.company_id = ? AND c.status != 'cancelled' ORDER BY c.id DESC`, req.user.company_id);
     const t = today();
@@ -144,8 +266,13 @@ function register(app, ctx) {
         if (c.status === 'draft') alerts.push(`À transmettre au salarié au plus tard le ${lim.split('-').reverse().join('/')} (2 jours ouvrables après l'embauche)`);
       }
       if (c.status === 'sent' && c.effective_date <= t) alerts.push('Pas encore signé par le salarié alors que la date d\'effet est passée');
-      return { ...c, label: c.kind === 'avenant' ? C.AVENANTS[c.avenant_type] : C.KINDS[c.kind].label, officiel: Boolean(C.KINDS[c.kind]?.officiel), alerts };
+      const p = parcoursOf(c);
+      if (p?.waiting) alerts.push('Contrat signé par vous : il part au salarié dès son choix de mutuelle (adhésion ou dispense)');
+      const { parcours, company_id, ...rest } = c;
+      return { ...rest, label: c.kind === 'avenant' ? C.AVENANTS[c.avenant_type] : C.KINDS[c.kind].label, officiel: Boolean(C.KINDS[c.kind]?.officiel), alerts,
+        waiting_mutuelle: Boolean(p?.waiting), alternance: ALTERNANCE.includes(c.kind), steps: p ? stepsOf(c, p) : null };
     }));
+   } catch (err) { next(err); }
   });
 
   async function validate(req, kind, body, employee) {
@@ -163,14 +290,43 @@ function register(app, ctx) {
   app.post('/api/contrats', auth, role('admin'), async (req, res, next) => {
     try {
       const b = req.body || {};
-      const e = employeeOf(req, b.employee_id);
+      const ne = b.new_employee;
+      let e, invite = null, pending = null;
+      if (ne) {
+        // Nouvel embauché : sa fiche est créée à partir du contrat
+        if (b.kind === 'avenant') throw bad('Un avenant concerne un salarié déjà présent');
+        const first = str(ne.first_name, 60), last = str(ne.last_name, 60), email = str(ne.email, 120).toLowerCase();
+        if (!first || !last) throw bad('Prénom et nom du nouveau salarié obligatoires');
+        if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
+        if (email && q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad('Adresse déjà utilisée par un autre compte');
+        e = { id: null, first_name: first, last_name: last, contract_type: 'CDI', weekly_hours: 35 };
+        pending = { first, last, email };
+      } else e = employeeOf(req, b.employee_id);
       const v = await validate(req, b.kind, b.data, e);
       const { d, warnings } = v;
+      if (ne) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date_debut || '')) throw bad("Date d'embauche obligatoire");
+        const set = ficheOf(b.kind, d);
+        if (d.naissance) set.birth_date = d.naissance;
+        if (set.site_id && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', set.site_id, req.user.company_id)) delete set.site_id;
+        const id = Number(q.run("INSERT INTO employees (company_id, first_name, last_name, start_date, contract_type, weekly_hours, mutuelle, contact_visibility) VALUES (?,?,?,?,?,?, 'a_traiter', 'all')",
+          req.user.company_id, pending.first, pending.last, d.date_debut, set.contract_type || 'CDI', set.weekly_hours || 35).lastInsertRowid);
+        const keys = Object.keys(set);
+        if (keys.length) q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => set[k]), id);
+        e = employeeOf(req, id);
+        audit(req, 'employee.create', { id, from: 'contrat' });
+        // Invitation : le salarié crée son accès pour faire sa mutuelle et signer son contrat
+        const t = token();
+        q.run('INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by) VALUES (?,?,?,?,?,?,?)',
+          req.user.company_id, id, sha256(Buffer.from(t)), pending.email, 'employee', new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id);
+        invite = `${process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`}/?invitation=${t}`;
+      }
       const eff = b.kind === 'avenant' ? d.date_effet : d.date_debut;
-      const r = q.run('INSERT INTO contracts (company_id, employee_id, kind, avenant_type, effective_date, data_enc, created_by) VALUES (?,?,?,?,?,?,?)',
-        req.user.company_id, e.id, b.kind, b.kind === 'avenant' ? d.avenant_type : null, eff, encrypt(JSON.stringify(d)), req.user.id);
+      const p = newParcours(req.user.company_id, b.kind, e.start_date);
+      const r = q.run('INSERT INTO contracts (company_id, employee_id, kind, avenant_type, effective_date, data_enc, created_by, parcours) VALUES (?,?,?,?,?,?,?,?)',
+        req.user.company_id, e.id, b.kind, b.kind === 'avenant' ? d.avenant_type : null, eff, encrypt(JSON.stringify(d)), req.user.id, p ? JSON.stringify(p) : null);
       audit(req, 'contrat.draft', { id: Number(r.lastInsertRowid), kind: b.kind, employee_id: e.id });
-      res.status(201).json({ id: Number(r.lastInsertRowid), warnings, info: v.info });
+      res.status(201).json({ id: Number(r.lastInsertRowid), employee_id: e.id, invite_url: invite, warnings, info: v.info });
     } catch (err) { next(err); }
   });
 
@@ -204,16 +360,21 @@ function register(app, ctx) {
     try {
       const c = contractOf(req);
       if (c.status !== 'draft') throw bad('Contrat déjà envoyé');
+      if (parcoursOf(c)?.waiting && !(req.body || {}).sans_mutuelle) throw bad('Contrat déjà signé : il attend le choix de mutuelle du salarié');
       if (OFFICIEL.includes(c.kind)) throw bad('Ce contrat se signe sur le formulaire officiel : déposez le document signé');
       if (!verifyPassword((req.body || {}).password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
       const d = dataOf(c), e = employeeOf(req, c.employee_id);
       const me = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id || -1);
       const signer = d.signataire || (me ? `${me.first_name} ${me.last_name}` : req.user.email);
       const at = new Date().toISOString();
-      const buf = await Logo.apply(req.user.company_id, await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { employerSigned: { name: signer, at }, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '', signatory: signer })));
-      const docId = storeDocument(req, e.id, c.kind === 'avenant' ? 'avenant' : 'contrat', c.effective_date.slice(0, 7), titleOf(c, d, e), buf);
-      q.run("UPDATE documents SET action = 'sign' WHERE id = ?", docId);
-      q.run("UPDATE contracts SET status = 'sent', document_id = ?, employer_signed_by = ?, employer_signed_at = ? WHERE id = ?", docId, req.user.id, at, c.id);
+      const p = parcoursOf(c);
+      // Mutuelle avant le contrat : le contrat signé par l'employeur attend l'adhésion ou la dispense du salarié
+      if (p && p.mutuelle === 'avant' && !mutuelleDone(e) && !(req.body || {}).sans_mutuelle) {
+        q.run('UPDATE contracts SET employer_signed_by = ?, employer_signed_at = ?, parcours = ? WHERE id = ?', req.user.id, at, JSON.stringify({ ...p, waiting: true, signer }), c.id);
+        audit(req, 'contrat.employer_sign', { id: c.id, waiting_mutuelle: true });
+        return res.json({ ok: true, waiting_mutuelle: true, has_account: Boolean(q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) });
+      }
+      const { docId, buf } = await release(c, signer, at, req);
       audit(req, 'contrat.employer_sign', { id: c.id, document_id: docId, sha256: sha256(buf) });
       res.json({ ok: true, document_id: docId });
     } catch (err) { next(err); }
@@ -231,7 +392,9 @@ function register(app, ctx) {
       const d = dataOf(c), e = employeeOf(req, c.employee_id);
       const docId = storeDocument(req, e.id, 'contrat', c.effective_date.slice(0, 7), titleOf(c, d, e), pdf);
       q.run("UPDATE contracts SET status = 'signed', document_id = ?, employer_signed_by = ?, employer_signed_at = datetime('now'), signed_at = datetime('now') WHERE id = ?", docId, req.user.id, c.id);
+      if (ALTERNANCE.includes(c.kind)) q.run("UPDATE documents SET folder = 'Alternance' WHERE id = ?", docId);
       applyDue(req.user.company_id);
+      await sendAfter(c.id);
       audit(req, 'contrat.officiel', { id: c.id, kind: c.kind, sha256: sha256(pdf) });
       res.json({ ok: true, document_id: docId });
     } catch (err) { next(err); }

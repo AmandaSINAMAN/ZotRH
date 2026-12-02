@@ -303,6 +303,8 @@ function register(app, ctx) {
       q.run("UPDATE mutuelle_requests SET status = 'submitted', document_id = ?, submitted_at = ?, proof_valid_until = ?, details_enc = ? WHERE id = ?", docId, signedAt, validUntil, encrypt(JSON.stringify(d)), r.id);
       q.run('UPDATE employees SET mutuelle = ?, mutuelle_proof = ? WHERE id = ?', r.kind === 'affiliation' ? 'adherent' : 'dispense', r.kind === 'affiliation' || !k.proof || r.proof_document_id ? 1 : 0, e.id);
       audit(req, `mutuelle.${r.kind}`, { request: r.id, case: r.dispense_case });
+      // Parcours d'embauche : le contrat en attente de la mutuelle part au salarié
+      for (const h of ctx.mutuelleHooks || []) Promise.resolve().then(() => h(e)).catch(() => {});
       res.json({ ok: true, document_id: docId, missing });
     } catch (err) { next(err); }
   });

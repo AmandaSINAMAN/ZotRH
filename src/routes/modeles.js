@@ -59,7 +59,7 @@ function register(app, ctx) {
 
   app.post('/api/modeles', auth, role('admin'), (req, res) => {
     const b = req.body || {};
-    const x = check(b.preset === 'reglement' ? { title: 'Règlement intérieur', action: 'ack', folder: 'Règlement et notes de service', body: M.REGLEMENT_INTERIEUR, ...b } : b);
+    const x = check(M.PRESETS[b.preset] ? { ...M.PRESETS[b.preset], ...b } : b);
     const r = q.run('INSERT INTO doc_templates (company_id, title, kind, body, action, folder, created_by) VALUES (?,?,?,?,?,?,?)',
       req.user.company_id, x.title, 'texte', x.body || '', x.action, x.folder, req.user.id);
     audit(req, 'modele.create', { id: Number(r.lastInsertRowid), preset: b.preset || null });
@@ -142,12 +142,25 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  /** Envoi d'un modèle à un salarié hors requête HTTP (parcours d'embauche). actor : { company_id, id }. */
+  async function sendTo(actor, templateId, e) {
+    const t = q.get('SELECT * FROM doc_templates WHERE id = ? AND company_id = ?', Number(templateId), actor.company_id);
+    if (!t) return null;
+    const buf = await produce(company(actor.company_id), t, e);
+    const docId = storeDocument({ user: { company_id: actor.company_id, id: actor.id, employee_id: null } }, e.id, 'modele', today().slice(0, 7), t.title, buf);
+    q.run('UPDATE documents SET action = ?, folder = ? WHERE id = ?', t.action === 'none' ? null : t.action, cleanFolder(t.folder) || "Documents de l'entreprise", docId);
+    q.run('INSERT INTO doc_template_sends (template_id, employee_id, document_id, sent_by) VALUES (?,?,?,?)', t.id, e.id, docId, actor.id);
+    return { document_id: docId, title: t.title, missing: buf.missing || [] };
+  }
+
   /** Suivi des envois : qui a signé ou lu. */
   app.get('/api/modeles/:id/suivi', auth, role('admin'), (req, res) => {
     const t = load(req, req.params.id);
     res.json(q.all(`SELECT s.sent_at, e.first_name, e.last_name, d.action, d.action_done_at, d.first_viewed_at FROM doc_template_sends s
       JOIN employees e ON e.id = s.employee_id LEFT JOIN documents d ON d.id = s.document_id WHERE s.template_id = ? ORDER BY s.sent_at DESC, e.last_name`, t.id));
   });
+
+  return { sendTo };
 }
 
 module.exports = { register, ACTIONS };

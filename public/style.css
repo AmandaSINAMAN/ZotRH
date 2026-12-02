@@ -713,3 +713,13 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .dropzone { border: 2px dashed var(--line); border-radius: 14px; padding: 22px; text-align: center; background: color-mix(in srgb, var(--bordeaux-soft) 25%, transparent); }
 .dropzone.over { border-color: var(--bordeaux); background: var(--bordeaux-soft); }
 .progress { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 10px 0 4px; } .progress > div { height: 100%; background: var(--foret, #1f4d3a); transition: width .2s; }
+
+/* Parcours d'embauche */
+.psteps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pstep { display: inline-flex; flex-direction: column; font-size: 12px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line, #dde3ea); background: var(--card, #fff); white-space: normal; max-width: 220px; }
+.pstep small { color: var(--muted, #6b7785); font-size: 11px; }
+.pstep.fait { border-color: #9fd8b4; background: rgba(46, 160, 90, .08); }
+.pstep.attente { border-color: #f0c674; background: rgba(240, 170, 40, .10); }
+.pstep.a_faire { border-color: #f2a3a3; background: rgba(220, 60, 60, .07); }
+.pstep.facultatif, .pstep.apres { opacity: .8; }
+.pbanner .btnlike { margin-top: 6px; display: inline-block; }

@@ -1874,7 +1874,8 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
-  modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
+  const mutuelleHooks = [];
+  const mdl = modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent });
   sec.register(app, { auth, role, audit, bad, HttpError });
@@ -1892,9 +1893,9 @@ function createApp(db, opts = {}) {
   const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
   materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
-  contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks });
+  contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks, mutuelleHooks, sendTemplate: mdl.sendTo });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
-  mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
+  mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });

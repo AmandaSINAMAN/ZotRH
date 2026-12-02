@@ -69,7 +69,10 @@ test('contrat : projet, signature employeur, signature salarié, fiche mise à j
   assert.equal((await ines('GET', '/api/documents')).data.length, 0, 'projet invisible du salarié');
 
   assert.equal((await admin('POST', `/api/contrats/${id}/send`, { password: 'faux' })).status, 401);
+  // Embauche : par défaut le contrat attend la mutuelle ; ici l'employeur l'envoie sans attendre
   r = await admin('POST', `/api/contrats/${id}/send`, { password: 'motdepasse123' });
+  assert.equal(r.data.waiting_mutuelle, true);
+  r = await admin('POST', `/api/contrats/${id}/send`, { password: 'motdepasse123', sans_mutuelle: true });
   assert.equal(r.status, 200);
   assert.equal((await admin('PUT', `/api/contrats/${id}`, { data })).status, 400, 'plus modifiable une fois envoyé');
   const docs = (await ines('GET', '/api/documents')).data;
