@@ -6,7 +6,7 @@ const R = require('../lib/reunion');
 const { keyParameters } = require('../lib/payroll');
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, clock } = ctx;
+  const { q, db, auth, role, audit, bad, clock, interviews } = ctx;
   const today = () => R.localDate(clock());
   db.exec(`CREATE TABLE IF NOT EXISTS salary_grid (
     id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -61,9 +61,10 @@ function register(app, ctx) {
   function calendarOf(companyId) {
     const n = headcountOf(companyId);
     const done = Object.fromEntries(q.all('SELECT key, done_date, note FROM company_obligations WHERE company_id = ?', companyId).map((r) => [r.key, { date: r.done_date, note: r.note }]));
-    const emps = q.all("SELECT id, first_name, last_name, start_date, contract_type FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0", companyId);
-    const last = Object.fromEntries(q.all("SELECT employee_id, MAX(COALESCE(period || '-01', substr(uploaded_at, 1, 10))) AS d FROM documents WHERE company_id = ? AND kind = 'entretien' GROUP BY employee_id", companyId).map((r) => [r.employee_id, r.d]));
-    return { headcount: n, items: O.calendar({ headcount: n, done, today: today(), entretiens: O.entretiensStatus(emps, last, today()) }) };
+    // Entretiens : échéancier des entretiens obligatoires (professionnel et état des lieux), selon les règles de l'entreprise
+    const sched = interviews ? interviews.scheduleOf(companyId).rows.filter((r) => ['pro', 'bilan6'].includes(r.rule_id)) : [];
+    const pick = (st) => sched.filter((r) => r.status === st).map((r) => ({ employee_id: r.employee_id, name: r.name, last: r.last_done, due: r.planned, rule: r.rule }));
+    return { headcount: n, items: O.calendar({ headcount: n, done, today: today(), entretiens: { overdue: pick('en_retard'), soon: pick('bientot') } }) };
   }
   app.get('/api/obligations', auth, role('admin'), (req, res) => res.json(calendarOf(req.user.company_id)));
   app.put('/api/obligations/:key', auth, role('admin'), (req, res) => {

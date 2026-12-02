@@ -83,13 +83,14 @@ const ROUTES = {
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
-  '#/suivi': { label: 'Suivi RH et Qualiopi', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/suivi': { label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
   '#/arrets': { label: 'Arrêts de travail', section: 'RH', roles: ['admin', 'manager'], view: viewArrets },
   '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
+  '#/entretiens': { label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
   '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
@@ -242,6 +243,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M15 9h5v8l-3-2h-6v-2"/>',
   '#/obligations': '<path d="M9 11l2 2 4-4"/><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
   '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   '#/appli': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
@@ -2146,7 +2148,7 @@ async function viewObligations(v) {
           <span><strong>${esc(x.title)}</strong> ${ST[x.status]}<small class="muted" style="display:block">${x.from > 1 ? `à partir de ${x.from} salariés` : 'dès le premier salarié'}${x.last ? ` · fait le ${fr(x.last)}` : ''}${x.due ? ` · prochaine échéance ${fr(x.due)}` : ''}${x.note ? ` · ${esc(x.note)}` : ''}</small></span>
           <span class="row" style="flex-shrink:0;gap:6px">${x.internal ? `<a class="btnlike ghost small" href="${x.internal}">Ouvrir</a>` : ''}${x.link ? `<a class="btnlike ghost small" href="${esc(x.link)}" target="_blank" rel="noopener">Site officiel</a>` : ''}${x.concerned && !x.auto && !x.perEmployee ? `<button type="button" class="ghost small" data-odone="${x.key}">${x.last ? 'Mettre à jour' : 'Marquer comme fait'}</button>` : ''}</span></div>
         <p class="small" style="margin:6px 0 0">${esc(x.text)}</p>
-        ${x.detail && x.detail.overdue.length ? `<p class="small warn-t" style="margin:6px 0 0">Entretiens en retard : ${x.detail.overdue.map((r) => `${esc(r.name)} (${r.last ? `dernier le ${fr(r.last)}` : `depuis l'entrée`})`).join(', ')}. Déposez le compte rendu dans le coffre-fort du salarié (type « Entretien professionnel ») pour le marquer comme fait.</p>` : ''}
+        ${x.detail && x.detail.overdue.length ? `<p class="small warn-t" style="margin:6px 0 0">Entretiens en retard : ${x.detail.overdue.map((r) => `${esc(r.name)} (${r.last ? `dernier le ${fr(r.last)}` : `depuis l'entrée`})`).join(', ')}. À suivre et marquer dans RH › Entretiens.</p>` : ''}
         ${x.detail && x.detail.soon.length ? `<p class="small muted" style="margin:4px 0 0">Dans les 3 mois : ${x.detail.soon.map((r) => `${esc(r.name)} (${fr(r.due)})`).join(', ')}.</p>` : ''}</div>`).join('')}</div></div>
     <div class="card"><h2>Grille des salaires minima ${g.idcc ? `(convention ${esc(g.idcc)})` : ''}</h2>
       <p class="small">Recopiez la grille de votre convention collective (texte en vigueur sur Légifrance ou sur le site de votre branche) : une ligne par niveau, au format <code>Niveau ; montant</code> ou <code>Niveau ; libellé ; montant</code>. Le niveau doit être écrit comme la « classification » des fiches salariés. ZotRH ne fournit pas ces montants : ils changent à chaque avenant.</p>
@@ -2173,6 +2175,78 @@ async function viewObligations(v) {
       ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.classification || '—')}</td><td class="num">${euros(Math.round(r.full_time * 100))}</td><td class="num">${euros(Math.round(r.floor * 100))}<small class="muted" style="display:block">${r.minimum && r.minimum.monthly >= (r.smic || 0) ? `niveau ${esc(r.minimum.level)}` : 'SMIC'}</small></td>
         <td>${r.issues.length ? r.issues.map((i) => `<small class="warn-t" style="display:block">${esc(i)}</small>`).join('') : '<span class="pill ok">conforme</span>'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun salaire de base renseigné.</td></tr>'}</tbody></table></div>`;
   }).catch((e) => { $('#grctl').innerHTML = `<p class="muted small">${esc(e.message)}</p>`; });
+}
+
+// ---------------- Entretiens planifiés ----------------
+let ENT_FILTER = { q: '', status: 'a_traiter', rule: '' };
+async function viewEntretiens(v) {
+  const d = await api('GET', '/api/entretiens');
+  const admin = ME.user.role === 'admin';
+  const ST = { en_retard: '<span class="pill bad">en retard</span>', bientot: '<span class="pill warn">dans les 30 jours</span>', a_venir: '<span class="pill">à venir</span>', fait: '<span class="pill ok">fait</span>' };
+  const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const rows = d.rows.filter((r) => (!ENT_FILTER.q || norm(`${r.name} ${r.site || ''}`).includes(norm(ENT_FILTER.q)))
+    && (!ENT_FILTER.rule || r.rule_id === ENT_FILTER.rule)
+    && (ENT_FILTER.status === 'tous' || (ENT_FILTER.status === 'a_traiter' ? ['en_retard', 'bientot'].includes(r.status) : r.status === ENT_FILTER.status)));
+  const count = (st) => d.rows.filter((r) => r.status === st).length;
+  v.innerHTML = `<h1>Entretiens</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">En retard</div><div class="kpi" style="color:${count('en_retard') ? 'var(--danger)' : 'var(--ok)'}">${count('en_retard')}</div></div>
+      <div class="card"><div class="muted small">Dans les 30 jours</div><div class="kpi">${count('bientot')}</div></div>
+      <div class="card"><div class="muted small">Réalisés</div><div class="kpi">${count('fait')}</div><div class="small muted">entretiens après l'entrée</div></div>
+    </div>
+    <div class="card"><div class="row filters">
+      <input id="enq" placeholder="Rechercher un salarié ou un site" value="${esc(ENT_FILTER.q)}" style="flex:1;min-width:200px">
+      <select id="enst" style="width:auto">${[['a_traiter', 'À traiter (en retard et 30 jours)'], ['en_retard', 'En retard'], ['bientot', 'Dans les 30 jours'], ['a_venir', 'À venir'], ['fait', 'Faits'], ['tous', 'Tous']].map(([k, l]) => `<option value="${k}" ${ENT_FILTER.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select id="enru" style="width:auto"><option value="">Tous les entretiens</option>${d.rules.map((r) => `<option value="${esc(r.id)}" ${ENT_FILTER.rule === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>
+      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Entretien</th><th>Prévu le</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(d.contracts[r.contract] || r.contract)}${r.site ? ` · ${esc(r.site)}` : ''}</small></td>
+        <td>${esc(r.label)}${r.last_done ? `<small class="muted" style="display:block">dernier le ${fr(r.last_done)}</small>` : ''}</td><td>${fr(r.planned)}</td><td>${ST[r.status]}${r.done_date ? ` <small class="muted">le ${fr(r.done_date)}</small>` : ''}</td>
+        <td>${r.status !== 'fait' ? `<button type="button" class="ghost small" data-endone="${r.employee_id}|${esc(r.rule_id)}|${r.seq}">Marquer comme fait</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun entretien pour ce filtre.</td></tr>'}</tbody></table></div>
+      <p class="small muted">Le compte rendu se rédige dans Suivi RH (fiche du salarié › « Compte rendu d'entretien ») et part à la signature dans son coffre-fort.</p></div>
+    ${admin ? `<div class="card"><details id="enrules"><summary><strong>Paramétrer les entretiens</strong> <small class="muted">rythmes et entretiens propres à l'entreprise</small></summary><div id="enrbox"></div></details></div>` : ''}`;
+  let t; $('#enq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { ENT_FILTER.q = ev.target.value; viewEntretiens(v).then(() => { const x = $('#enq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 250); });
+  $('#enst').addEventListener('change', (ev) => { ENT_FILTER.status = ev.target.value; viewEntretiens(v); });
+  $('#enru').addEventListener('change', (ev) => { ENT_FILTER.rule = ev.target.value; viewEntretiens(v); });
+  v.querySelectorAll('[data-endone]').forEach((b) => b.addEventListener('click', async () => {
+    const [employee_id, rule_id, seq] = b.dataset.endone.split('|');
+    const date = prompt("Date de l'entretien (JJ/MM/AAAA) :", fr(today())); if (!date) return;
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date.trim()); if (!m) { toast('Date au format JJ/MM/AAAA'); return; }
+    const note = prompt('Remarque (facultatif) :', '') || '';
+    try { await api('POST', '/api/entretiens/fait', { employee_id: Number(employee_id), rule_id, seq: Number(seq), date: `${m[3]}-${m[2]}-${m[1]}`, note }); toast('Entretien enregistré'); viewEntretiens(v); } catch (e) { toast(e.message); }
+  }));
+  if (admin) $('#enrules').addEventListener('toggle', () => { if ($('#enrules').open) entretiensRules($('#enrbox'), () => viewEntretiens(v)); }, { once: true });
+}
+
+async function entretiensRules(box, reload) {
+  const d = await api('GET', '/api/entretiens/regles');
+  let custom = d.rules.filter((r) => !r.legal);
+  const legal = d.rules.filter((r) => r.legal);
+  const offs = (r) => (r.offsets || []).map((o) => `${o.n} ${o.unit === 'semaine' ? 'semaines' : o.unit === 'jour' ? 'jours' : 'mois'}`).join(', ');
+  const render = () => {
+    box.innerHTML = `<h3>Entretiens obligatoires</h3>${legal.map((r) => `<div class="row small" style="gap:8px;margin:6px 0"><strong style="min-width:220px">${esc(r.name)}</strong>tous les <input type="number" min="1" max="${r.max_months}" data-legal="${r.id}" value="${r.every_months}" style="width:80px"> mois <span class="muted">(${esc(r.help)})</span></div>`).join('')}
+      <h3>Entretiens de l'entreprise</h3>
+      ${custom.map((r, i) => `<div class="enrule"><div class="grid">
+        <label>Nom<input data-cn="${i}" value="${esc(r.name)}"></label>
+        <label>Quand<select data-cm="${i}"><option value="entree" ${r.mode === 'entree' ? 'selected' : ''}>Après l'entrée (délais)</option><option value="recurrent" ${r.mode === 'recurrent' ? 'selected' : ''}>Régulier (tous les … mois)</option></select></label>
+        <label ${r.mode === 'recurrent' ? 'hidden' : ''}>Délais après l'entrée<input data-co="${i}" value="${esc(offs(r))}" placeholder="ex. 5 semaines, 10 semaines ou 1, 2, 3 mois"></label>
+        <label ${r.mode === 'recurrent' ? '' : 'hidden'}>Tous les (mois)<input type="number" min="1" max="120" data-ce="${i}" value="${r.every_months || ''}"></label>
+        <label ${r.mode === 'recurrent' ? 'hidden' : ''}>Pour les salariés entrés depuis le<input type="date" data-cf="${i}" value="${r.from_date || ''}"></label></div>
+        <div class="row small">Contrats : ${Object.entries(d.contracts).map(([k, l]) => `<label class="row small" style="margin:0 8px 0 0"><input type="checkbox" data-cc="${i}" value="${k}" ${r.contracts.includes(k) ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}
+        <button type="button" class="ghost small" data-cdel="${i}" style="margin-left:auto">Retirer</button></div></div>`).join('') || '<p class="muted small">Aucun entretien propre à l\'entreprise.</p>'}
+      <div class="row"><button type="button" class="ghost" id="enadd">Ajouter un entretien</button><button type="button" class="ghost" id="enex">Exemple : suivi des nouveaux contrats et des apprentis</button></div>
+      <button type="button" id="ensave" style="margin-top:10px">Enregistrer</button>`;
+    const read = () => { custom = custom.map((r, i) => ({ ...r, name: box.querySelector(`[data-cn="${i}"]`).value, mode: box.querySelector(`[data-cm="${i}"]`).value, offsets: undefined, offsets_text: box.querySelector(`[data-co="${i}"]`).value, every_months: box.querySelector(`[data-ce="${i}"]`).value, from_date: box.querySelector(`[data-cf="${i}"]`).value || undefined, contracts: [...box.querySelectorAll(`[data-cc="${i}"]:checked`)].map((c) => c.value) })); };
+    box.querySelectorAll('[data-cm]').forEach((s) => s.addEventListener('change', () => { read(); custom[Number(s.dataset.cm)].mode = s.value; render(); }));
+    box.querySelectorAll('[data-cdel]').forEach((b) => b.addEventListener('click', () => { read(); custom.splice(Number(b.dataset.cdel), 1); render(); }));
+    box.querySelector('#enadd').addEventListener('click', () => { read(); custom.push({ name: '', mode: 'entree', offsets: [], contracts: ['CDI', 'CDD'] }); render(); });
+    box.querySelector('#enex').addEventListener('click', () => { read(); custom.push({ name: 'Entretien de suivi du nouveau contrat', mode: 'entree', offsets: [{ n: 1, unit: 'mois' }, { n: 2, unit: 'mois' }, { n: 3, unit: 'mois' }], contracts: ['CDI', 'CDD'] }, { name: "Entretien de suivi de l'apprenti", mode: 'entree', offsets: [{ n: 5, unit: 'semaine' }, { n: 10, unit: 'semaine' }], contracts: ['APPRENTISSAGE', 'PRO'] }); render(); });
+    box.querySelector('#ensave').addEventListener('click', async () => {
+      read();
+      const legalCfg = Object.fromEntries(legal.map((r) => [r.id, { every_months: box.querySelector(`[data-legal="${r.id}"]`).value }]));
+      try { await api('PUT', '/api/entretiens/regles', { legal: legalCfg, custom }); toast('Entretiens enregistrés'); reload(); } catch (e) { toast(e.message); }
+    });
+  };
+  render();
 }
 
 // ---------------- Tableau de bord RH ----------------
@@ -2732,7 +2806,7 @@ const CL_STATUS = { ok: '<span class="pill ok">fait</span>', dispense: '<span cl
 const POLES = { pedagogie: 'Pédagogie', hors_pedagogie: 'Hors pédagogie' };
 let SUIVI_TAB = 'liste';
 async function viewSuivi(v, openId) {
-  const tabs = [['liste', 'Salariés'], ['qualiopi', 'Synthèse Qualiopi'], ['departs', 'Départs'], ['import', 'Importer l\'historique']];
+  const tabs = [['liste', 'Salariés'], ...(ME.company.qualiopi ? [['qualiopi', 'Synthèse Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
   v.innerHTML = `<h1>Suivi RH</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === SUIVI_TAB ? '' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div><div id="sv"></div>`;
   v.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { SUIVI_TAB = b.dataset.tab; viewSuivi(v); }));
   const box = $('#sv');
@@ -3347,6 +3421,7 @@ async function viewSettings(v) {
       <label id="pendl" ${c.period_end_day >= 31 ? 'hidden' : ''}>La période se termine le (jour du mois)<input type="number" min="1" max="28" name="period_end_day" value="${c.period_end_day >= 31 ? 25 : c.period_end_day}"></label>
       <label>Clôture des éléments variables (jour)<input type="number" min="1" max="28" name="variables_cutoff_day" value="${c.variables_cutoff_day}"></label>
       <label>Heures majorées à 25 % avant 50 %<input type="number" step="0.5" min="0" name="ot_tier1_hours" value="${c.ot_tier1_hours}"></label>
+      <label class="row small" style="flex-wrap:nowrap;align-items:flex-start;align-self:end"><input type="checkbox" name="qualiopi" ${c.qualiopi ? 'checked' : ''} style="width:auto;margin-top:3px"> <span>Suivi Qualiopi (organisme de formation certifié ou en cours de certification) : synthèse des preuves liées au personnel dans Suivi RH</span></label>
       <label>Géolocalisation au badgeage<select name="geoloc_mode">${[['required', 'Obligatoire'], ['optional', 'Facultative'], ['off', 'Désactivée']].map(([k, l]) => `<option value="${k}" ${k === c.geoloc_mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     </div><button type="submit">Enregistrer</button></form>
     <p class="notice">Avant d'activer la géolocalisation : informez chaque salarié par écrit, inscrivez le traitement au registre RGPD et consultez le CSE s'il existe. La position n'est lue qu'au moment du badgeage.</p></div>

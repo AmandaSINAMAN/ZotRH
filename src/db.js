@@ -749,6 +749,7 @@ function migrate(db) {
   add('users', 'totp_last_step', 'INTEGER');
   add('users', 'totp_recovery', 'TEXT'); // empreintes des codes de secours (JSON)
   add('companies', 'require_2fa', 'INTEGER NOT NULL DEFAULT 0'); // double authentification obligatoire pour les administrateurs
+  add('companies', 'qualiopi', 'INTEGER'); // suivi Qualiopi : activé (1), désactivé (0), par défaut selon la convention
   add('companies', 'logo_key', 'TEXT'); // logo de l'entreprise (fichier chiffré du coffre)
   add('companies', 'logo_mime', 'TEXT');
   add('companies', 'controls', 'TEXT'); // moteurs et contrôles choisis par l'entreprise (JSON)

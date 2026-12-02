@@ -63,7 +63,7 @@ const OBLIGATIONS = [
     text: 'Coordonnées de l\'inspection du travail et de la médecine du travail, consignes, harcèlement, égalité de rémunération… (suivi dans Communauté › Affichage).' },
   { key: 'registre', from: 1, title: 'Registre unique du personnel', internal: '#/registre', auto: true,
     text: 'Tenu à jour automatiquement par ZotRH à chaque entrée et sortie.' },
-  { key: 'entretiens', from: 1, title: 'Entretien professionnel tous les 2 ans, bilan à 6 ans', perEmployee: true,
+  { key: 'entretiens', from: 1, title: 'Entretiens professionnels (au plus tous les 2 ans) et état des lieux à 6 ans', perEmployee: true, internal: '#/entretiens',
     text: "Pour chaque salarié : un entretien professionnel tous les 2 ans (perspectives d'évolution, formation) et un état des lieux récapitulatif tous les 6 ans. À partir de 50 salariés, abondement du compte formation si le bilan n'est pas conforme.", link: 'https://travail-emploi.gouv.fr' },
   { key: 'cse', from: 11, title: 'Élections du comité social et économique (CSE)', every: 48,
     text: "Dès 11 salariés pendant 12 mois consécutifs : organiser les élections (ou établir un procès-verbal de carence), puis tous les 4 ans. Un référent harcèlement sexuel est désigné parmi les élus.", link: 'https://travail-emploi.gouv.fr' },

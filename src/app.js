@@ -47,6 +47,7 @@ const Logo = require('./lib/logo');
 const frais = require('./routes/frais');
 const modeles = require('./routes/modeles');
 const obligations = require('./routes/obligations');
+const entretiens = require('./routes/entretiens');
 const pushRoutes = require('./routes/push');
 const { distanceMeters } = require('./lib/geo');
 
@@ -228,6 +229,7 @@ function createApp(db, opts = {}) {
   function publicCompany(c, full) {
     const out = {
       id: c.id, name: c.name, siret: c.siret, geoloc_mode: c.geoloc_mode, require_2fa: Boolean(c.require_2fa),
+      qualiopi: c.qualiopi == null ? String(c.idcc) === '1516' : Boolean(c.qualiopi),
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
@@ -246,6 +248,7 @@ function createApp(db, opts = {}) {
   app.put('/api/company', auth, role('admin'), (req, res) => {
     const b = req.body || {};
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    if (b.qualiopi !== undefined) q.run('UPDATE companies SET qualiopi = ? WHERE id = ?', b.qualiopi ? 1 : 0, c.id);
     let ibanEnc = c.iban_enc;
     if (b.iban) {
       if (!isValidIban(b.iban)) throw bad('IBAN invalide');
@@ -1833,7 +1836,8 @@ function createApp(db, opts = {}) {
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
-  const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock });
+  const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
+  const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent });
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
