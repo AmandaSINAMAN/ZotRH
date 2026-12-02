@@ -222,7 +222,7 @@ async function setupChat() {
   if (!CHAT) return;
   const msgs = [];
   const btn = document.createElement('button');
-  btn.id = 'chatbtn'; btn.className = 'chatbtn'; btn.type = 'button'; btn.title = 'Assistant RH'; btn.setAttribute('aria-label', 'Ouvrir l\'assistant RH');
+  btn.id = 'chatbtn'; btn.className = 'chatbtn'; btn.type = 'button'; btn.title = 'Assistant RH (intelligence artificielle)'; btn.setAttribute('aria-label', 'Ouvrir l\'assistant RH');
   btn.innerHTML = ICO.chat;
   const box = document.createElement('section');
   box.className = 'chatbox card'; box.hidden = true; box.setAttribute('aria-label', 'Assistant RH');
@@ -230,7 +230,7 @@ async function setupChat() {
     <div class="chatlog" aria-live="polite"><p class="bot">Bonjour ${esc(ME.employee?.first_name || '')} ! Je peux vous renseigner sur vos congés, votre planning, vos heures, vos documents ou les règles de l'entreprise.</p>
     <div class="chips">${['Combien me reste-t-il de congés ?', 'Mon planning de la semaine', 'Ai-je un document à signer ?', 'Qui est absent cette semaine ?'].map((x) => `<button type="button" class="pill" data-s>${x}</button>`).join('')}</div></div>
     <form><input name="q" maxlength="1000" autocomplete="off" placeholder="Votre question…" required><button>Envoyer</button></form>
-    <p class="muted small">Vos questions sont traitées par Claude (Anthropic) et ne sont pas conservées. L'assistant ne voit que vos propres données et ne modifie rien.</p>`;
+    <p class="muted small">Vous échangez avec une <strong>intelligence artificielle</strong> (Claude, d'Anthropic), pas avec une personne. Ses réponses peuvent contenir des erreurs : pour toute décision, vérifiez auprès du service RH. Vos questions ne sont pas conservées par ZotRH ; l'assistant ne voit que vos propres données et ne modifie rien.</p>`;
   document.body.append(btn, box);
   const log = box.querySelector('.chatlog'), form = box.querySelector('form');
   const add = (cls, text) => { const p = document.createElement('p'); p.className = cls; p.textContent = text; log.append(p); log.scrollTop = log.scrollHeight; return p; };
