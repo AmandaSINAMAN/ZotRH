@@ -52,7 +52,7 @@ test('groupe de sociétés : RH commune, administrateurs par secteur, gérant en
   assert.equal((await fr('GET', '/api/companies/mine')).data.companies.length, 1);
   assert.deepEqual((await fr('GET', '/api/employees')).data.map((e) => e.last_name), ['Martin']);
   assert.equal((await fr('POST', '/api/session/company', { company_id: reunionId })).status, 403);
-  assert.equal((await fr('GET', '/api/group/overview')).status, 403);
+  { const o = await fr('GET', '/api/group/overview'); assert.equal(o.status, 200); assert.deepEqual(o.data.companies.map((c) => c.id), [franceId]); } // sa société seulement
 
   // Gérant : vue consolidée, aucun accès de gestion
   r = await rh('POST', '/api/group/access', { email: 'gerant@d.re', password: 'motdepasse-g', role: 'gerant' });

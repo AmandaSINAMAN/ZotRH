@@ -24,6 +24,7 @@ function register(app, ctx) {
       created_at TEXT NOT NULL DEFAULT (datetime('now')));`);
 
   const isOperator = (user) => {
+    if (process.env.ZOTRH_COMMERCE !== '1') return false;
     const list = String(process.env.ZOTRH_OPERATOR_EMAILS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
     if (list.length) return list.includes(String(user.email || '').toLowerCase());
     const first = q.get('SELECT owner_user_id FROM companies ORDER BY id LIMIT 1');

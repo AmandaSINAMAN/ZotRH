@@ -460,9 +460,18 @@ function register(app, ctx) {
    * les documents repris par import, ou tous les documents si demandé. Les documents signés
    * électroniquement sont des preuves et restent en place. Confirmation écrite obligatoire.
    */
+  // Documents importés avant que l'import ne les marque : retrouvés par l'historique (même salarié, même minute)
+  const markOld = (c) => q.run(`UPDATE documents SET imported = 1 WHERE company_id = ? AND imported = 0 AND (action IS NULL OR action_done_at IS NULL)
+    AND EXISTS (SELECT 1 FROM audit_log a WHERE a.company_id = documents.company_id AND a.action IN ('import.fichier', 'import.document', 'payslips.import', 'payslips.deposit')
+      AND (json_extract(a.detail, '$.employee_id') = documents.employee_id OR a.action LIKE 'payslips.%')
+      AND ABS(julianday(a.at) - julianday(documents.uploaded_at)) * 86400 <= 120)`, c);
   app.get('/api/import/documents', auth, role('admin'), (req, res) => {
     const c = req.user.company_id;
-    res.json({
+    markOld(c);
+    // Autres structures administrées par ce compte qui ont aussi des documents (suppression société par société)
+    const others = q.all(`SELECT co.id, co.name, (SELECT COUNT(*) FROM documents d WHERE d.company_id = co.id) AS n FROM memberships m JOIN companies co ON co.id = m.company_id
+      WHERE m.user_id = ? AND m.role = 'admin' AND co.id <> ?`, req.user.id, c).filter((x) => x.n > 0);
+    res.json({ company: q.get('SELECT name FROM companies WHERE id = ?', c)?.name, others,
       imported: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))', c, c).n,
       all: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', c).n,
       signed: q.get("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL", c).n,
@@ -472,11 +481,13 @@ function register(app, ctx) {
     const c = req.user.company_id;
     if (String(req.body?.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') throw bad('Tapez SUPPRIMER pour confirmer');
     const scope = req.body?.scope === 'tous' ? 'tous' : 'importes';
+    markOld(c);
     const docs = q.all(`SELECT id, storage_key, employee_id FROM documents WHERE company_id = ? AND NOT (action = 'sign' AND action_done_at IS NOT NULL)
       ${scope === 'tous' ? '' : 'AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))'}`, ...(scope === 'tous' ? [c] : [c, c]));
     const kept = q.get("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL", c).n;
     db.exec('BEGIN');
     try {
+      if (scope === 'tous') { try { q.run('DELETE FROM vault_folders WHERE company_id = ?', c); } catch { /* table absente */ } }
       for (const d of docs) {
         // Lignes du Suivi RH créées par l'import à partir de ce document (SST, entretien) : retirées avec lui
         q.run("DELETE FROM employee_records WHERE document_id = ? AND ((kind = 'training' AND category = 'sst') OR (kind = 'interview' AND category = 'professionnel'))", d.id);
@@ -487,7 +498,7 @@ function register(app, ctx) {
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     for (const d of docs) { try { fs.rmSync(vaultPath(d.storage_key), { force: true }); } catch { /* fichier déjà absent */ } }
     audit(req, 'import.purge', { scope, deleted: docs.length, kept_signed: kept });
-    res.json({ deleted: docs.length, kept_signed: scope === 'tous' ? kept : 0 });
+    res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', c).n });
   });
 
   app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {

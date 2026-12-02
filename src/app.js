@@ -80,6 +80,7 @@ const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const isPeriod = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
 
 function createApp(db, opts = {}) {
+  const commerce = () => process.env.ZOTRH_COMMERCE === '1';
   const fetchImpl = opts.fetchImpl || fetch;
   const clock = opts.now || (() => new Date());
   const app = express();
@@ -220,7 +221,7 @@ function createApp(db, opts = {}) {
       company: publicCompany(c, req.user.role === 'admin'),
       companies: q.all('SELECT m.company_id, m.role, co.name, co.region FROM memberships m JOIN companies co ON co.id = m.company_id WHERE m.user_id = ? ORDER BY co.region, co.name', req.user.id),
       group_viewer: Boolean(c.group_id && q.get('SELECT 1 FROM group_viewers WHERE user_id = ? AND group_id = ?', req.user.id, c.group_id)),
-      operator: Boolean(fz && fz.isOperator(req.user)),
+      operator: Boolean(fz && commerce() && fz.isOperator(req.user)), commerce: commerce(),
     });
   });
 
@@ -2067,6 +2068,8 @@ function createApp(db, opts = {}) {
   const swBody = fs.readFileSync(path.join(__dirname, 'sw-template.js'), 'utf8').replace('__VERSION__', swVersion);
   app.get('/sw.js', (req, res) => res.set('Content-Type', 'application/javascript; charset=utf-8').set('Cache-Control', 'no-cache').set('Service-Worker-Allowed', '/').send(swBody));
   app.get('/api/version', (req, res) => res.json({ version: swVersion }));
+  // Partie commerciale (page Tarifs, Espace fournisseur, Mon abonnement) : masquée tant que ZotRH n'est pas vendu
+  app.get(['/tarifs.html', '/tarifs.js'], (req, res, next) => (commerce() ? next() : res.redirect('/')));
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', setHeaders: (res, file) => { if (/\.(html|js|css|webmanifest)$/.test(file)) res.set('Cache-Control', 'no-cache'); } }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Ressource inconnue' }));
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

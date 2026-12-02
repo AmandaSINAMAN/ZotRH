@@ -1,5 +1,6 @@
 'use strict';
 process.env.ZOTRH_DATA_KEY = 'f9'.repeat(32);
+process.env.ZOTRH_COMMERCE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const T = require('../src/lib/tarifs');

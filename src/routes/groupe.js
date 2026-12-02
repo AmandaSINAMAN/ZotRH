@@ -94,8 +94,10 @@ function register(app, ctx) {
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('E-mail invalide');
     if (!['admin', 'manager', 'gerant'].includes(r)) throw bad('Rôle inconnu');
     const target = Number(company_id || req.user.company_id);
+    // Gérant : vue de pilotage en lecture seule, possible aussi pour une société seule (le « groupe » est alors cette société)
+    if (r === 'gerant' && !groupOf(req.user.company_id)) ensureGroup(req.user.company_id);
     const g = groupOf(req.user.company_id);
-    if (r === 'gerant') { if (!g) throw bad('Ajoutez d\'abord une deuxième société pour créer le groupe'); } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
+    if (r === 'gerant') { /* aucun droit de gestion donné */ } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
     if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
     db.exec('BEGIN');
@@ -164,7 +166,7 @@ function register(app, ctx) {
     if (viewer) companies = q.all('SELECT * FROM companies WHERE group_id = ? ORDER BY region, name', g.id);
     else {
       companies = q.all(`SELECT c.* FROM memberships m JOIN companies c ON c.id = m.company_id WHERE m.user_id = ? AND m.role = 'admin' ORDER BY c.region, c.name`, req.user.id);
-      if (companies.length < 2 && !viewer) throw new HttpError(403, 'Vue de groupe réservée au gérant et aux administrateurs de plusieurs sociétés');
+      if (!companies.length) throw new HttpError(403, 'Vue de groupe réservée au gérant et aux administrateurs de plusieurs sociétés');
     }
     const rows = companies.map(companyStats);
     const regions = {};

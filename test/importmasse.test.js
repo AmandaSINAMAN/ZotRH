@@ -25,7 +25,8 @@ async function docx(text) {
 test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, formats, doublons, fiche complétée ; inventaire du matériel', async (t) => {
   const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-imp-'));
   process.env.ZOTRH_VAULT = vault;
-  const server = createApp(openDb(':memory:'), { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
   t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
@@ -102,6 +103,9 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   assert.equal(zwr.results[0].filename, 'Visite médicale.pdf');
 
   // Remise à zéro : documents importés retirés (fichiers chiffrés compris), journal vidé, confirmation exigée
+  // Documents importés avec une ancienne version (pas encore marqués) : retrouvés par l'historique
+  db.prepare('UPDATE documents SET imported = 0').run();
+  db.exec('DELETE FROM import_log');
   const before = (await call('GET', '/api/import/documents')).data;
   assert.ok(before.imported >= 8, JSON.stringify(before));
   assert.equal((await call('POST', '/api/import/documents/supprimer', { scope: 'importes', confirm: 'oui' })).status, 400);
@@ -111,6 +115,9 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   assert.equal(after.imported, 0); assert.equal(after.all, before.all - before.imported);
   assert.equal((await call('GET', '/api/import/journal')).data.rows.length, 0);
   assert.ok(!(await call('GET', `/api/suivi/${K.id}`)).data.records.some((x) => x.category === 'sst'), 'SST repris du document retiré');
+  // « Tous les documents » : vide le coffre-fort (un document déposé à la main compris)
+  await call('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: 'SUPPRIMER' });
+  assert.equal((await call('GET', '/api/import/documents')).data.all, 0);
   // Réimport possible (plus de doublon)
   assert.equal((await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data.stored, true);
 

@@ -127,7 +127,7 @@ const ROUTES = {
   '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
-  '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
+  '#/groupe': { label: 'Groupe et gérant', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
@@ -3216,7 +3216,8 @@ async function bulkImportPanel(box, onDone) {
     const rb = box.querySelector('#brbox'); if (!rb) return;
     const c = await api('GET', '/api/import/documents').catch(() => null);
     if (!c) { rb.innerHTML = '<p class="muted">Indisponible.</p>'; return; }
-    rb.innerHTML = `<p>Le coffre-fort contient <strong>${c.all}</strong> document(s), dont <strong>${c.imported}</strong> repris par l'import${c.signed ? ` et <strong>${c.signed}</strong> signé(s) électroniquement (preuves conservées dans tous les cas)` : ''}.</p>
+    rb.innerHTML = `<p>Le coffre-fort de <strong>${esc(c.company || '')}</strong> contient <strong>${c.all}</strong> document(s), dont <strong>${c.imported}</strong> repris par import${c.signed ? ` et <strong>${c.signed}</strong> signé(s) électroniquement (preuves conservées dans tous les cas)` : ''}.</p>
+      ${c.others?.length ? `<div class="alert info">Vos autres structures ont aussi des documents : ${c.others.map((o) => `${esc(o.name)} (${o.n})`).join(', ')}. La suppression ne concerne que la structure affichée : changez de structure en haut du menu pour les traiter.</div>` : ''}
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="importes" checked style="width:auto"> Les documents importés seulement (${c.imported})</label>
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="tous" style="width:auto"> Tous les documents du coffre-fort (${c.all - c.signed}), y compris ceux importés avant le journal des imports</label>
       <p class="muted">Les fiches salariés, le Suivi RH saisi à la main et les paramètres ne sont pas touchés. Le journal des imports est remis à zéro. Cette suppression est définitive.</p>
@@ -3228,7 +3229,7 @@ async function bulkImportPanel(box, onDone) {
       go.disabled = true;
       try {
         const r = await api('POST', '/api/import/documents/supprimer', { scope, confirm: conf.value });
-        toast(`${r.deleted} document(s) supprimé(s)${r.kept_signed ? ` ; ${r.kept_signed} document(s) signé(s) conservé(s)` : ''}. Vous pouvez relancer l'import.`);
+        toast(`${r.deleted} document(s) supprimé(s).${r.remaining ? ` Il reste ${r.remaining} document(s)${r.kept_signed ? `, dont ${r.kept_signed} signé(s) (preuves)` : ''}${scope === 'importes' ? ' : choisissez « Tous les documents » pour les retirer aussi' : ''}.` : ' Le coffre-fort est vide : vous pouvez relancer l\'import.'}`);
         results.length = 0; render(); reset(); journal();
       } catch (e) { toast(e.message); go.disabled = false; }
     });
@@ -4711,7 +4712,7 @@ async function viewSettings(v) {
   twoFaCard($('#sec2fa')).catch(() => {});
   logoCard($('#logocard')).catch(() => {});
   mailCard($('#mailcard')).catch(() => {});
-  aboCard($('#abocard')).catch(() => {});
+  if (ME.commerce) aboCard($('#abocard')).catch(() => {}); else $('#abocard')?.remove();
   controlsCard($('#ctrlcard')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;
