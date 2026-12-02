@@ -1010,6 +1010,28 @@ function viewEbulletinInfo(v) {
 }
 
 // ---------------- Coffre-fort ----------------
+/** Affiche un PDF (Blob) page par page dans un conteneur, avec pdf.js (repli : lecteur du navigateur). */
+let PDFJS = null;
+async function renderPdfInto(container, blob, title = 'Document') {
+  try {
+    if (!PDFJS) { PDFJS = await import('/vendor/pdfjs/pdf.min.mjs'); PDFJS.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs'; }
+    const doc = await PDFJS.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+    container.innerHTML = '<div class="pdfpages"></div>';
+    const wrap = container.firstChild;
+    const width = Math.min(container.clientWidth || 800, 900) - 24;
+    for (let i = 1; i <= Math.min(doc.numPages, 40); i++) {
+      const page = await doc.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 }), scale = (width / vp1.width) * (window.devicePixelRatio || 1);
+      const vp = page.getViewport({ scale });
+      const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; c.style.width = `${width}px`; c.setAttribute('aria-label', `${title}, page ${i}`);
+      wrap.appendChild(c);
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    }
+    if (doc.numPages > 40) wrap.insertAdjacentHTML('beforeend', `<p class="small muted">${doc.numPages - 40} page(s) de plus : téléchargez le document pour tout voir.</p>`);
+  } catch {
+    container.innerHTML = `<iframe src="${URL.createObjectURL(blob)}" title="${esc(title)}"></iframe>`;
+  }
+}
 /** Aperçu d'un document dans ZotRH (PDF, image), sans le télécharger ; bouton de téléchargement disponible. */
 async function previewDoc(url, title = 'Document') {
   const box = document.createElement('div'); box.className = 'overlay viewer';
@@ -1026,7 +1048,7 @@ async function previewDoc(url, title = 'Document') {
     name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || title;
     const blob = await r.blob(); objUrl = URL.createObjectURL(blob);
     const body = box.querySelector('.viewer-body');
-    if (/pdf/.test(blob.type)) body.innerHTML = `<iframe src="${objUrl}#toolbar=1" title="${esc(title)}"></iframe>`;
+    if (/pdf/.test(blob.type)) await renderPdfInto(body, blob, title);
     else if (/^image\//.test(blob.type)) body.innerHTML = `<img src="${objUrl}" alt="${esc(title)}">`;
     else body.innerHTML = '<p class="small">Ce type de fichier (Word, Excel…) ne s\'affiche pas dans le navigateur : téléchargez-le pour l\'ouvrir.</p>';
   } catch (e) { box.querySelector('.viewer-body').innerHTML = `<p class="small">${esc(e.message)}</p>`; }
@@ -2492,33 +2514,95 @@ async function viewModeles(v) {
         <td><div class="acts">${t.kind === 'texte' ? `<button type="button" class="ghost small" data-med="${t.id}">Modifier</button>` : ''}<button type="button" class="ghost small" data-map="${t.id}">Aperçu</button><button type="button" class="small" data-msend="${t.id}">Envoyer</button>${t.sent ? `<button type="button" class="ghost small" data-msui="${t.id}">Suivi</button>` : ''}<button type="button" class="ghost small" data-mdel="${t.id}">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun modèle pour le moment.</td></tr>'}</tbody></table></div></div>`;
   const re = () => viewModeles(v);
   const editor = async (id) => {
-    const t = id ? await api('GET', `/api/modeles/${id}`) : { title: '', action: 'ack', folder: '', body: '', design: 'moderne' };
+    const t = id ? await api('GET', `/api/modeles/${id}`) : { title: '', action: 'ack', folder: '', html: '', design: 'moderne' };
     const box = document.createElement('div'); box.className = 'overlay';
-    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${id ? 'Modifier le modèle' : 'Nouveau modèle'}</h2><button type="button" class="ghost small" id="mex">Fermer</button></div>
-      <form id="mef"><div class="grid">
-        <label>Titre<input name="title" required maxlength="120" value="${esc(t.title)}" placeholder="ex. Note de service, Charte informatique"></label>
+    const PAL = ['#1f1a1a', '#6e1c2b', '#d32f2f', '#ef6c00', '#2e7d32', '#1565c0', '#6a1b9a', '#757575'];
+    const FLUO = ['#fff176', '#b9f6ca', '#ff80ab', '#80d8ff', '#ffd180'];
+    const tb = (cmd, label, title, val = '') => `<button type="button" class="tbtn" data-cmd="${cmd}" data-val="${esc(val)}" title="${esc(title)}">${label}</button>`;
+    box.innerHTML = `<div class="card dialog cv-dialog"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${id ? 'Modifier le modèle' : 'Nouveau modèle'}</h2>
+        <span class="row"><button type="button" class="ghost" id="meap">Aperçu PDF</button><button type="button" id="mesave">Enregistrer</button><button type="button" class="ghost small" id="mex">Fermer</button></span></div>
+      <form id="mef" class="cv-meta"><div class="grid">
+        <label>Titre<input name="title" required maxlength="120" value="${esc(t.title)}" placeholder="ex. Note de service"></label>
         <label>Envoi<select name="action">${Object.entries(d.actions).map(([k, l]) => `<option value="${k}" ${k === t.action ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <label>Dossier du coffre-fort<input name="folder" value="${esc(t.folder || '')}" placeholder="ex. Règlement et notes de service" data-allow-empty="1"></label></div>
-        <div class="small" style="margin:8px 0 4px"><strong>Mise en page</strong></div>
-        <div class="mdesigns">${Object.entries(d.designs).map(([k, dz]) => `<label class="mdesign"><input type="radio" name="design" value="${k}" ${(t.design || 'classique') === k ? 'checked' : ''}>${designThumb(dz, t.title || 'Titre')}<span>${esc(dz.label)}</span><small class="muted">${esc(dz.desc)}</small></label>`).join('')}</div>
-        <div class="small" style="margin:8px 0 4px">Insérer un champ : ${d.fields.map((f) => `<button type="button" class="chip" data-fld="${f.key}">${esc(f.label)}</button>`).join(' ')}</div>
-        <textarea name="body" id="mebody" rows="18" class="mebody" placeholder="Rédigez votre document…">${esc(t.body || '')}</textarea>
-        <p class="small muted">Mise en forme : « # » en début de ligne pour un titre, « ## » pour un sous-titre, « - » pour une liste, **texte** sur une ligne pour du gras. Les passages « [à compléter] » sont à remplacer avant l'envoi.</p>
-        <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="meap">Enregistrer et voir l'aperçu</button></div></form></div>`;
+        <div class="cv-designs">${Object.entries(d.designs).map(([k, dz]) => `<label class="mdesign small"><input type="radio" name="design" value="${k}" ${(t.design || 'classique') === k ? 'checked' : ''}>${designThumb(dz, '')}<span>${esc(dz.label)}</span></label>`).join('')}</div></form>
+      <div class="cv-toolbar" role="toolbar" aria-label="Mise en forme">
+        <select id="cvblock" title="Style de paragraphe"><option value="P">Paragraphe</option><option value="H2">Titre</option><option value="H3">Sous-titre</option></select>
+        <select id="cvfont" title="Police"><option value="">Police</option><option value="Helvetica">Sans (Helvetica)</option><option value="Times New Roman">Serif (Times)</option><option value="Courier New">Machine (Courier)</option></select>
+        <select id="cvsize" title="Taille"><option value="">Taille</option><option value="2">Petit</option><option value="3">Normal</option><option value="4">Moyen</option><option value="5">Grand</option><option value="6">Très grand</option><option value="7">Énorme</option></select>
+        <span class="tsep"></span>${tb('bold', '<b>G</b>', 'Gras (Ctrl+B)')}${tb('italic', '<i>I</i>', 'Italique (Ctrl+I)')}${tb('underline', '<u>S</u>', 'Souligné (Ctrl+U)')}
+        <span class="tsep"></span><span class="tgroup" title="Couleur du texte"><span class="tlab">A</span>${PAL.map((c) => `<button type="button" class="tswatch" data-cmd="foreColor" data-val="${c}" style="background:${c}" title="Couleur du texte"></button>`).join('')}<input type="color" id="cvcolor" value="#6e1c2b" title="Autre couleur"></span>
+        <span class="tgroup" title="Surligneur"><span class="tlab hl">ab</span>${FLUO.map((c) => `<button type="button" class="tswatch" data-cmd="hiliteColor" data-val="${c}" style="background:${c}" title="Surligner"></button>`).join('')}<button type="button" class="tbtn" data-cmd="hiliteColor" data-val="transparent" title="Retirer le surlignage">×</button></span>
+        <span class="tsep"></span>${tb('justifyLeft', '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg>', 'Aligner à gauche')}${tb('justifyCenter', '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 10h10M4 14h16M7 18h10"/></svg>', 'Centrer')}${tb('justifyRight', '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M10 10h10M4 14h16M10 18h10"/></svg>', 'Aligner à droite')}${tb('justifyFull', '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>', 'Justifier')}
+        <span class="tsep"></span>${tb('insertUnorderedList', '• Liste', 'Liste à puces')}${tb('insertOrderedList', '1. Liste', 'Liste numérotée')}${tb('insertHorizontalRule', '—', 'Ligne de séparation')}
+        <span class="tsep"></span>${tb('undo', 'Annuler', 'Annuler (Ctrl+Z)')}${tb('redo', 'Rétablir', 'Rétablir')}${tb('removeFormat', 'Effacer', 'Effacer la mise en forme')}
+      </div>
+      <div class="cv-fields small">Insérer un champ rempli pour chaque salarié : ${d.fields.map((f) => `<button type="button" class="chip" data-fld="${f.key}">${esc(f.label)}</button>`).join(' ')}</div>
+      <div class="cv-stage"><div class="cv-page" id="cvpage"><div class="cv-head" id="cvhead"></div><div class="cv-title" id="cvtitle"></div>
+        <div class="cv-body" id="cvbody" contenteditable="true" spellcheck="true">${t.html || '<p>Rédigez votre document…</p>'}</div></div></div>
+      <p class="small muted">Écrivez directement sur la page. Les champs comme {{prenom}} sont remplacés par les informations de chaque salarié à l'envoi ; un champ vide est signalé avant l'envoi. Le PDF reprend exactement cette mise en forme (polices, couleurs, surligneur, alignement).</p></div>`;
     document.body.appendChild(box);
-    const ta = box.querySelector('#mebody');
-    box.querySelectorAll('[data-fld]').forEach((b) => b.addEventListener('click', () => {
-      const ins = `{{${b.dataset.fld}}}`, s0 = ta.selectionStart, s1 = ta.selectionEnd;
-      ta.value = ta.value.slice(0, s0) + ins + ta.value.slice(s1); ta.focus(); ta.selectionStart = ta.selectionEnd = s0 + ins.length;
-    }));
+    const body = box.querySelector('#cvbody'), form = box.querySelector('#mef');
+    try { document.execCommand('styleWithCSS', false, true); document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* navigateur ancien */ }
+    const company = ME.company?.name || 'Entreprise';
+    const paint = () => {
+      const k = form.querySelector('[name=design]:checked')?.value || 'classique', dz = d.designs[k];
+      const c = `rgb(${dz.accent.map((x) => Math.round(x * 255)).join(',')})`;
+      const page = box.querySelector('#cvpage');
+      page.className = `cv-page cvd-${dz.header}${dz.font === 'times' ? ' cv-serif' : ''}`;
+      page.style.setProperty('--cv-accent', c);
+      page.style.setProperty('--cv-stripe', dz.stripe ? `rgb(${dz.stripe.map((x) => Math.round(x * 255)).join(',')})` : 'transparent');
+      box.querySelector('#cvhead').innerHTML = dz.header === 'minimal' ? `<small>${esc(company.toUpperCase())}</small>` : `<strong>${esc(company)}</strong>`;
+      box.querySelector('#cvtitle').textContent = form.title.value || 'Titre du document';
+    };
+    paint();
+    form.addEventListener('input', paint); form.addEventListener('change', paint);
+    let saved = null;
+    const keep = () => { const sel = window.getSelection(); if (sel.rangeCount && body.contains(sel.anchorNode)) saved = sel.getRangeAt(0).cloneRange(); };
+    const restore = () => { body.focus(); if (saved) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(saved); } };
+    body.addEventListener('keyup', keep); body.addEventListener('mouseup', keep); body.addEventListener('input', keep);
+    const exec = (cmd, val) => { restore(); try { document.execCommand(cmd, false, val || null); } catch { /* commande non prise en charge */ } keep(); };
+    box.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('mousedown', (ev) => { ev.preventDefault(); exec(b.dataset.cmd, b.dataset.val); }));
+    box.querySelector('#cvblock').addEventListener('change', (ev) => { exec('formatBlock', ev.target.value); });
+    box.querySelector('#cvfont').addEventListener('change', (ev) => { if (ev.target.value) exec('fontName', ev.target.value); ev.target.value = ''; });
+    box.querySelector('#cvsize').addEventListener('change', (ev) => { if (ev.target.value) exec('fontSize', ev.target.value); ev.target.value = ''; });
+    box.querySelector('#cvcolor').addEventListener('input', (ev) => exec('foreColor', ev.target.value));
+    box.querySelectorAll('[data-fld]').forEach((b) => b.addEventListener('mousedown', (ev) => { ev.preventDefault(); exec('insertText', `{{${b.dataset.fld}}}`); }));
+    body.addEventListener('paste', (ev) => { ev.preventDefault(); const txt = (ev.clipboardData || window.clipboardData).getData('text/plain'); document.execCommand('insertText', false, txt); });
     box.querySelector('#mex').addEventListener('click', () => { box.remove(); re(); });
     const save = async () => {
-      const x = formData(box.querySelector('#mef'));
-      if (id) await api('PUT', `/api/modeles/${id}`, x); else id = (await api('POST', '/api/modeles', x)).id;
+      if (!form.title.value.trim()) throw new Error('Donnez un titre au modèle');
+      const x = { ...formData(form), html: body.innerHTML };
+      if (!id) id = (await api('POST', '/api/modeles', { title: x.title, action: x.action, folder: x.folder, design: x.design, body: '' })).id;
+      await api('PUT', `/api/modeles/${id}`, x);
       return id;
     };
-    onSubmit(box.querySelector('#mef'), async () => { await save(); toast('Modèle enregistré'); box.remove(); re(); });
+    box.querySelector('#mesave').addEventListener('click', async () => { try { await save(); toast('Modèle enregistré'); } catch (e) { toast(e.message); } });
     box.querySelector('#meap').addEventListener('click', async () => { try { await save(); await openPdf(`/api/modeles/${id}/apercu.pdf`); } catch (e) { toast(e.message); } });
+  };
+  /** Galerie : aperçu d'un modèle avant de le créer, dans la mise en page choisie. */
+  const galleryPreview = (key) => {
+    const g = d.galerie[key];
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog cv-dialog"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(g.title)}</h2>
+        <span class="row"><button type="button" id="gpuse">Utiliser ce modèle</button><button type="button" class="ghost small" id="gpx">Fermer</button></span></div>
+      <p class="small muted">Choisissez une mise en page : l'aperçu se met à jour. Après « Utiliser ce modèle », vous pourrez tout modifier (texte, couleurs, polices…).</p>
+      <div class="cv-designs">${Object.entries(d.designs).map(([k, dz]) => `<label class="mdesign small"><input type="radio" name="gpd" value="${k}" ${g.design === k ? 'checked' : ''}>${designThumb(dz, '')}<span>${esc(dz.label)}</span></label>`).join('')}</div>
+      <div class="viewer-body gp-body"><p class="muted small">Chargement de l'aperçu…</p></div></div>`;
+    document.body.appendChild(box);
+    let url = null;
+    const show = async () => {
+      const dz = box.querySelector('[name=gpd]:checked').value;
+      try { const r = await fetch(`/api/modeles/preset/${key}/apercu.pdf?design=${dz}`); if (!r.ok) throw new Error('Aperçu impossible');
+        await renderPdfInto(box.querySelector('.gp-body'), await r.blob(), g.title); } catch (e) { box.querySelector('.gp-body').innerHTML = `<p class="small">${esc(e.message)}</p>`; }
+    };
+    box.querySelectorAll('[name=gpd]').forEach((r) => r.addEventListener('change', show));
+    box.querySelector('#gpx').addEventListener('click', () => { box.remove(); if (url) URL.revokeObjectURL(url); });
+    box.querySelector('#gpuse').addEventListener('click', async () => {
+      const r = await api('POST', '/api/modeles', { preset: key, design: box.querySelector('[name=gpd]:checked').value });
+      box.remove(); toast('Modèle créé : personnalisez-le puis enregistrez'); editor(r.id);
+    });
+    show();
   };
   const sender = (t) => {
     const box = document.createElement('div'); box.className = 'overlay';
@@ -2549,7 +2633,7 @@ async function viewModeles(v) {
   };
   $('#mnew').addEventListener('click', () => editor(null));
   if (MOD_OPEN) { const id = MOD_OPEN; MOD_OPEN = null; editor(id); }
-  v.querySelectorAll('[data-mgal]').forEach((b) => b.addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: b.dataset.mgal }); toast('Modèle créé : relisez-le et complétez les passages « [à compléter] »'); editor(r.id); }));
+  v.querySelectorAll('[data-mgal]').forEach((b) => b.addEventListener('click', () => galleryPreview(b.dataset.mgal)));
   v.querySelectorAll('[data-mpre]').forEach((b) => b.addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: b.dataset.mpre }); toast('Modèle créé : complétez les passages « [à compléter] »'); editor(r.id); }));
   $('#mri').addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: 'reglement' }); toast('Modèle de règlement intérieur créé : complétez les passages « [à compléter] »'); editor(r.id); });
   $('#mimp').addEventListener('change', async (ev) => {

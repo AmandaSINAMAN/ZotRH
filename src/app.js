@@ -2049,6 +2049,8 @@ function createApp(db, opts = {}) {
 
   // ---------- Fichiers statiques et erreurs ----------
   // Police de l'interface, servie par ZotRH lui-même (aucun appel à un service tiers)
+  // Afficheur PDF dans le navigateur (aperçus lisibles partout, y compris sur téléphone)
+  app.use('/vendor/pdfjs', express.static(path.join(__dirname, '..', 'node_modules', 'pdfjs-dist', 'legacy', 'build'), { maxAge: '30d' }));
   app.use('/fonts', express.static(path.join(__dirname, '..', 'node_modules', '@fontsource-variable', 'plus-jakarta-sans', 'files'), { maxAge: '30d', immutable: true }));
   // Service worker (application installable) : sa version suit le contenu de l'application,
   // une mise à jour du serveur est donc reçue automatiquement par les téléphones et ordinateurs.

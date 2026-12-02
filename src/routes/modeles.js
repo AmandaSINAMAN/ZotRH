@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const M = require('../lib/modeles');
+const Rich = require('../lib/richpdf');
 const Logo = require('../lib/logo');
 const R = require('../lib/reunion');
 const { encryptBuffer, decryptBuffer, token } = require('../lib/secret');
@@ -27,6 +28,7 @@ function register(app, ctx) {
     employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
     sent_by INTEGER, sent_at TEXT NOT NULL DEFAULT (datetime('now')));`);
   try { db.exec("ALTER TABLE doc_templates ADD COLUMN design TEXT NOT NULL DEFAULT 'classique'"); } catch { /* déjà présente */ }
+  try { db.exec('ALTER TABLE doc_templates ADD COLUMN html TEXT'); } catch { /* déjà présente : mise en forme riche (éditeur visuel) */ }
 
   const load = (req, id) => {
     const t = q.get('SELECT * FROM doc_templates WHERE id = ? AND company_id = ?', Number(id), req.user.company_id);
@@ -44,8 +46,9 @@ function register(app, ctx) {
     manager: e?.manager_id ? q.get('SELECT first_name, last_name FROM employees WHERE id = ?', e.manager_id) : null });
   async function produce(c, t, e, draft = false) {
     if (t.kind === 'fichier') return decryptBuffer(fs.readFileSync(vaultPath(t.file_key)));
-    const { text, missing } = M.fill(t.body, ctxOf(c, e));
-    const buf = await Logo.apply(c.id, await M.render({ title: t.title, text, company: c, draft, design: t.design }));
+    const rich = Boolean(t.html);
+    const { text, missing } = M.fill(rich ? t.html : t.body, ctxOf(c, e), { html: rich });
+    const buf = await Logo.apply(c.id, await M.render({ title: t.title, ...(rich ? { html: text } : { text }), company: c, draft, design: t.design }));
     return Object.assign(buf, { missing });
   }
 
@@ -58,7 +61,11 @@ function register(app, ctx) {
       designs: Object.fromEntries(Object.entries(M.DESIGNS).map(([k, d]) => [k, { label: d.label, desc: d.desc, accent: d.accent, header: d.header, stripe: d.stripe || null, font: d.font }])),
       galerie: Object.fromEntries(Object.entries(M.PRESETS).map(([k, x]) => [k, { title: x.title, action: x.action, design: x.design || 'classique' }])) });
   });
-  app.get('/api/modeles/:id', auth, role('admin'), (req, res) => { const t = load(req, req.params.id); res.json({ ...t, file_key: undefined }); });
+  app.get('/api/modeles/:id', auth, role('admin'), (req, res) => {
+    const t = load(req, req.params.id);
+    // L'éditeur visuel travaille en HTML : un modèle texte (ancien format ou modèle de départ) est converti à l'ouverture
+    res.json({ ...t, file_key: undefined, html: t.kind === 'texte' ? (t.html ? Rich.sanitize(t.html) : Rich.fromText(t.body)) : null });
+  });
 
   app.post('/api/modeles', auth, role('admin'), (req, res) => {
     const b = req.body || {};
@@ -70,8 +77,11 @@ function register(app, ctx) {
   });
   app.put('/api/modeles/:id', auth, role('admin'), (req, res) => {
     const t = load(req, req.params.id), x = check({ ...t, ...req.body });
-    q.run("UPDATE doc_templates SET title = ?, action = ?, folder = ?, body = COALESCE(?, body), design = ?, updated_at = datetime('now') WHERE id = ?",
-      x.title, x.action, x.folder, t.kind === 'texte' ? x.body ?? null : null, x.design, t.id);
+    const html = t.kind === 'texte' && req.body.html !== undefined ? Rich.sanitize(String(req.body.html || '')).slice(0, 120000) : undefined;
+    // Texte brut conservé à côté (recherche, compatibilité)
+    const plain = html !== undefined ? html.replace(/<\/(p|h[1-3]|li|div)>|<br>/g, '\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim() : null;
+    q.run("UPDATE doc_templates SET title = ?, action = ?, folder = ?, body = COALESCE(?, body), design = ?, html = COALESCE(?, html), updated_at = datetime('now') WHERE id = ?",
+      x.title, x.action, x.folder, t.kind === 'texte' ? (plain ?? x.body ?? null) : null, x.design, html ?? null, t.id);
     audit(req, 'modele.update', { id: t.id });
     res.json({ ok: true });
   });

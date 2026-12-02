@@ -5,6 +5,7 @@
 
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const JSZip = require('jszip');
+const Rich = require('./richpdf');
 
 const frDate = (d) => (d ? d.slice(0, 10).split('-').reverse().join('/') : '');
 const euros = (cents) => (cents == null ? '' : `${(cents / 100).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} €`);
@@ -34,14 +35,14 @@ const FIELDS = [
 ].map(([key, label, get]) => ({ key, label, get }));
 
 /** Remplace les champs {{cle}} ; un champ vide reste visible ([à compléter]) pour ne rien envoyer d'incomplet. */
-function fill(body, ctx) {
+function fill(body, ctx, { html = false } = {}) {
   const missing = new Set();
   const out = String(body || '').replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (m, k) => {
     const f = FIELDS.find((x) => x.key === k);
     if (!f) return m;
     const v = f.get(ctx);
     if (v == null || v === '') { missing.add(f.label); return '[à compléter]'; }
-    return String(v);
+    return html ? String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : String(v);
   });
   return { text: out, missing: [...missing] };
 }
@@ -63,7 +64,7 @@ const DESIGNS = {
  * PDF d'un modèle rempli. Mise en forme simple : « # » titre, « ## » sous-titre, « - » liste,
  * ligne entre ** ** en gras, ligne vide = nouveau paragraphe. design : clé de DESIGNS.
  */
-async function render({ title, text, company, draft = false, design = 'classique' }) {
+async function render({ title, text, html = null, company, draft = false, design = 'classique' }) {
   const D = DESIGNS[design] || DESIGNS.classique;
   const pdf = await PDFDocument.create();
   const times = D.font === 'times';
@@ -119,7 +120,11 @@ async function render({ title, text, company, draft = false, design = 'classique
     y -= 14;
     write(title, { bold: true, size: 15, color: accent }); y -= 6;
   }
-  for (const raw of String(text || '').split('\n')) {
+  // Mise en forme riche (éditeur visuel) : polices, couleurs, surligneur, alignement
+  if (html) {
+    y = await Rich.draw(Rich.toBlocks(Rich.sanitize(html)), { pdf, page: () => page, newPage, top: 780, y, L, R, accent, ink, safe, baseSize: times ? 11 : 10, baseFam: times ? 'serif' : 'sans' });
+  }
+  for (const raw of html ? [] : String(text || '').split('\n')) {
     const l = raw.trimEnd();
     if (!l.trim()) { y -= 6; continue; }
     if (/^#\s+/.test(l)) {
