@@ -86,4 +86,13 @@ async function readOrgchart(buffer, emps) {
   return { proposals: propose(found, width), not_found: emps.filter((e) => !found.some((f) => f.id === e.id)).map((e) => `${e.first_name} ${e.last_name}`) };
 }
 
-module.exports = { readOrgchart, locate, propose };
+/** Niveau déduit de l'intitulé de poste quand il n'a pas été choisi (couleurs de la légende). */
+function levelFromTitle(t) {
+  const x = String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\b(gerant|gerante|directeur|directrice|president|presidente|dirigeant|dirigeante|co-?gerant)\b/.test(x)) return 'direction';
+  if (/\b(responsable|manager|chef)\b/.test(x)) return 'responsable';
+  if (/\breferent/.test(x)) return 'referent';
+  return 'salarie';
+}
+
+module.exports = { readOrgchart, locate, propose, levelFromTitle };

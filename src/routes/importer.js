@@ -168,7 +168,14 @@ function register(app, ctx) {
             const ct = contractOf(cellText(pick(row, 'contract'))) || contractOf(cellText(endRaw)); if (ct) f.contract_type = ct;
             const h = Number(cellText(pick(row, 'hours')).replace(',', '.')); if (h > 0 && h <= 48) f.weekly_hours = h;
             const pole = key(cellText(pick(row, 'pole'))); if (pole) f.pole = pole.startsWith('hors') ? 'hors_pedagogie' : 'pedagogie';
-            const contact = cellText(pick(row, 'contact')); if (contact) f.personal_contact = contact.slice(0, 300);
+            // « Téléphone / Mail » : coordonnées pro (téléphone et adresse de l'entreprise) ; une adresse perso reste en contact personnel
+            const contact = cellText(pick(row, 'contact'));
+            if (contact) {
+              let rest = contact; const ph = (/(\+?\d[\d .-]{7,}\d)/.exec(rest) || [])[1]; if (ph) rest = rest.replace(ph, ' ');
+              const ml = (/[A-Za-z][^\s@;,/]*@[^\s@;,/]+\.[a-z]{2,}/i.exec(rest) || [])[0];
+              if (ml && !/@(gmail|hotmail|outlook|live|yahoo|icloud|me|orange|wanadoo|free|sfr|laposte|aol|gmx|protonmail)\./i.test(ml)) { f.email_pro = ml; if (ph) f.phone_pro = ph.trim(); }
+              else if (/\d{6}|@/.test(contact.replace(/\s/g, ''))) f.personal_contact = contact.slice(0, 300);
+            }
             const ben = cellText(pick(row, 'benefits')); if (ben) f.benefits = ben;
             const siret = cellText(pick(row, 'siret')).replace(/\.0+$/, '').replace(/\D/g, '');
             if (siret) {
@@ -247,7 +254,7 @@ function register(app, ctx) {
           if (p.start_unknown) insertRecord(c.id, id, { kind: 'note', category: 'import', title: "Date d'embauche à compléter (non indiquée dans le registre des départs)", status: null, date: null, due_date: null, details: null, document_id: null }, req.user.id);
         } else updated++;
         const allowed = ['job_title', 'department', 'site_id', 'contract_type', 'start_date', 'end_date', 'weekly_hours', 'mutuelle', 'pole', 'birth_date',
-          'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'overtime_note', 'recover_note', 'net_reference'];
+          'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'overtime_note', 'recover_note', 'net_reference', 'phone_pro', 'email_pro'];
         const keys = allowed.filter((k) => f[k] !== undefined);
         if (keys.length) q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => f[k]), id);
         if (p.departed && f.exit_date && f.exit_date <= today) q.run('UPDATE employees SET active = 0, end_date = COALESCE(end_date, ?) WHERE id = ?', f.exit_date, id);

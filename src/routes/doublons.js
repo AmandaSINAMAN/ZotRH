@@ -31,6 +31,23 @@ function register(app, ctx) {
     if (e.email_pro && !isMail(e.email_pro)) q.run('UPDATE employees SET email_pro = NULL WHERE id = ?', e.id);
   }
 
+  // Colonne « Téléphone / Mail » d'un tableau de suivi rangée dans « Contact personnel » : ce sont en général les
+  // coordonnées pro (adresse @entreprise). On les déplace vers le téléphone et l'e-mail pro quand ceux-ci sont vides.
+  const PUBLIC_MAIL = /@(gmail|hotmail|outlook|live|yahoo|icloud|me|orange|wanadoo|free|sfr|laposte|aol|gmx|protonmail)\./i;
+  for (const e of q.all("SELECT id, personal_contact, phone_pro, email_pro FROM employees WHERE personal_contact IS NOT NULL AND personal_contact <> ''")) {
+    let rest = String(e.personal_contact);
+    const phone = (/(\+?\d[\d .-]{7,}\d)/.exec(rest) || [])[1];
+    if (phone) rest = rest.replace(phone, ' ');
+    const mail = (/[A-Za-z][^\s@;,/]*@[^\s@;,/]+\.[a-z]{2,}/i.exec(rest) || [])[0];
+    if (!mail || PUBLIC_MAIL.test(mail)) continue; // adresse personnelle : on ne touche à rien
+    const upd = {};
+    if (!e.email_pro) upd.email_pro = mail;
+    if (phone && !e.phone_pro) upd.phone_pro = phone.trim();
+    if (!Object.keys(upd).length) continue;
+    const left = rest.replace(mail, ' ').replace(/[\s·/;,-]+/g, ' ').trim();
+    q.run(`UPDATE employees SET ${Object.keys(upd).map((k) => `${k} = ?`).join(', ')}, personal_contact = ? WHERE id = ?`, ...Object.values(upd), left || null, e.id);
+  }
+
   /** Saisie rapide des coordonnées professionnelles (annuaire). */
   app.post('/api/employees/coordonnees', auth, role('admin'), (req, res) => {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 1000) : [];

@@ -472,6 +472,7 @@ function register(app, ctx) {
   });
 
   // ---------- Organigramme ----------
+  const levelFromTitle = require('../lib/orgread').levelFromTitle;
   function orgNodes(req, forDownload) {
     const admin = req.user.role === 'admin';
     const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
@@ -484,7 +485,7 @@ function register(app, ctx) {
       const show = true;
       return {
         id: r.id, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, department: r.department,
-        site_id: r.site_id, site_name: r.site_name, org_level: r.org_level || 'salarie', manager_id: ids.has(r.manager_id) ? r.manager_id : null,
+        site_id: r.site_id, site_name: r.site_name, org_level: r.org_level || levelFromTitle(r.job_title), level_guessed: !r.org_level, manager_id: ids.has(r.manager_id) ? r.manager_id : null,
         phone: show ? r.phone_pro : null, email: show ? r.email_pro : null,
       };
     });

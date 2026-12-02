@@ -41,4 +41,16 @@ test('fiches en double fusionnées ; coordonnées « OK » nettoyées ; tableau 
   assert.equal(full[0].ordinateur.ref, 'S4N0CX00V25714D'); assert.match(full[0].contact, /0262/);
   const x = await fetch(`${base}/api/suivi/tableau.xlsx`, { headers: { Cookie: cookie } }); assert.equal(x.status, 200);
   assert.deepEqual(Object.keys(E.otherCell('à tout')).length, 6);
+  // Fiche récapitulative du matériel envoyée à signer : la signature confirme tous les objets
+  const f = (await call('POST', `/api/materiel/fiche/${dup.id}/envoyer`)).data;
+  assert.ok(f.document_id && f.items >= 3, JSON.stringify(f));
+  // Note RH mise à jour : l'ancienne version reste dans l'historique
+  const note = (await call('POST', `/api/suivi/${dup.id}/records`, { kind: 'note', category: 'suivi', title: 'Suivi', details: 'Ancien texte' })).data;
+  await call('PUT', `/api/suivi/records/${note.id}`, { details: 'Texte à jour' });
+  const h = (await call('GET', `/api/suivi/records/${note.id}/historique`)).data;
+  assert.equal(h.length, 1); assert.equal(h[0].details, 'Ancien texte');
+  assert.equal((await call('GET', `/api/suivi/${dup.id}`)).data.records.find((r) => r.id === note.id).versions, 1);
+  // Niveau d'organigramme déduit de l'intitulé quand il n'est pas choisi
+  const { levelFromTitle } = require('../src/lib/orgread');
+  assert.equal(levelFromTitle('Référente commerciale Ouest'), 'referent'); assert.equal(levelFromTitle('Assistante de direction'), 'salarie');
 });

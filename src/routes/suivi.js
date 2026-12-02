@@ -157,7 +157,8 @@ function register(app, ctx) {
     res.json({
       employee: { ...safe, etp: etp(e), site_name: site?.name, site_siret: site?.siret, manager: manager ? `${manager.first_name} ${manager.last_name}` : null },
       checklist: checklist(e, records, docs), interview: interviewStatus(e, records),
-      records: records.map((r) => (r.kind === 'training' ? { ...r, ...trainingState(r) } : r)),
+      records: (() => { const vc = new Map(); try { for (const x of q.all('SELECT record_id, COUNT(*) AS n FROM employee_record_versions WHERE record_id IN (SELECT id FROM employee_records WHERE employee_id = ?) GROUP BY record_id', e.id)) vc.set(x.record_id, x.n); } catch { /* table pas encore créée */ }
+        return records.map((r) => ({ ...(r.kind === 'training' ? { ...r, ...trainingState(r) } : r), versions: vc.get(r.id) || 0 })); })(),
       documents: docs, tools: tools(req.user.company_id), templates: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { label: t.label, sections: t.sections, action: t.action, legal: t.legal || null }])),
       labels: { trainings: TRAININGS, interviews: INTERVIEWS, checklist: CHECKLIST, exit_reasons: EXIT_REASONS },
       module_interviews: moduleInterviews(e.id), history: historyOf(e, records, docs),
@@ -187,7 +188,7 @@ function register(app, ctx) {
     return ev.filter((x) => x.date).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 300);
   }
 
-  const SUIVI_FIELDS = ['department', 'pole', 'birth_date', 'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'medical_visit_date'];
+  const SUIVI_FIELDS = ['department', 'pole', 'birth_date', 'personal_contact', 'phone_pro', 'email_pro', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'medical_visit_date'];
   app.put('/api/suivi/:id', auth, role('admin'), (req, res) => {
     const e = ownEmployee(req, req.params.id);
     const b = req.body || {};
@@ -235,9 +236,19 @@ function register(app, ctx) {
     if (!r) throw new HttpError(404, 'Élément introuvable');
     return r;
   };
+  // Historique des versions d'une note (mise à jour sans perdre l'ancien texte)
+  db.exec(`CREATE TABLE IF NOT EXISTS employee_record_versions (id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL REFERENCES employee_records(id) ON DELETE CASCADE,
+    title TEXT, details TEXT, status TEXT, date TEXT, changed_by INTEGER, changed_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  app.get('/api/suivi/records/:rid/historique', auth, role('admin'), (req, res) => {
+    const cur = ownRecord(req);
+    res.json(q.all(`SELECT v.title, v.details, v.status, v.date, v.changed_at, u.email AS changed_by FROM employee_record_versions v LEFT JOIN users u ON u.id = v.changed_by
+      WHERE v.record_id = ? ORDER BY v.id DESC`, cur.id));
+  });
   app.put('/api/suivi/records/:rid', auth, role('admin'), (req, res) => {
     const cur = ownRecord(req);
     const r = validRecord({ ...cur, ...req.body, kind: cur.kind });
+    if ((cur.title || '') !== (r.title || '') || (cur.details || '') !== (r.details || '') || (cur.status || '') !== (r.status || '') || (cur.date || '') !== (r.date || ''))
+      q.run('INSERT INTO employee_record_versions (record_id, title, details, status, date, changed_by) VALUES (?,?,?,?,?,?)', cur.id, cur.title, cur.details, cur.status, cur.date, req.user.id);
     q.run(`UPDATE employee_records SET title=?, category=?, status=?, date=?, due_date=?, details=?, document_id=?, updated_at=datetime('now') WHERE id=?`,
       r.title, r.category, r.status, r.date, r.due_date, r.details, r.document_id, cur.id);
     res.json(q.get('SELECT * FROM employee_records WHERE id = ?', cur.id));

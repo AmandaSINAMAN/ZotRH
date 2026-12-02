@@ -167,8 +167,9 @@ function register(app, ctx) {
   // Aperçu d'abord (apply absent), puis application. Les personnes sans règle applicable ne bougent pas.
   app.post('/api/orgchart/auto', auth, role('admin'), (req, res) => {
     const b = req.body || {};
-    const emps = q.all('SELECT id, first_name, last_name, department, site_id, org_level, manager_id FROM employees WHERE company_id = ? AND active = 1 AND hors_effectif = 0', req.user.company_id);
-    const lvl = (e) => e.org_level || 'salarie';
+    const emps = q.all("SELECT id, first_name, last_name, department, site_id, org_level, manager_id, job_title FROM employees WHERE company_id = ? AND active = 1 AND (hors_effectif = 0 OR org_level = 'direction')", req.user.company_id);
+    const fromTitle = require('../lib/orgread').levelFromTitle;
+    const lvl = (e) => e.org_level || fromTitle(e.job_title);
     const same = (a, x) => (a.department || '') === (x.department || '');
     const pick = (list, e) => list.find((x) => x.site_id === e.site_id) || (list.length === 1 ? list[0] : null);
     const direction = emps.filter((x) => lvl(x) === 'direction');

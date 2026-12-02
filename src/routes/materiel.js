@@ -88,8 +88,8 @@ function register(app, ctx) {
   }
   // Signature du bon de remise par le salarié : vaut accusé de réception
   if (signHooks) signHooks.push((doc) => {
-    const r = q.get("SELECT id, ack_at FROM employee_records WHERE remise_doc_id = ? AND kind = 'equipment'", doc.id);
-    if (r && !r.ack_at) q.run('UPDATE employee_records SET ack_at = ? WHERE id = ?', new Date().toISOString(), r.id);
+    // Un bon peut couvrir plusieurs objets (fiche récapitulative) : chacun est confirmé
+    q.run("UPDATE employee_records SET ack_at = ? WHERE remise_doc_id = ? AND kind = 'equipment' AND ack_at IS NULL", new Date().toISOString(), doc.id);
   });
 
   // ---------- Reprise d'un inventaire existant (Excel ou CSV) ----------
@@ -176,6 +176,22 @@ function register(app, ctx) {
       const docId = (req.body || {}).bon === false ? null : await sendBon(req, 'remise', q.get('SELECT * FROM employee_records WHERE id = ?', id), m.date || today());
       audit(req, 'materiel.remise', { employee_id: e.id, title: m.title, document_id: docId });
       res.status(201).json({ id, document_id: docId });
+    } catch (err) { next(err); }
+  });
+
+  // Fiche récapitulative de tout le matériel détenu, envoyée à signer : le salarié atteste avoir ce matériel
+  app.post('/api/materiel/fiche/:employeeId/envoyer', auth, role('admin'), async (req, res, next) => {
+    try {
+      const e = ownEmployee(req, req.params.employeeId);
+      const items = q.all("SELECT * FROM employee_records WHERE employee_id = ? AND kind = 'equipment' AND (status IS NULL OR status IN ('remis','a_restituer')) ORDER BY date, id", e.id);
+      if (!items.length) throw bad("Aucun matériel enregistré pour ce salarié : complétez d'abord « Qui a quoi » ou l'inventaire");
+      const date = today();
+      const buf = await renderBon('remise', req.user.company_id, e, items, date);
+      const docId = storeDocument(req, e.id, 'materiel', date.slice(0, 7), `Fiche de remise du matériel (${items.length} objet${items.length > 1 ? 's' : ''})`, buf);
+      q.run("UPDATE documents SET action = 'sign', folder = 'Matériel' WHERE id = ?", docId);
+      q.run(`UPDATE employee_records SET remise_doc_id = ? WHERE id IN (${items.map(() => '?').join(',')}) AND ack_at IS NULL`, docId, ...items.map((i) => i.id));
+      audit(req, 'materiel.fiche_envoyee', { employee_id: e.id, items: items.length, document_id: docId });
+      res.status(201).json({ document_id: docId, items: items.length });
     } catch (err) { next(err); }
   });
 
@@ -355,6 +371,15 @@ function register(app, ctx) {
     q.run(`INSERT INTO equipment_grid (employee_id, item, state, ref, note) VALUES (?,?,?,?,?)
       ON CONFLICT(employee_id, item) DO UPDATE SET state = excluded.state, ref = COALESCE(excluded.ref, equipment_grid.ref), note = COALESCE(excluded.note, equipment_grid.note), updated_at = datetime('now')`,
       Number(employee_id), item, state, str(ref || '', 80) || null, str(note || '', 200) || null);
+    // « Oui » : l'objet entre dans l'inventaire du salarié (pour la fiche de remise à signer)
+    if (state === 'oui') {
+      const it = itemsFor(req.user.company_id).find((x) => x.key === item);
+      const held = q.all("SELECT title, category FROM employee_records WHERE employee_id = ? AND kind = 'equipment' AND (status IS NULL OR status IN ('remis','a_restituer'))", Number(employee_id));
+      const has = Object.keys(E.fromRecords(held, [it])).includes(item) && E.fromRecords(held, [it])[item]?.state === 'oui';
+      const CAT = { souris: 'ecran', rehausseur: 'ecran', tapis: 'ecran', pochette: 'ecran', badge: 'badge', cle: 'badge', telephone: 'telephone', ordinateur: 'ordinateur' };
+      if (!has) q.run("INSERT INTO employee_records (company_id, employee_id, kind, category, title, status, date, created_by) VALUES (?,?,'equipment',?,?,'remis',?,?)",
+        req.user.company_id, Number(employee_id), CAT[item] || 'autre', it.label, today(), req.user.id);
+    }
     audit(req, 'materiel.tableau', { employee_id, item, state });
     res.json({ ok: true });
   });

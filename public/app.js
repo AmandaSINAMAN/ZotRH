@@ -4102,6 +4102,7 @@ const CL_STATUS = { ok: '<span class="pill ok">fait</span>', dispense: '<span cl
   a_faire: '<span class="pill warn">à faire</span>', non_concerne: '<span class="pill">non concerné</span>' };
 const POLES = { pedagogie: 'Pédagogie', hors_pedagogie: 'Hors pédagogie' };
 let SUIVI_TAB = 'liste';
+let SV_EXTRA = (() => { try { return localStorage.getItem('zotrh-sv-extra') === '1'; } catch { return false; } })();
 /** Qualiopi : les 32 indicateurs, statut, responsable, notes, preuves ; indicateurs RH mis à jour par ZotRH. */
 async function qualiopiRef(box) {
   if (!box) return;
@@ -4154,44 +4155,34 @@ async function qualiopiRef(box) {
 }
 
 async function viewSuivi(v, openId) {
-  const tabs = [['liste', 'Salariés'], ['tableau', 'Tableau complet'], ...(ME.company.qualiopi ? [['qualiopi', 'Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
+  const tabs = [['liste', 'Salariés'], ...(ME.company.qualiopi ? [['qualiopi', 'Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
   v.innerHTML = `<h1>Suivi RH</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === SUIVI_TAB ? '' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div><div id="sv"></div>`;
   v.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { SUIVI_TAB = b.dataset.tab; viewSuivi(v); }));
   const box = $('#sv');
   if (openId) return suiviDossier(v, box, openId);
+  if (SUIVI_TAB === 'tableau') SUIVI_TAB = 'liste';
   if (SUIVI_TAB === 'liste') {
-    const d = await api('GET', '/api/suivi');
-    box.innerHTML = `<div class="card"><div class="table-wrap"><table id="svtab">
-      <thead><tr><th>Salarié</th><th>Site</th><th>Service</th><th>Pôle</th><th>Contrat</th><th class="num">ETP</th><th>Intégration</th><th title="Entretien professionnel obligatoire tous les 2 ans (L6315-1) : dernier réalisé et prochaine échéance">Entretien professionnel</th><th class="num">Matériel</th><th class="num">Formations</th><th></th></tr></thead>
-      <tbody>${d.rows.map((r) => `<tr data-emp="${r.id}" data-type="${esc(r.contract_type || '')}" data-status="${r.interview.overdue || r.trainings_expired ? 'alerte' : r.checklist.done < r.checklist.total ? 'integration' : 'ok'}" data-name="${esc(`${r.last_name} ${r.first_name} ${r.job_title || ''} ${r.department || ''}`)}"><td><strong>${esc(r.last_name)}</strong> ${esc(r.first_name)}<small class="muted" style="display:block">${esc(r.job_title || '')}</small></td>
-        <td>${esc(r.site_name || '—')}</td><td>${esc(r.department || '—')}</td><td>${POLES[r.pole] || '—'}</td><td>${CONTRACTS[r.contract_type]}${r.end_date ? `<small class="muted" style="display:block">fin ${fr(r.end_date)}</small>` : ''}</td>
-        <td class="num">${num(r.etp)}</td>
-        <td><div class="bar" title="${r.checklist.done}/${r.checklist.total}"><span style="width:${Math.round(r.checklist.done / r.checklist.total * 100)}%"></span></div><small class="muted">${r.checklist.done}/${r.checklist.total}</small></td>
-        <td><small style="display:block">dernier : ${r.interview.last ? fr(r.interview.last) : 'aucun'}</small>${r.interview.overdue ? `<span class="pill bad">à faire${r.interview.last ? '' : ' (jamais réalisé)'}</span>` : `<small class="muted">prochain : ${fr(r.interview.next)}</small>`}</td>
-        <td class="num">${r.equipment}</td><td class="num">${r.trainings}${r.trainings_expired ? ` <span class="pill bad">${r.trainings_expired} à renouveler</span>` : ''}</td>
-        <td><button class="ghost small" data-open="${r.id}">Dossier</button></td></tr>`).join('') || '<tr><td colspan="11" class="muted">Aucun salarié</td></tr>'}</tbody></table></div>
-      <p class="notice">Intégration : contrat, visite médicale, mutuelle, droit à l'image, règlement intérieur, fiche de poste, signature du gérant, bulletin électronique. Entretien professionnel tous les 2 ans (art. L6315-1), état des lieux à 6 ans.</p></div>`;
-    box.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => viewSuivi(v, b.dataset.open)));
-    tableFilters($('#svtab'), { name: 'suivi', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { alerte: 'Entretien en retard ou formation à renouveler', integration: 'Intégration incomplète', ok: 'À jour' }, period: false });
-  } else if (SUIVI_TAB === 'tableau') {
     const rows = await api('GET', '/api/suivi/tableau');
     const ST = { ok: ['ok', 'OK'], a_faire: ['bad', 'À faire'], dispense: ['', 'Dispense'], justificatif: ['warn', 'Justificatif'], a_discuter: ['warn', 'À discuter'], refus: ['', 'Refus'], non_concerne: ['', 'Non concerné'], papier: ['', 'Papier'], en_cours: ['warn', 'En cours'] };
     const st = (k) => { const [c, l] = ST[k] || ['', k || '—']; return `<span class="pill ${c}">${esc(l)}</span>`; };
     const eq = (x) => (!x ? '—' : `${x.state === 'oui' ? '<span class="pill ok">Oui</span>' : x.state === 'demande' ? '<span class="pill warn">Demandé</span>' : x.state === 'perso' ? '<span class="pill">Perso</span>' : x.state === 'non' ? 'Non' : esc(x.note || x.state)}${x.ref ? `<small class="muted" style="display:block">${esc(x.ref)}</small>` : ''}`);
-    const H = ['Département', 'Intitulé de poste', 'Nom et prénom', 'SIRET affilié', 'Rémunération nette', 'Bon essence / frais km', "Date d'embauche", 'Fin de contrat', 'Date de naissance', 'Téléphone / mail', 'Téléphone', 'Ordinateur', 'Autre matériel pro', 'Heures sup', 'Heures à rattraper', 'Médecine du travail', 'Mutuelle', "Droit à l'image", 'Règlement intérieur', 'Fiche de poste', 'Signature gérant', 'Discipline et suivi', 'Remarque', 'Type de contrat', 'Heures hebdo', 'ETP', 'Pôle', 'Entretien professionnel'];
-    box.innerHTML = `<div class="card"><p class="small muted">Les mêmes colonnes que votre tableau de suivi, à jour en temps réel. Cliquez sur un nom pour ouvrir le dossier du salarié (commentaires, historique, entretiens). Faites défiler vers la droite.</p>
+    const X = SV_EXTRA;
+    const H = ['Département', 'Intitulé de poste', 'Nom et prénom', 'SIRET affilié', 'Rémunération nette', 'Bon essence / frais km', "Date d'embauche", 'Fin de contrat', 'Date de naissance', 'Téléphone / mail', ...(X ? ['Téléphone', 'Ordinateur', 'Autre matériel pro', 'Heures sup', 'Heures à rattraper'] : []), 'Médecine du travail', 'Mutuelle', "Droit à l'image", 'Règlement intérieur', 'Fiche de poste', ...(X ? ['Signature gérant', 'Discipline et suivi', 'Remarque'] : []), 'Type de contrat', 'Heures hebdo', 'ETP', 'Pôle', 'Entretien professionnel'];
+    box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><p class="small muted" style="margin:0">Les colonnes de votre tableau de suivi, à jour en temps réel. Cliquez sur un nom pour ouvrir son dossier (informations, intégration, matériel, entretiens, notes, documents). Faites défiler vers la droite.</p>
+      <label class="row small" style="gap:6px;white-space:nowrap"><input type="checkbox" id="svx" ${X ? 'checked' : ''} style="width:auto"> Matériel, heures, discipline et remarques</label></div>
       <div class="table-wrap sticky1"><table id="svfull" class="svfull"><thead><tr>${H.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>
       ${rows.map((r) => `<tr data-emp="${r.id}" data-name="${esc(`${r.name} ${r.job_title || ''} ${r.department || ''}`)}"><td>${esc(r.department || '—')}</td><td>${esc(r.job_title || '—')}</td><td><a href="#" data-open="${r.id}"><strong>${esc(r.name)}</strong></a></td>
         <td>${esc(r.siret || '—')}${r.site ? `<small class="muted" style="display:block">${esc(r.site)}</small>` : ''}</td>
         <td>${r.net ? (r.net.amount != null ? `${num(r.net.amount)} €<small class="muted" style="display:block">${monthLabel(r.net.period)}</small>` : esc(r.net.text)) : '—'}</td><td>${esc(r.benefits || '—')}</td>
         <td>${fr(r.start_date) || '—'}</td><td>${fr(r.end_date) || '—'}</td><td>${fr(r.birth_date) || '—'}</td><td style="white-space:normal;min-width:160px">${esc(r.contact || '—')}</td>
-        <td>${eq(r.telephone)}</td><td>${eq(r.ordinateur)}</td><td style="white-space:normal;min-width:160px">${esc(r.autre || '—')}</td><td>${esc(r.overtime || '—')}</td><td>${esc(r.recover || '—')}</td>
-        <td>${st(r.checklist.medecine)}</td><td>${r.mutuelle === 'adherent' ? st('ok') : r.mutuelle === 'dispense' ? st('dispense') : st('a_faire')}</td><td>${st(r.checklist.droit_image)}</td><td>${st(r.checklist.reglement)}</td><td>${st(r.checklist.fiche_poste)}</td><td>${st(r.checklist.signature_gerant)}</td>
-        <td style="white-space:normal;min-width:200px"><small>${esc(r.discipline || '—')}</small></td><td style="white-space:normal;min-width:200px"><small>${esc(r.remark || '—')}</small></td>
+        ${X ? `<td>${eq(r.telephone)}</td><td>${eq(r.ordinateur)}</td><td style="white-space:normal;min-width:160px">${esc(r.autre || '—')}</td><td>${esc(r.overtime || '—')}</td><td>${esc(r.recover || '—')}</td>` : ''}
+        <td>${st(r.checklist.medecine)}</td><td>${r.mutuelle === 'adherent' ? st('ok') : r.mutuelle === 'dispense' ? st('dispense') : st('a_faire')}</td><td>${st(r.checklist.droit_image)}</td><td>${st(r.checklist.reglement)}</td><td>${st(r.checklist.fiche_poste)}</td>${X ? `<td>${st(r.checklist.signature_gerant)}</td>
+        <td style="white-space:normal;min-width:200px"><small>${esc(r.discipline || '—')}</small></td><td style="white-space:normal;min-width:200px"><small>${esc(r.remark || '—')}</small></td>` : ''}
         <td>${esc(CONTRACTS[r.contract_type] || r.contract_type || '—')}</td><td class="num">${r.weekly_hours ?? '—'}</td><td class="num">${num(r.etp)}</td><td>${POLES[r.pole] || '—'}</td>
         <td><small style="display:block">dernier : ${r.interview.last ? fr(r.interview.last) : 'aucun'}</small><small class="${r.interview.overdue ? 'warn-t' : 'muted'}">${r.interview.overdue ? 'à faire' : `prochain : ${fr(r.interview.next)}`}</small></td></tr>`).join('')}</tbody></table></div>
       <div class="row"><a class="btnlike ghost small" href="/api/suivi/tableau.xlsx">Exporter en Excel</a></div></div>`;
     box.querySelectorAll('[data-open]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); viewSuivi(v, a.dataset.open); }));
+    $('#svx').addEventListener('change', (ev) => { SV_EXTRA = ev.target.checked; try { localStorage.setItem('zotrh-sv-extra', SV_EXTRA ? '1' : ''); } catch { /* */ } viewSuivi(v); });
     tableFilters($('#svfull'), { name: 'suivi-full', period: false });
   } else if (SUIVI_TAB === 'qualiopi') {
     const d = await api('GET', '/api/qualiopi');
@@ -4262,6 +4253,7 @@ async function viewSuivi(v, openId) {
   }
 }
 
+let DOSSIER_TAB = 'infos';
 async function suiviDossier(v, box, id) {
   const d = await api('GET', `/api/suivi/${id}`);
   const e = d.employee, L = d.labels;
@@ -4276,61 +4268,137 @@ async function suiviDossier(v, box, id) {
   const recForm = (kind, fields) => `<form class="recf grid" data-kind="${kind}">${fields}<div><button type="submit">Ajouter</button></div></form>`;
   box.innerHTML = `<div class="card row" style="justify-content:space-between"><div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
       <span class="small muted">${esc(e.job_title || '')} · ${esc(e.department || 'service ?')} · ${CONTRACTS[e.contract_type]} depuis le ${fr(e.start_date)}${e.end_date ? ` jusqu'au ${fr(e.end_date)}` : ''} · ${num(e.etp)} ETP${e.site_name ? ` · ${esc(e.site_name)}${e.site_siret ? ` (SIRET ${esc(e.site_siret)})` : ''}` : ''}${e.manager ? ` · responsable : ${esc(e.manager)}` : ''}</span></div>
-      <button class="ghost" id="back">← Retour</button></div>
-    <div class="grid2">
+      <span class="row"><button type="button" class="ghost" id="dprep" title="Synthèse imprimable pour un entretien individuel ou un point : notes, remarques, discipline, entretiens, formations, matériel">Préparer un entretien / point</button><button class="ghost" id="back">← Retour</button></span></div>
+    <div class="tabs dtabs">${[['infos', 'Informations'], ['integ', 'Intégration'], ['materiel', 'Matériel et accès'], ['formations', 'Formations'], ['entretiens', 'Entretiens'], ['notes', 'Notes et suivi'], ['documents', 'Documents'], ['depart', 'Départ']].map(([k, l]) => `<button type="button" class="btnlike small ${DOSSIER_TAB === k ? '' : 'ghost'}" data-dt="${k}">${l}</button>`).join('')}</div>
+    <section class="dsec" data-ds="infos" ${DOSSIER_TAB === 'infos' ? '' : 'hidden'}>
     <div class="card"><h2>Informations de suivi</h2><form id="sif" class="grid">
       <label>Service<input name="department" value="${esc(e.department || '')}" data-allow-empty="1"></label>
       <label>Pôle<select name="pole"><option value="">—</option>${Object.entries(POLES).map(([k, l]) => `<option value="${k}" ${k === e.pole ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Date de naissance<input type="date" name="birth_date" value="${esc(e.birth_date || '')}" data-allow-empty="1"></label>
-      <label>Contact personnel<input name="personal_contact" value="${esc(e.personal_contact || '')}" data-allow-empty="1"></label>
+      <label>Téléphone pro <small class="muted">(annuaire)</small><input name="phone_pro" value="${esc(e.phone_pro || '')}" inputmode="tel" data-allow-empty="1"></label>
+      <label>E-mail pro <small class="muted">(annuaire)</small><input type="email" name="email_pro" value="${esc(e.email_pro || '')}" data-allow-empty="1"></label>
+      <label>Contact personnel <small class="muted">(RH seulement)</small><input name="personal_contact" value="${esc(e.personal_contact || '')}" data-allow-empty="1" placeholder="Téléphone et e-mail personnels"></label>
       <label>Visite médicale (date)<input type="date" name="medical_visit_date" value="${esc(e.medical_visit_date || '')}" data-allow-empty="1"></label>
       <label>Droit à l'image<select name="image_rights"><option value="">—</option>${[['ok', 'Accepté'], ['refus', 'Refusé'], ['a_discuter', 'À discuter']].map(([k, l]) => `<option value="${k}" ${k === e.image_rights ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label style="grid-column:1/-1">Avantages (carte essence, véhicule, frais…)<input name="benefits" value="${esc(e.benefits || '')}" data-allow-empty="1"></label>
       <div><button type="submit">Enregistrer</button></div></form></div>
+    </section>
+    <section class="dsec" data-ds="integ" ${DOSSIER_TAB === 'integ' ? '' : 'hidden'}>
     <div class="card"><h2>Intégration et conformité (${d.checklist.done}/${d.checklist.total})</h2>
       ${Object.entries(d.checklist.items).map(([k, st]) => `<div class="absent"><span>${esc(L.checklist[k] || k)}</span><span>${CL_STATUS[st] || esc(st)}
         ${['contrat', 'medecine', 'reglement', 'fiche_poste', 'signature_gerant'].includes(k) && st !== 'ok' ? `<button class="ghost small" data-cl="${k}">Marquer fait</button>` : ''}</span></div>`).join('')}
       <p class="small muted">Les étapes passent à « fait » automatiquement quand le document signé est déposé dans le coffre-fort.</p></div>
-    </div>
-    <div class="card"><h2>Matériel remis <a class="small" href="#/materiel" style="font-weight:400">inventaire complet et fiche de remise ›</a></h2>${rec('equipment').map((r) => `<div class="absent"><span>${esc(r.title)}${r.date ? ` <small class="muted">remis le ${fr(r.date)}</small>` : ''}</span><span>
+    </section>
+    <section class="dsec" data-ds="materiel" ${DOSSIER_TAB === 'materiel' ? '' : 'hidden'}>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Matériel remis</h2><span class="row"><button type="button" class="small" id="dfiche">Envoyer la fiche à signer</button><a class="btnlike ghost small" href="#/materiel">Qui a quoi ›</a></span></div><p class="small muted">La fiche récapitulative liste tout le matériel ci-dessous ; en la signant dans son coffre-fort, le salarié atteste l'avoir reçu.</p>${rec('equipment').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong>${r.ref ? ` <small class="muted">n° ${esc(r.ref)}</small>` : ''}${r.date ? ` <small class="muted">· remis le ${fr(r.date)}</small>` : ''}${r.ack_at ? ' <span class="pill ok">signé</span>' : r.remise_doc_id ? ' <span class="pill warn">fiche à signer</span>' : ''}</span><span>
         <select data-rs="${r.id}">${[['remis', 'Remis'], ['a_restituer', 'À restituer'], ['restitue', 'Restitué']].map(([k, l]) => `<option value="${k}" ${k === (r.status || 'remis') ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="ghost small" data-rd="${r.id}">Supprimer</button></span></div>`).join('') || '<p class="muted small">Aucun matériel enregistré.</p>'}
       ${recForm('equipment', `<label>Matériel<input name="title" required placeholder="Ordinateur portable n°12, téléphone, badge, clés…"></label><label>Remis le<input type="date" name="date" value="${today()}"></label><input type="hidden" name="status" value="remis">`)}</div>
     <div class="card"><h2>Accès aux outils</h2><div class="tools">${tools.map((t) => { const r = access[t]; const st = r?.status || 'non_attribue';
       return `<button type="button" class="tool ${st}" data-tool="${esc(t)}" data-rid="${r?.id || ''}" data-st="${st}">${esc(t)}<small>${{ ouvert: 'ouvert', a_fermer: 'à fermer', ferme: 'fermé', non_attribue: '—' }[st] || esc(st)}</small></button>`; }).join('')}</div>
       <p class="small muted">Cliquez pour passer : — → ouvert → fermé. Au départ, les accès ouverts passent « à fermer ».</p></div>
-    <div class="grid2">
+    </section>
+    <section class="dsec" data-ds="formations" ${DOSSIER_TAB === 'formations' ? '' : 'hidden'}>
     <div class="card"><h2>Formations et compétences</h2>${rec('training').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong> <small class="muted">${esc(L.trainings[r.category]?.label || '')}${r.date ? ` · ${fr(r.date)}` : ''}</small>${r.details && r.details !== r.title ? `<small class="muted" style="display:block">${esc(r.details)}</small>` : ''}</span>
         <span>${r.due ? `<span class="pill ${r.expired ? 'bad' : r.soon ? 'warn' : 'ok'}">${r.expired ? 'à renouveler' : 'valable'} jusqu'au ${fr(r.due)}</span>` : ''} <button class="ghost small" data-rd="${r.id}">×</button></span></div>`).join('') || '<p class="muted small">Aucune formation enregistrée.</p>'}
       ${recForm('training', `<label>Type<select name="category">${Object.entries(L.trainings).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
         <label>Intitulé<input name="title" required></label><label>Date<input type="date" name="date"></label><label>Organisme / remarque<input name="details"></label>`)}</div>
-    <div class="card"><h2>Journal du salarié</h2><p class="small muted">Commentaires de suivi et historique complet (embauche, entretiens, formations, matériel, documents, absences, arrêts), du plus récent au plus ancien.</p>
-      ${recForm('note', `<input type="hidden" name="category" value="commentaire"><input type="hidden" name="title" value="Commentaire"><label style="grid-column:1/-1">Ajouter un commentaire<textarea name="details" rows="2" required placeholder="Point fait avec la salariée, à relancer le…"></textarea></label><label>Date<input type="date" name="date" value="${today()}"></label>`)}
-      <div class="journal">${(d.history || []).slice(0, 40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}${h.details && h.details !== h.text ? `<small class="muted" style="display:block;white-space:pre-line">${esc(h.details)}</small>` : ''}</span></div>`).join('') || '<p class="muted small">Rien pour le moment.</p>'}
-      ${(d.history || []).length > 40 ? `<details><summary class="small">Voir tout l'historique (${d.history.length})</summary>${d.history.slice(40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}</span></div>`).join('')}</details>` : ''}</div></div>
+    </section>
+    <section class="dsec" data-ds="entretiens" ${DOSSIER_TAB === 'entretiens' ? '' : 'hidden'}>
     <div class="card"><h2>Entretiens</h2><p class="small ${d.interview.overdue ? 'bad-t' : 'muted'}">Prochain entretien professionnel : ${fr(d.interview.next)}${d.interview.overdue ? ' (en retard)' : ''}${d.interview.bilan6_due ? ` · état des lieux à 6 ans le ${fr(d.interview.bilan6_due)}` : ''}</p>
       ${(d.module_interviews || []).map((i) => `<div class="absent"><span><strong>${esc(i.name)}</strong> <small class="muted">${fr(i.done_date)} · module Entretiens</small>${i.note ? `<small class="muted" style="display:block;white-space:pre-line">${esc(i.note)}</small>` : ''}</span></div>`).join('')}
       ${rec('interview').map((r) => `<div class="absent"><span><strong>${esc(L.interviews[r.category] || r.title)}</strong> <small class="muted">${fr(r.date)}</small> ${docBadge(r)}${r.details ? `<small class="muted" style="display:block;white-space:pre-line">${esc(r.details)}</small>` : ''}</span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucun entretien enregistré.</p>'}
       ${recForm('interview', `<label>Type<select name="category">${Object.entries(L.interviews).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label>Date<input type="date" name="date" required value="${today()}"></label>
         <label style="grid-column:1/-1">Compte rendu (souhaits d'évolution, formations envisagées…)<textarea name="details" rows="2"></textarea></label><input type="hidden" name="title" value="Entretien">`)}</div>
-    </div>
-    <div class="card"><h2>Générer un document à signer</h2>
+    </section>
+    <section class="dsec" data-ds="notes" ${DOSSIER_TAB === 'notes' ? '' : 'hidden'}>
+    <div class="card"><h2>Notes RH et discipline <small class="muted">(visibles du seul service RH)</small></h2>
+      <p class="small muted">Chaque note se met à jour avec « Modifier » : seule la dernière version s'affiche, les anciennes restent dans « Historique ».</p>
+      ${rec('note').filter((r) => r.category !== 'commentaire').map((r) => `<div class="note-item" data-nid="${r.id}"><div class="row" style="justify-content:space-between;align-items:flex-start"><span><strong>${esc(r.title)}</strong>${r.date ? ` <small class="muted">${fr(r.date)}</small>` : ''} ${docBadge(r)}${r.updated_at && r.versions ? ` <small class="muted">· mis à jour le ${fr(String(r.updated_at).slice(0, 10))}</small>` : ''}</span>
+        <span class="vacts"><button type="button" class="ghost small" data-nedit="${r.id}">Modifier</button>${r.versions ? `<button type="button" class="ghost small" data-nhist="${r.id}">Historique (${r.versions})</button>` : ''}<button type="button" class="ghost small" data-rd="${r.id}">Supprimer</button></span></div>
+        ${r.details ? `<div class="note-body ${String(r.details).length > 400 ? 'clamp' : ''}">${esc(r.details)}</div>${String(r.details).length > 400 ? '<button type="button" class="linklike small" data-nmore>Lire tout</button>' : ''}` : ''}<div class="nhist"></div></div>`).join('') || '<p class="muted small">Aucune note.</p>'}
+      <details><summary class="small"><strong>Ajouter une note</strong></summary>${recForm('note', `<label>Objet<select name="category"><option value="suivi">Point de suivi</option><option value="remarque">Remarque</option><option value="felicitations">Félicitations</option><option value="rappel">Rappel à l'ordre</option><option value="avertissement">Avertissement</option><option value="autre">Autre</option></select></label>
+        <label>Titre<input name="title" required></label><label>Date<input type="date" name="date" value="${today()}"></label><label style="grid-column:1/-1">Détail<textarea name="details" rows="3"></textarea></label>`)}</details></div>
+    <div class="card"><h2>Journal du salarié</h2><p class="small muted">Commentaires de suivi et historique complet (embauche, entretiens, formations, matériel, documents, absences, arrêts), du plus récent au plus ancien.</p>
+      ${recForm('note', `<input type="hidden" name="category" value="commentaire"><input type="hidden" name="title" value="Commentaire"><label style="grid-column:1/-1">Ajouter un commentaire<textarea name="details" rows="2" required placeholder="Point fait avec la salariée, à relancer le…"></textarea></label><label>Date<input type="date" name="date" value="${today()}"></label>`)}
+      <div class="journal">${(d.history || []).slice(0, 40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}${h.details && h.details !== h.text ? `<small class="muted" style="display:block;white-space:pre-line">${esc(h.details)}</small>` : ''}</span></div>`).join('') || '<p class="muted small">Rien pour le moment.</p>'}
+      ${(d.history || []).length > 40 ? `<details><summary class="small">Voir tout l'historique (${d.history.length})</summary>${d.history.slice(40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}</span></div>`).join('')}</details>` : ''}</div></div>
+    </section>
+    <section class="dsec" data-ds="documents" ${DOSSIER_TAB === 'documents' ? '' : 'hidden'}>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Envoyer un document à ${esc(e.first_name)}</h2><a class="btnlike ghost small" href="#/modeles">Galerie et éditeur de modèles ›</a></div>
+      <p class="small muted">Vos modèles de documents (mis en page comme dans l'éditeur) sont remplis avec les informations de ${esc(e.first_name)}. Aperçu, puis envoi dans son coffre-fort : à signer, à lire ou pour information.</p>
+      <div id="dmodeles" class="muted small">Chargement…</div></div>
+    <div class="card"><h2>Documents du coffre-fort (${d.documents.length})</h2>${d.documents.map((x) => `<div class="absent"><span>${esc(x.title)}</span><small class="muted">${esc(x.kind)} · ${fr(x.uploaded_at)}${x.action ? (x.action_done_at ? ' · signé' : ' · en attente de signature') : ''}</small></div>`).join('') || '<p class="muted small">Aucun document. Importez-les en lot dans l\'onglet « Importer l\'historique ».</p>'}</div>
+    <details class="card"><summary><strong>Comptes rendus guidés</strong> <small class="muted">entretien professionnel, entretien annuel, convocation, avertissement… : ZotRH rédige à partir de vos réponses</small></summary>
       <p class="small muted">ZotRH rédige le document à partir de vos réponses, le dépose dans le coffre-fort du salarié et lui demande de le signer (entretiens) ou d'en accuser réception (courriers). La preuve (date, heure, empreinte du document) est conservée.</p>
       <form id="genf"><div class="grid"><label>Document<select name="template" id="gentpl">${Object.entries(d.templates).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
         <label>Date<input type="date" name="date" required value="${today()}"></label></div><div id="gensec"></div>
-        <button type="submit">Générer et envoyer au salarié</button></form></div>
-    <div class="card"><h2>Notes RH et discipline <small class="muted">(visibles du seul service RH)</small></h2>${rec('note').map((r) => `<div class="absent"><span><strong>${esc(r.title)}</strong>${r.date ? ` <small class="muted">${fr(r.date)}</small>` : ''} ${docBadge(r)}<small class="muted" style="display:block;white-space:pre-line">${esc(r.details || '')}</small></span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucune note.</p>'}
-      ${recForm('note', `<label>Objet<select name="category"><option value="suivi">Point de suivi</option><option value="felicitations">Félicitations</option><option value="rappel">Rappel à l'ordre</option><option value="avertissement">Avertissement</option><option value="autre">Autre</option></select></label>
-        <label>Titre<input name="title" required></label><label>Date<input type="date" name="date" value="${today()}"></label><label style="grid-column:1/-1">Détail<textarea name="details" rows="2"></textarea></label>`)}</div>
-    <div class="card"><h2>Documents du coffre-fort (${d.documents.length})</h2>${d.documents.map((x) => `<div class="absent"><span>${esc(x.title)}</span><small class="muted">${esc(x.kind)} · ${fr(x.uploaded_at)}${x.action ? (x.action_done_at ? ' · signé' : ' · en attente de signature') : ''}</small></div>`).join('') || '<p class="muted small">Aucun document. Importez-les en lot dans l\'onglet « Importer l\'historique ».</p>'}</div>
+        <button type="submit">Générer et envoyer au salarié</button></form></details>
+    </section>
+    <section class="dsec" data-ds="depart" ${DOSSIER_TAB === 'depart' ? '' : 'hidden'}>
     <div class="card"><h2>Départ</h2>${e.exit_date ? `<p>Départ le <strong>${fr(e.exit_date)}</strong> — ${esc(e.exit_reason || '')}</p>${e.exit_notes ? `<p class="small muted">${esc(e.exit_notes)}</p>` : ''}
       ${rec('checklist').filter((r) => r.category === 'fin_contrat').map((r) => `<div class="absent"><span>${esc(r.title)}</span>${r.status === 'ok' ? CL_STATUS.ok : `<button class="ghost small" data-done="${r.id}">Marquer fait</button>`}</div>`).join('')}`
     : `<form id="depf" class="grid"><label>Date de départ<input type="date" name="exit_date" required></label>
       <label>Motif<select name="exit_reason">${L.exit_reasons.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
       <label style="grid-column:1/-1">Commentaire<input name="exit_notes" placeholder="Matériel remis, entretien de départ…"></label>
-      <div><button type="submit" class="danger">Enregistrer le départ</button></div></form><p class="small muted">Le matériel passe « à restituer », les accès « à fermer », et la liste des documents de fin de contrat est créée.</p>`}</div>`;
+      <div><button type="submit" class="danger">Enregistrer le départ</button></div></form><p class="small muted">Le matériel passe « à restituer », les accès « à fermer », et la liste des documents de fin de contrat est créée.</p>`}</div>
+    </section>`;
   const reload = () => suiviDossier(v, box, id);
   $('#back').addEventListener('click', () => viewSuivi(v));
+  box.querySelectorAll('[data-dt]').forEach((b) => b.addEventListener('click', () => {
+    DOSSIER_TAB = b.dataset.dt;
+    box.querySelectorAll('[data-dt]').forEach((x) => x.classList.toggle('ghost', x !== b));
+    box.querySelectorAll('.dsec').forEach((x) => { x.hidden = x.dataset.ds !== DOSSIER_TAB; });
+  }));
+  $('#dfiche')?.addEventListener('click', async () => { try { const r = await api('POST', `/api/materiel/fiche/${id}/envoyer`); toast(`Fiche envoyée à signer (${r.items} objet(s))`); reload(); } catch (err) { toast(err.message); } });
+  box.querySelectorAll('[data-nmore]').forEach((b) => b.addEventListener('click', () => { b.previousElementSibling.classList.remove('clamp'); b.remove(); }));
+  box.querySelectorAll('[data-nedit]').forEach((b) => b.addEventListener('click', () => {
+    const r = d.records.find((x) => x.id === Number(b.dataset.nedit)), item = b.closest('.note-item');
+    item.querySelector('.nhist').innerHTML = `<form class="grid nform"><label>Titre<input name="title" value="${esc(r.title || '')}" required></label><label>Date<input type="date" name="date" value="${r.date || today()}"></label>
+      <label style="grid-column:1/-1">Texte à jour <small class="muted">(l'ancienne version est gardée dans l'historique)</small><textarea name="details" rows="6">${esc(r.details || '')}</textarea></label>
+      <div class="row"><button type="submit">Enregistrer la mise à jour</button><button type="button" class="ghost" data-ncancel>Annuler</button></div></form>`;
+    item.querySelector('[data-ncancel]').addEventListener('click', () => { item.querySelector('.nhist').innerHTML = ''; });
+    onSubmit(item.querySelector('.nform'), async (x) => { await api('PUT', `/api/suivi/records/${r.id}`, x); toast('Note mise à jour'); reload(); });
+  }));
+  box.querySelectorAll('[data-nhist]').forEach((b) => b.addEventListener('click', async () => {
+    const zone = b.closest('.note-item').querySelector('.nhist');
+    if (zone.innerHTML) { zone.innerHTML = ''; return; }
+    const h = await api('GET', `/api/suivi/records/${b.dataset.nhist}/historique`);
+    zone.innerHTML = `<div class="note-versions">${h.map((x) => `<div><small class="muted">Version remplacée le ${dateTime(x.changed_at + 'Z')}${x.changed_by ? ` par ${esc(x.changed_by)}` : ''}</small><strong style="display:block">${esc(x.title || '')}${x.date ? ` <small class="muted">${fr(x.date)}</small>` : ''}</strong><div class="note-body">${esc(x.details || '')}</div></div>`).join('')}</div>`;
+  }));
+  // Modèles de documents : aperçu et envoi à ce salarié
+  (async () => {
+    const zone = $('#dmodeles'); if (!zone) return;
+    const m = await api('GET', '/api/modeles').catch(() => null);
+    if (!m) { zone.textContent = 'Indisponible.'; return; }
+    const ACT = { sign: 'à signer', ack: 'à lire', none: 'pour information' };
+    zone.innerHTML = `${m.templates.length ? m.templates.map((t) => `<div class="absent"><span><strong>${esc(t.title)}</strong> <small class="muted">${esc(ACT[t.action] || '')}</small></span><span class="vacts"><button type="button" class="ghost small" data-dmprev="${t.id}">Aperçu</button><button type="button" class="small" data-dmsend="${t.id}">Envoyer</button></span></div>`).join('')
+      : '<p class="small">Aucun modèle pour le moment.</p>'}
+      <details><summary class="small"><strong>Partir d'un modèle de la galerie</strong></summary><div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">${Object.entries(m.galerie).map(([k, g]) => `<button type="button" class="ghost small" data-dmgal="${k}">${esc(g.title)}</button>`).join('')}</div>
+      <p class="small muted">Le modèle est ajouté à vos modèles (modifiable dans l'éditeur), puis vous pouvez l'envoyer.</p></details>`;
+    zone.querySelectorAll('[data-dmprev]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/modeles/${b.dataset.dmprev}/apercu.pdf?employee_id=${id}`, 'Aperçu')));
+    zone.querySelectorAll('[data-dmsend]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`Envoyer ce document dans le coffre-fort de ${e.first_name} ?`)) return;
+      try { await api('POST', `/api/modeles/${b.dataset.dmsend}/envoyer`, { employee_ids: [id] }); toast('Document envoyé'); reload(); } catch (err) { toast(err.message); }
+    }));
+    zone.querySelectorAll('[data-dmgal]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', '/api/modeles', { preset: b.dataset.dmgal }); toast('Modèle ajouté à vos modèles'); DOSSIER_TAB = 'documents'; reload(); } catch (err) { toast(err.message); } }));
+  })();
+  // Synthèse imprimable pour un entretien individuel ou un point salarié
+  $('#dprep').addEventListener('click', () => {
+    const notesAll = d.records.filter((r) => r.kind === 'note');
+    const w = window.open('', '_blank'); if (!w) { toast('Autorisez les fenêtres pour imprimer'); return; }
+    const sec = (t, body) => (body ? `<h2>${esc(t)}</h2>${body}` : '');
+    w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Synthèse ${esc(e.first_name)} ${esc(e.last_name)}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:800px;margin:24px auto;padding:0 16px;color:#222}h1{font-size:20px}h2{font-size:15px;color:#7a1f35;border-bottom:1px solid #ddd;padding-bottom:4px;margin-top:22px}.m{color:#666;font-size:12px}pre{white-space:pre-wrap;font:inherit;margin:4px 0 10px}li{margin:3px 0}@media print{button{display:none}}</style></head><body>
+      <button onclick="print()">Imprimer / PDF</button><h1>${esc(e.first_name)} ${esc(e.last_name)}</h1><p class="m">${esc([e.job_title, e.department, e.site_name].filter(Boolean).join(' · '))} · ${esc(CONTRACTS[e.contract_type] || '')} depuis le ${fr(e.start_date)} · synthèse du ${fr(today())}</p>
+      ${sec('Entretien professionnel', `<p>Dernier : ${d.interview.last ? fr(d.interview.last) : 'aucun'} · prochain : ${fr(d.interview.next)}${d.interview.overdue ? ' (à faire)' : ''}</p>`)}
+      ${sec('Notes, remarques et discipline', notesAll.map((r) => `<p><strong>${esc(r.title)}</strong> <span class="m">${fr(r.date)}</span></p><pre>${esc(r.details || '')}</pre>`).join(''))}
+      ${sec('Entretiens passés', [...(d.module_interviews || []).map((i) => `<li>${esc(i.name)} — ${fr(i.done_date)}${i.note ? ` : ${esc(i.note)}` : ''}</li>`), ...d.records.filter((r) => r.kind === 'interview').map((r) => `<li>${esc(L.interviews[r.category] || r.title)} — ${fr(r.date)}${r.details ? ` : ${esc(r.details)}` : ''}</li>`)].join('') ? `<ul>${[...(d.module_interviews || []).map((i) => `<li>${esc(i.name)} — ${fr(i.done_date)}${i.note ? ` : ${esc(i.note)}` : ''}</li>`), ...d.records.filter((r) => r.kind === 'interview').map((r) => `<li>${esc(L.interviews[r.category] || r.title)} — ${fr(r.date)}${r.details ? ` : ${esc(r.details)}` : ''}</li>`)].join('')}</ul>` : '')}
+      ${sec('Formations', d.records.filter((r) => r.kind === 'training').length ? `<ul>${d.records.filter((r) => r.kind === 'training').map((r) => `<li>${esc(r.title)}${r.date ? ` — ${fr(r.date)}` : ''}${r.due ? ` (valable jusqu'au ${fr(r.due)})` : ''}</li>`).join('')}</ul>` : '')}
+      ${sec('Matériel', d.records.filter((r) => r.kind === 'equipment' && !['restitue', 'perdu', 'hs'].includes(r.status)).length ? `<ul>${d.records.filter((r) => r.kind === 'equipment' && !['restitue', 'perdu', 'hs'].includes(r.status)).map((r) => `<li>${esc(r.title)}${r.ref ? ` (n° ${esc(r.ref)})` : ''}</li>`).join('')}</ul>` : '')}
+      ${sec('Intégration', `<ul>${Object.entries(d.checklist.items).map(([k, st]) => `<li>${esc(L.checklist[k] || k)} : ${esc(st)}</li>`).join('')}</ul>`)}
+      <h2>Points abordés</h2><p class="m">À compléter pendant l'entretien.</p><div style="height:220px;border:1px dashed #ccc;border-radius:6px"></div></body></html>`);
+    w.document.close();
+  });
   onSubmit($('#sif'), async (x) => { await api('PUT', `/api/suivi/${id}`, x); toast('Dossier mis à jour'); reload(); });
   box.querySelectorAll('.recf').forEach((f) => onSubmit(f, async (x) => { await api('POST', `/api/suivi/${id}/records`, { ...x, kind: f.dataset.kind }); toast('Ajouté'); reload(); }));
   box.querySelectorAll('[data-rd]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cet élément ?')) return; await api('DELETE', `/api/suivi/records/${b.dataset.rd}`); reload(); }));
