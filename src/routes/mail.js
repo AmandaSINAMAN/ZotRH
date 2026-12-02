@@ -8,7 +8,7 @@ function register(app, ctx) {
 
   const view = (companyId) => {
     const c = mail.cfgOf(companyId);
-    return { active: c.active, enabled: c.enabled, has_key: c.has_key, own_key: c.own_key, sender_email: c.sender_email, sender_name: c.sender_name,
+    return { active: c.active, enabled: c.enabled, has_key: c.has_key, own_key: c.own_key, sender_email: c.sender_email, sender_name: c.sender_name, reply_to: c.reply_to, prefer_pro: c.prefer_pro,
       categories: c.categories, labels: Object.fromEntries(Object.entries(mail.CATEGORIES).map(([k, v]) => [k, v.label])), last_recap: c.last_recap,
       log: q.all('SELECT to_email, subject, category, status, error, created_at FROM mail_log WHERE company_id = ? ORDER BY id DESC LIMIT 20', companyId),
       sent_today: q.get("SELECT COUNT(*) AS n FROM mail_log WHERE company_id = ? AND status = 'envoye' AND created_at >= date('now')", companyId).n };
@@ -27,6 +27,12 @@ function register(app, ctx) {
       patch.sender_email = e;
     }
     if (b.sender_name !== undefined) patch.sender_name = String(b.sender_name || '').trim().slice(0, 80);
+    if (b.reply_to !== undefined) {
+      const e = String(b.reply_to || '').trim().toLowerCase();
+      if (e && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw bad('Adresse de réponse invalide');
+      patch.reply_to = e;
+    }
+    if (b.prefer_pro !== undefined) patch.prefer_pro = Boolean(b.prefer_pro);
     if (b.enabled !== undefined) patch.enabled = Boolean(b.enabled);
     if (b.categories) patch.categories = Object.fromEntries(Object.keys(mail.CATEGORIES).map((k) => [k, Boolean(b.categories[k])]));
     mail.saveCfg(req.user.company_id, patch);
@@ -65,8 +71,9 @@ function register(app, ctx) {
     const lines = recapLines(companyId);
     mail.saveCfg(companyId, { last_recap: today });
     if (!lines.length) return { sent: 0, nothing: true };
-    const admins = q.all(`SELECT DISTINCT u.email FROM users u LEFT JOIN memberships m ON m.user_id = u.id
-      WHERE (u.company_id = ? AND u.role = 'admin') OR (m.company_id = ? AND m.role = 'admin')`, companyId, companyId);
+    const admins = q.all(`SELECT DISTINCT CASE WHEN ? AND e.email_pro IS NOT NULL AND e.email_pro != '' THEN e.email_pro ELSE u.email END AS email FROM users u
+      LEFT JOIN memberships m ON m.user_id = u.id LEFT JOIN employees e ON e.id = u.employee_id
+      WHERE (u.company_id = ? AND u.role = 'admin') OR (m.company_id = ? AND m.role = 'admin')`, cfg.prefer_pro ? 1 : 0, companyId, companyId);
     let sent = 0;
     for (const a of admins) {
       const r = await mail.send(companyId, { to: a.email, subject: `ZotRH : ${lines.length} point(s) à traiter aujourd'hui`, title: 'Vos points à traiter aujourd\'hui', lines: ['Bonjour,', ...lines.map((l) => `• ${l}`)], url: '/#/tableau', button: 'Voir le tableau de bord', category: 'recap', force });

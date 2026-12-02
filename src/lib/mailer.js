@@ -13,6 +13,7 @@ const CATEGORIES = {
   arrets: { label: 'Arrêts de travail déclarés (sans motif médical)', on: true, tags: ['arrets'] },
   frais: { label: 'Notes de frais', on: true, tags: ['frais'] },
   entretiens: { label: 'Préparation des entretiens (questionnaire envoyé, préparation reçue)', on: true, tags: ['entretien'] },
+  recrutement: { label: 'Nouvelles candidatures (administrateurs)', on: true, tags: ['recrutement'] },
   annonces: { label: 'Annonces à valider', on: false, tags: ['posts'] },
   messages: { label: 'Messages des discussions', on: false, tags: ['chat', 'discussions', 'conv'] },
   recap: { label: 'Récapitulatif quotidien des points à traiter (administrateurs, 7 h)', on: true, tags: [] },
@@ -48,13 +49,13 @@ function create({ q, fetchImpl }) {
     key = key || process.env.BREVO_API_KEY || null;
     const categories = Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, x.categories?.[k] ?? v.on]));
     return { company: c?.name || '', enabled: Boolean(x.enabled) && Boolean(key), active: Boolean(x.enabled), key, has_key: Boolean(key), own_key: Boolean(x.key_enc),
-      sender_email: x.sender_email || process.env.MAIL_FROM || '', sender_name: x.sender_name || c?.name || 'ZotRH', categories, last_recap: x.last_recap || null, raw: x };
+      sender_email: x.sender_email || process.env.MAIL_FROM || '', sender_name: x.sender_name || c?.name || 'ZotRH', reply_to: x.reply_to || '', prefer_pro: Boolean(x.prefer_pro), categories, last_recap: x.last_recap || null, raw: x };
   };
   function saveCfg(companyId, patch) {
     const c = q.get('SELECT mail_cfg FROM companies WHERE id = ?', companyId);
     let x = {}; try { x = JSON.parse(c?.mail_cfg || '{}'); } catch { x = {}; }
     if (patch.api_key !== undefined) { if (patch.api_key) x.key_enc = encrypt(String(patch.api_key).trim()); else delete x.key_enc; }
-    for (const k of ['enabled', 'sender_email', 'sender_name', 'categories', 'last_recap']) if (patch[k] !== undefined) x[k] = patch[k];
+    for (const k of ['enabled', 'sender_email', 'sender_name', 'reply_to', 'prefer_pro', 'categories', 'last_recap']) if (patch[k] !== undefined) x[k] = patch[k];
     q.run('UPDATE companies SET mail_cfg = ? WHERE id = ?', JSON.stringify(x), companyId);
   }
 
@@ -69,7 +70,7 @@ function create({ q, fetchImpl }) {
     let ok = false, error = null;
     try {
       const r = await fetchImpl(API, { method: 'POST', headers: { 'api-key': cfg.key, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ sender: { name: cfg.sender_name, email: cfg.sender_email }, to: [{ email: to, ...(name ? { name } : {}) }], subject: String(subject).slice(0, 150), htmlContent: html, textContent: text, tags: [category] }) });
+        body: JSON.stringify({ sender: { name: cfg.sender_name, email: cfg.sender_email }, ...(cfg.reply_to ? { replyTo: { email: cfg.reply_to } } : {}), to: [{ email: to, ...(name ? { name } : {}) }], subject: String(subject).slice(0, 150), htmlContent: html, textContent: text, tags: [category] }) });
       ok = r.ok;
       if (!ok) { let j = {}; try { j = await r.json(); } catch { /* réponse vide */ } error = `Brevo ${r.status}${j.message ? ` : ${j.message}` : ''}`.slice(0, 300); }
     } catch (err) { error = `Brevo injoignable (${err.message})`.slice(0, 300); }
@@ -83,11 +84,12 @@ function create({ q, fetchImpl }) {
     const cat = categoryOf(n.tag);
     if (!cat) return;
     for (const id of [...new Set(userIds)]) {
-      const u = q.get('SELECT u.email, u.company_id, e.first_name FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', id);
+      const u = q.get('SELECT u.email, u.company_id, e.first_name, e.email_pro FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', id);
       if (!u || !u.email) continue;
       const companyId = n.company_id || u.company_id, cfg = cfgOf(companyId);
       if (!cfg.enabled || !cfg.categories[cat]) continue;
-      send(companyId, { to: u.email, subject: n.title, title: n.title, lines: [u.first_name ? `Bonjour ${u.first_name},` : 'Bonjour,', n.body || ''].filter(Boolean), url: n.url, category: cat }).catch(() => {});
+      // Adresse professionnelle de la fiche si l'entreprise le choisit (sinon adresse de connexion)
+      send(companyId, { to: cfg.prefer_pro && u.email_pro ? u.email_pro : u.email, subject: n.title, title: n.title, lines: [u.first_name ? `Bonjour ${u.first_name},` : 'Bonjour,', n.body || ''].filter(Boolean), url: n.url, category: cat }).catch(() => {});
     }
   }
 

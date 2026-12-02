@@ -36,13 +36,15 @@ test('e-mails automatiques par Brevo : réglages, test, notifications, invitatio
   assert.ok(!JSON.stringify(m).includes(KEY), 'la clé ne ressort jamais');
   // Test d'envoi
   assert.equal((await admin('POST', '/api/mail/test')).status, 200);
-  assert.equal(sent.length, 1); assert.equal(sent[0].key, KEY); assert.equal(sent[0].body.to[0].email, 'rh@demo.re'); assert.equal(sent[0].body.sender.email, 'rh@demo.re');
+  assert.equal(sent.length, 1); assert.equal(sent[0].key, KEY);
+  await admin('PUT', '/api/mail/settings', { reply_to: 'direction@demo.re' }); assert.equal(sent[0].body.to[0].email, 'rh@demo.re'); assert.equal(sent[0].body.sender.email, 'rh@demo.re');
   fail = true; assert.match((await admin('POST', '/api/mail/test')).data.error, /Key not found/); fail = false;
 
   // Invitation envoyée par e-mail
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-01-08' })).data;
   const inv = (await admin('POST', `/api/employees/${L.id}/invite`, { email: 'lea@exemple.re' })).data;
   assert.equal(inv.emailed, true);
+  assert.equal(sent.at(-1).body.replyTo.email, 'direction@demo.re', 'les réponses arrivent à l\'adresse pro');
   const im = sent.at(-1).body;
   assert.equal(im.to[0].email, 'lea@exemple.re'); assert.ok(im.htmlContent.includes(inv.url.replace(/&/g, '&amp;')));
   await lea('POST', `/api/invitations/${inv.url.split('invitation=')[1]}`, { password: 'motdepasse-lea1' });

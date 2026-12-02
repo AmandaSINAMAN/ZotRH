@@ -93,6 +93,8 @@ const ROUTES = {
   '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
+  '#/recrutement': { label: 'Recrutement', section: 'RH', roles: ['admin'], view: viewRecrutement, badge: 'nb-recru' },
+  '#/formation': { label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
   '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
@@ -248,6 +250,8 @@ const ICON_PATHS = {
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
   '#/mes-entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M8 9h4"/>',
+  '#/recrutement': '<circle cx="10" cy="8" r="4"/><path d="M3 20c0-4 3-6 7-6"/><circle cx="17" cy="16" r="3"/><path d="M19.5 18.5L22 21"/>',
+  '#/formation': '<path d="M3 8l9-4 9 4-9 4z"/><path d="M7 10v5c3 2 7 2 10 0v-5"/>',
   '#/entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M15 9h5v8l-3-2h-6v-2"/>',
   '#/obligations': '<path d="M9 11l2 2 4-4"/><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
   '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
@@ -2305,7 +2309,9 @@ async function mailCard(box) {
     <form id="mlf"><div class="grid">
       <label>Clé d'API Brevo<input type="password" name="api_key" autocomplete="off" placeholder="${m.has_key ? '•••••••• (enregistrée — laissez vide pour la garder)' : 'xkeysib-…'}" data-allow-empty="1"></label>
       <label>Adresse d'expéditeur (validée dans Brevo)<input type="email" name="sender_email" value="${esc(m.sender_email)}" data-allow-empty="1" placeholder="rh@votre-domaine.re"></label>
-      <label>Nom affiché<input name="sender_name" value="${esc(m.sender_name)}" maxlength="80" data-allow-empty="1"></label></div>
+      <label>Nom affiché<input name="sender_name" value="${esc(m.sender_name)}" maxlength="80" data-allow-empty="1"></label>
+      <label>Les réponses arrivent à (facultatif)<input type="email" name="reply_to" value="${esc(m.reply_to || '')}" data-allow-empty="1" placeholder="ex. votre adresse pro : rh@votre-domaine.re"></label></div>
+      <label class="row small"><input type="checkbox" name="prefer_pro" ${m.prefer_pro ? 'checked' : ''} style="width:auto"> Envoyer à l'adresse e-mail <strong>professionnelle</strong> de la fiche (salariés et administrateurs) quand elle est renseignée, plutôt qu'à l'adresse de connexion</label>
       <label class="row small"><input type="checkbox" name="enabled" ${m.active ? 'checked' : ''} style="width:auto"> <strong>Activer les e-mails automatiques</strong></label>
       <fieldset class="efs"><legend>Ce qui part par e-mail</legend>${Object.entries(m.labels).map(([k, l]) => `<label class="row small"><input type="checkbox" name="c_${k}" ${m.categories[k] ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}</fieldset>
       <div class="row"><button type="submit">Enregistrer</button>${m.has_key ? '<button type="button" class="ghost" id="mltest">M\'envoyer un e-mail de test</button><button type="button" class="ghost" id="mlrecap">Envoyer le récapitulatif maintenant</button>' : ''}
@@ -2314,7 +2320,7 @@ async function mailCard(box) {
     ${m.log.length ? `<details class="small"><summary>Derniers envois (${m.log.length})</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Destinataire</th><th>Objet</th><th>État</th></tr></thead><tbody>
       ${m.log.map((x) => `<tr><td>${dateTime(x.created_at + 'Z')}</td><td>${esc(x.to_email)}</td><td>${esc(x.subject)}</td><td>${x.status === 'envoye' ? '<span class="pill ok">envoyé</span>' : `<span class="pill bad" title="${esc(x.error || '')}">échec</span><small class="muted" style="display:block">${esc(x.error || '')}</small>`}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
   onSubmit(box.querySelector('#mlf'), async (x) => {
-    const body = { sender_email: x.sender_email || '', sender_name: x.sender_name || '', enabled: Boolean(x.enabled), categories: Object.fromEntries(Object.keys(m.labels).map((k) => [k, Boolean(x[`c_${k}`])])) };
+    const body = { sender_email: x.sender_email || '', sender_name: x.sender_name || '', reply_to: x.reply_to || '', prefer_pro: Boolean(x.prefer_pro), enabled: Boolean(x.enabled), categories: Object.fromEntries(Object.keys(m.labels).map((k) => [k, Boolean(x[`c_${k}`])])) };
     if (x.api_key) body.api_key = x.api_key;
     await api('PUT', '/api/mail/settings', body); toast('Réglages des e-mails enregistrés'); mailCard(box);
   });
@@ -2565,6 +2571,201 @@ async function viewMesEntretiens(v) {
     f.querySelector('[data-mesave]')?.addEventListener('click', () => send(false));
     f.addEventListener('submit', (ev) => { ev.preventDefault(); if (confirm('Transmettre vos réponses ? Vous ne pourrez plus les modifier ensuite.')) send(true); });
   });
+}
+
+// ---------------- Recrutement ----------------
+let RECRU_OFFER = '';
+async function viewRecrutement(v) {
+  const d = await api('GET', '/api/recrutement');
+  const fresh = d.candidates.filter((c) => c.stage === 'nouveau').length;
+  setBadge('nb-recru', fresh);
+  const offerName = (id) => d.offers.find((o) => o.id === id)?.title || 'Candidature spontanée';
+  const list = d.candidates.filter((c) => !RECRU_OFFER || String(c.offer_id || 'spont') === RECRU_OFFER);
+  const stars = (n) => (n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '');
+  v.innerHTML = `<h1>Recrutement</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">Postes ouverts</div><div class="kpi">${d.offers.filter((o) => o.status === 'ouvert').length}</div></div>
+      <div class="card"><div class="muted small">Nouvelles candidatures</div><div class="kpi" style="color:${fresh ? 'var(--danger)' : 'var(--ok)'}">${fresh}</div></div>
+      <div class="card"><div class="muted small">En cours</div><div class="kpi">${d.candidates.filter((c) => ['preselection', 'entretien', 'proposition'].includes(c.stage)).length}</div></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Postes</h2><button type="button" id="ronew">Nouveau poste</button></div>
+      ${d.offers.map((o) => `<div class="absent"><span><strong>${esc(o.title)}</strong> <span class="pill ${o.status === 'ouvert' ? 'ok' : ''}">${{ ouvert: 'ouvert', pourvu: 'pourvu', ferme: 'fermé' }[o.status]}</span>${o.published && o.status === 'ouvert' ? ' <span class="pill">sur la page Carrières</span>' : ''}
+          <small class="muted" style="display:block">${esc([d.contrats[o.contract_type], o.site_name, o.start_date ? `début ${fr(o.start_date)}` : ''].filter(Boolean).join(' · '))} · ${o.candidates} candidature(s)${o.fresh ? `, dont ${o.fresh} nouvelle(s)` : ''}</small></span>
+        <span class="row"><button type="button" class="ghost small" data-roann="${o.id}">Texte de l'annonce</button><button type="button" class="ghost small" data-roed="${o.id}">Modifier</button></span></div>`).join('') || '<p class="muted small">Aucun poste. Créez-en un pour préparer l\'annonce et suivre les candidatures.</p>'}</div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Candidatures</h2>
+      <span class="row"><select id="rofilt" style="width:auto"><option value="">Tous les postes</option>${d.offers.map((o) => `<option value="${o.id}" ${RECRU_OFFER === String(o.id) ? 'selected' : ''}>${esc(o.title)}</option>`).join('')}<option value="spont" ${RECRU_OFFER === 'spont' ? 'selected' : ''}>Candidatures spontanées</option></select>
+      <button type="button" class="ghost" id="rcnew">Ajouter un candidat</button></span></div>
+      <div class="kanban">${Object.entries(d.stages).map(([k, l]) => { const col = list.filter((c) => c.stage === k); return `<div class="kcol"><div class="khead">${esc(l)} <small class="muted">${col.length}</small></div>
+        ${col.map((c) => `<button type="button" class="kcard" data-rc="${c.id}"><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><small>${esc(offerName(c.offer_id))}</small>
+          <small class="muted">${esc(d.sources[c.source] || '')} · ${fr(c.created_at.slice(0, 10))}${c.has_cv ? ' · CV' : ''}</small>${c.rating ? `<small class="stars">${stars(c.rating)}</small>` : ''}${c.interview_at ? `<small>📅 ${fr(c.interview_at.slice(0, 10))}${c.interview_at.length > 10 ? ` ${c.interview_at.slice(11, 16)}` : ''}</small>` : ''}</button>`).join('')}</div>`; }).join('')}</div>
+      <p class="small muted">Données des candidats : conservées au plus 2 ans après le dernier échange puis effacées automatiquement (recommandation de la CNIL) ; un candidat peut demander leur suppression à tout moment (bouton « Effacer »).</p></div>
+    <div class="card"><h2>Page Carrières</h2>
+      <p class="small">Une page publique, à votre nom, liste les postes que vous choisissez de publier. Les candidats y postulent avec leur CV, et la candidature arrive directement ici (avec une notification). Facultatif : vous pouvez aussi publier le texte de l'annonce sur France Travail, Indeed ou LinkedIn et saisir les candidats vous-même.</p>
+      <form id="rcar"><label class="row small"><input type="checkbox" name="enabled" ${d.careers.enabled ? 'checked' : ''} style="width:auto"> Activer la page Carrières</label>
+        <label>Présentation de l'entreprise (facultatif)<textarea name="intro" rows="2" maxlength="1000">${esc(d.careers.intro)}</textarea></label>
+        <div class="row"><button type="submit" class="ghost">Enregistrer</button>${d.careers.url && d.careers.enabled ? `<a class="btnlike ghost" href="${esc(d.careers.url)}" target="_blank" rel="noopener">Voir la page</a><button type="button" class="ghost small" id="rcarcp">Copier le lien</button>` : ''}</div></form></div>`;
+  const reload = () => viewRecrutement(v);
+  $('#rofilt').addEventListener('change', (ev) => { RECRU_OFFER = ev.target.value; reload(); });
+  const offerForm = (o = {}) => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${o.id ? 'Modifier le poste' : 'Nouveau poste'}</h2><button type="button" class="ghost small" id="rox">Fermer</button></div>
+      <form id="rof"><div class="grid"><label>Intitulé<input name="title" required maxlength="120" value="${esc(o.title || '')}" placeholder="ex. Formateur / Formatrice en anglais"></label>
+        <label>Contrat<select name="contract_type">${Object.entries(d.contrats).map(([k, l]) => `<option value="${k}" ${o.contract_type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Site<select name="site_id"><option value="">—</option>${d.sites.map((x) => `<option value="${x.id}" ${o.site_id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label>Début<input type="date" name="start_date" value="${esc(o.start_date || '')}" data-allow-empty="1"></label>
+        <label>Heures par semaine<input type="number" step="0.5" name="hours" value="${o.hours ?? 35}"></label>
+        <label>Rémunération (texte affiché)<input name="salary_text" maxlength="120" value="${esc(o.salary_text || '')}" placeholder="ex. selon la grille de la convention 1516" data-allow-empty="1"></label></div>
+        <label>Missions<textarea name="description" rows="5" maxlength="6000" data-allow-empty="1">${esc(o.description || '')}</textarea></label>
+        <label>Profil recherché<textarea name="profile" rows="3" maxlength="3000" data-allow-empty="1">${esc(o.profile || '')}</textarea></label>
+        <label class="row small"><input type="checkbox" name="published" ${o.published ? 'checked' : ''} style="width:auto"> Publier sur la page Carrières</label>
+        ${o.id ? `<label>Statut<select name="status">${[['ouvert', 'Ouvert'], ['pourvu', 'Pourvu'], ['ferme', 'Fermé']].map(([k, l]) => `<option value="${k}" ${o.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+        <div class="row"><button type="submit">Enregistrer</button>${o.id && !o.candidates ? '<button type="button" class="ghost" id="rodel">Supprimer</button>' : ''}</div></form>
+      <p class="small muted">Rappel : l'annonce ne doit mentionner ni âge, ni sexe, ni origine, ni situation de famille, ni aucun autre critère discriminatoire (art. L1132-1). « H/F » est ajouté automatiquement.</p></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#rox').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#rof'), async (x) => { x.published = Boolean(x.published); if (o.id) await api('PUT', `/api/recrutement/offres/${o.id}`, x); else await api('POST', '/api/recrutement/offres', x); box.remove(); toast('Poste enregistré'); reload(); });
+    box.querySelector('#rodel')?.addEventListener('click', async () => { if (!confirm('Supprimer ce poste ?')) return; await api('DELETE', `/api/recrutement/offres/${o.id}`); box.remove(); reload(); });
+  };
+  $('#ronew').addEventListener('click', () => offerForm());
+  v.querySelectorAll('[data-roed]').forEach((b) => b.addEventListener('click', () => offerForm(d.offers.find((o) => o.id === Number(b.dataset.roed)))));
+  v.querySelectorAll('[data-roann]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api('GET', `/api/recrutement/offres/${b.dataset.roann}/annonce`);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><h2>Texte de l'annonce</h2><textarea rows="18" id="roat">${esc(r.text)}</textarea>
+      <p class="small muted">À copier sur France Travail (espace recruteur), Indeed, LinkedIn ou votre site. Relisez et adaptez si besoin.</p>
+      <div class="row"><button type="button" id="roac">Copier</button><button type="button" class="ghost" id="roax">Fermer</button></div></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#roax').addEventListener('click', () => box.remove());
+    box.querySelector('#roac').addEventListener('click', async () => { try { await navigator.clipboard.writeText(box.querySelector('#roat').value); toast('Annonce copiée'); } catch { box.querySelector('#roat').select(); } });
+  }));
+  $('#rcnew').addEventListener('click', () => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Ajouter un candidat</h2><form id="rcf"><div class="grid"><label>Prénom<input name="first_name" required maxlength="60"></label><label>Nom<input name="last_name" required maxlength="60"></label>
+      <label>E-mail<input type="email" name="email" maxlength="120" data-allow-empty="1"></label><label>Téléphone<input name="phone" maxlength="30" data-allow-empty="1"></label>
+      <label>Poste<select name="offer_id"><option value="">Candidature spontanée</option>${d.offers.filter((o) => o.status === 'ouvert').map((o) => `<option value="${o.id}">${esc(o.title)}</option>`).join('')}</select></label>
+      <label>Source<select name="source">${Object.entries(d.sources).filter(([k]) => k !== 'site').map(([k, l]) => `<option value="${k}" ${k === 'manuel' ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
+      <label>CV (facultatif)<input type="file" id="rccv" accept=".pdf,.doc,.docx,image/*"></label>
+      <div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="rcx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#rcx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#rcf'), async (x) => {
+      const r = await api('POST', '/api/recrutement/candidats', x);
+      const f = box.querySelector('#rccv').files[0];
+      if (f) { const res = await fetch(`/api/recrutement/candidats/${r.id}/cv?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f }); if (!res.ok) toast((await res.json()).error); }
+      box.remove(); toast('Candidat ajouté'); reload();
+    });
+  });
+  v.querySelectorAll('[data-rc]').forEach((b) => b.addEventListener('click', async () => {
+    const c = await api('GET', `/api/recrutement/candidats/${b.dataset.rc}`);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(c.first_name)} ${esc(c.last_name)}</h2><button type="button" class="ghost small" id="rdx">Fermer</button></div>
+      <p class="small">${esc(offerName(c.offer_id))} · ${esc(d.sources[c.source] || '')} · reçue le ${fr(c.created_at.slice(0, 10))}<br>${c.email ? `✉️ <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''} ${c.phone ? `📞 <a href="tel:${esc(c.phone.replace(/[^0-9+]/g, ''))}">${esc(c.phone)}</a>` : ''}</p>
+      ${c.message ? `<div class="alert low small"><strong>Message du candidat</strong><br>${esc(c.message)}</div>` : ''}
+      <div class="row">${c.has_cv ? '<button type="button" class="ghost small" id="rdcv">Télécharger le CV</button>' : ''}<label class="ghost-file"><input type="file" id="rdcvup" hidden accept=".pdf,.doc,.docx,image/*"><span class="btnlike ghost small">${c.has_cv ? 'Remplacer le CV' : 'Ajouter le CV'}</span></label></div>
+      <form id="rdf"><div class="grid"><label>Étape<select name="stage">${Object.entries(d.stages).map(([k, l]) => `<option value="${k}" ${c.stage === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Appréciation<select name="rating"><option value="0">—</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${c.rating === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select></label>
+        <label>Entretien le<input type="datetime-local" name="interview_at" value="${esc(c.interview_at || '')}" data-allow-empty="1"></label>
+        <label>Poste<select name="offer_id"><option value="">Candidature spontanée</option>${d.offers.map((o) => `<option value="${o.id}" ${c.offer_id === o.id ? 'selected' : ''}>${esc(o.title)}</option>`).join('')}</select></label></div>
+        <label>Notes (internes, factuelles et liées au poste)<textarea name="notes" rows="4" maxlength="4000" data-allow-empty="1">${esc(c.notes || '')}</textarea></label>
+        <div class="row"><button type="submit">Enregistrer</button>
+          ${c.employee_id ? '<span class="pill ok">embauché(e)</span>' : `<button type="button" class="ghost" id="rdhire">Embaucher</button><button type="button" class="ghost" id="rdno">Réponse négative</button>`}
+          <button type="button" class="ghost small" id="rddel">Effacer (RGPD)</button></div></form><div id="rdres"></div></div>`;
+    document.body.appendChild(box);
+    const close = () => { box.remove(); reload(); };
+    box.querySelector('#rdx').addEventListener('click', close);
+    box.querySelector('#rdcv')?.addEventListener('click', () => download(`/api/recrutement/candidats/${c.id}/cv`, 'CV').catch((e) => toast(e.message)));
+    box.querySelector('#rdcvup').addEventListener('change', async (ev) => { const f = ev.target.files[0]; if (!f) return; const res = await fetch(`/api/recrutement/candidats/${c.id}/cv?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f }); toast(res.ok ? 'CV enregistré' : (await res.json()).error); });
+    onSubmit(box.querySelector('#rdf'), async (x) => { x.rating = Number(x.rating) || 0; x.offer_id = x.offer_id ? Number(x.offer_id) : null; await api('PUT', `/api/recrutement/candidats/${c.id}`, x); toast('Enregistré'); close(); });
+    box.querySelector('#rdhire')?.addEventListener('click', async () => {
+      const start = prompt('Date d\'embauche (JJ/MM/AAAA) :', ''); if (start === null) return;
+      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(start.trim());
+      const r = await api('POST', `/api/recrutement/candidats/${c.id}/embaucher`, m ? { start_date: `${m[3]}-${m[2]}-${m[1]}` } : {});
+      box.querySelector('#rdres').innerHTML = `<div class="alert info">Fiche salarié créée. Rédigez maintenant son contrat (le parcours d'embauche s'enchaîne : invitation, mutuelle, contrat, documents).
+        <div class="row"><a class="btnlike" href="#/contrats" id="rdgo">Rédiger le contrat ›</a></div></div>`;
+      CT_PRESEL = r.employee_id;
+      box.querySelector('#rdgo').addEventListener('click', () => box.remove());
+    });
+    box.querySelector('#rdno')?.addEventListener('click', async () => {
+      const send = c.email && confirm('Envoyer la réponse par e-mail au candidat ? (OK = envoyer, Annuler = afficher le texte à copier)');
+      const r = await api('POST', `/api/recrutement/candidats/${c.id}/reponse`, { send });
+      box.querySelector('#rdres').innerHTML = r.emailed ? '<div class="alert info">Réponse envoyée par e-mail. Candidature classée « non retenue ».</div>'
+        : `<div class="alert low">${r.error ? `E-mail non envoyé (${esc(r.error)}). ` : ''}Texte à envoyer au candidat :<textarea rows="8">${esc(r.text)}</textarea></div>`;
+    });
+    box.querySelector('#rddel').addEventListener('click', async () => { if (!confirm('Effacer définitivement cette candidature et le CV ?')) return; await api('DELETE', `/api/recrutement/candidats/${c.id}`); toast('Candidature effacée'); close(); });
+  }));
+  onSubmit($('#rcar'), async (x) => { await api('PUT', '/api/recrutement/carrieres', { enabled: Boolean(x.enabled), intro: x.intro || '' }); toast('Page Carrières enregistrée'); reload(); });
+  $('#rcarcp')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(d.careers.url); toast('Lien copié'); } catch { toast(d.careers.url); } });
+}
+
+// ---------------- Plan de formation ----------------
+let FORM_YEAR = null;
+async function viewFormation(v) {
+  const d = await api('GET', `/api/formation${FORM_YEAR ? `?year=${FORM_YEAR}` : ''}`);
+  FORM_YEAR = d.year;
+  const T = d.totals, D = d.dicts;
+  const pill = { a_planifier: '', inscrit: 'warn', realise: 'ok', annule: 'bad' };
+  v.innerHTML = `<h1>Plan de formation ${d.year}</h1>
+    <div class="card row" style="justify-content:space-between"><span class="row"><button type="button" class="ghost small" id="fyp">‹ ${d.year - 1}</button><strong>${d.year}</strong><button type="button" class="ghost small" id="fyn">${d.year + 1} ›</button></span>
+      <span class="row"><button type="button" id="fnew">Ajouter une formation</button><a class="btnlike ghost" href="/api/formation/export.csv?year=${d.year}">Exporter (Excel)</a></span></div>
+    <div class="grid">
+      <div class="card"><div class="muted small">Actions</div><div class="kpi">${T.actions}</div><div class="small muted">${T.realisees} réalisée(s)</div></div>
+      <div class="card"><div class="muted small">Salariés formés ou inscrits</div><div class="kpi">${T.stagiaires}<small>/${T.effectif}</small></div></div>
+      <div class="card"><div class="muted small">Heures de formation</div><div class="kpi">${num(T.heures)} h</div></div>
+      <div class="card"><div class="muted small">Budget</div><div class="kpi">${euros(T.cout_prevu)}</div><div class="small muted">dont réalisé ${euros(T.cout_realise)}</div></div></div>
+    ${d.besoins.length ? `<div class="card"><h2>Besoins détectés (${d.besoins.length})</h2><p class="small muted">D'après le Suivi RH et les préparations d'entretien transmises par les salariés.</p>
+      ${d.besoins.map((b, i) => `<div class="absent"><span><strong>${esc(b.name)}</strong> — ${esc(b.reason)}</span><button type="button" class="ghost small" data-fneed="${i}">Ajouter au plan</button></div>`).join('')}</div>` : ''}
+    <div class="card"><h2>Actions de formation</h2><div class="table-wrap"><table id="ftab"><thead><tr><th>Formation</th><th>Dates</th><th>Participants</th><th class="num">Heures</th><th class="num">Coût</th><th>Financement</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${d.actions.map((a) => `<tr data-emp="${a.participants[0]?.employee_id || ''}" data-type="${a.nature}" data-status="${a.status}" data-from="${a.start_date || ''}" data-to="${a.end_date || ''}" data-name="${esc(`${a.title} ${a.organisme || ''} ${a.participants.map((p) => `${p.first_name} ${p.last_name}`).join(' ')}`)}">
+        <td><strong>${esc(a.title)}</strong><small class="muted" style="display:block">${esc([a.organisme, D.natures[a.nature], D.modalites[a.modality]].filter(Boolean).join(' · '))}</small></td>
+        <td class="small">${a.start_date ? fr(a.start_date) : 'à planifier'}${a.end_date && a.end_date !== a.start_date ? ` → ${fr(a.end_date)}` : ''}</td>
+        <td class="small">${a.participants.map((p) => `${esc(p.first_name)} ${esc(p.last_name)}${a.status === 'realise' && !p.present ? ' (absent)' : ''}`).join(', ') || '—'}</td>
+        <td class="num">${a.hours ? `${num(a.hours)} h` : '—'}</td><td class="num">${a.cost_cents != null ? euros(a.cost_cents) : '—'}</td><td class="small">${esc(D.financements[a.funding] || '')}</td>
+        <td><span class="pill ${pill[a.status]}">${esc(D.statuts[a.status])}</span></td>
+        <td><div class="acts">${a.status !== 'realise' ? `<button type="button" class="ghost small" data-fed="${a.id}">Modifier</button>${a.status !== 'annule' ? `<button type="button" class="small" data-fdone="${a.id}">Réalisée</button>` : ''}` : ''}</div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucune formation prévue pour cette année.</td></tr>'}</tbody></table></div>
+      <p class="small muted">Une formation marquée « réalisée » est inscrite dans le Suivi RH de chaque participant présent (SST : la date de recyclage est recalculée), ce qui alimente aussi Qualiopi.${d.opco_hint ? ` ${esc(d.opco_hint)}` : ''}</p></div>`;
+  const reload = () => viewFormation(v);
+  $('#fyp').addEventListener('click', () => { FORM_YEAR = d.year - 1; reload(); });
+  $('#fyn').addEventListener('click', () => { FORM_YEAR = d.year + 1; reload(); });
+  if ($('#ftab')) tableFilters($('#ftab'), { name: 'formation', types: D.natures, typeLabel: 'Toutes les natures', statuses: D.statuts });
+  const form = (a = {}) => {
+    const sel = (name, dict, val) => `<select name="${name}">${Object.entries(dict).map(([k, l]) => `<option value="${k}" ${val === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const parts = new Set((a.participants || []).map((p) => p.employee_id));
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${a.id ? 'Modifier la formation' : 'Nouvelle formation'}</h2><button type="button" class="ghost small" id="ffx">Fermer</button></div>
+      <form id="fff"><div class="grid"><label>Intitulé<input name="title" required maxlength="150" value="${esc(a.title || '')}"></label><label>Organisme<input name="organisme" maxlength="150" value="${esc(a.organisme || '')}" data-allow-empty="1"></label>
+        <label>Catégorie (Suivi RH)${sel('category', D.categories, a.category || 'metier')}</label><label>Nature${sel('nature', D.natures, a.nature || 'developpement')}</label><label>Modalité${sel('modality', D.modalites, a.modality || 'presentiel')}</label>
+        <label>Début<input type="date" name="start_date" value="${esc(a.start_date || '')}" data-allow-empty="1"></label><label>Fin<input type="date" name="end_date" value="${esc(a.end_date || '')}" data-allow-empty="1"></label>
+        <label>Durée (heures par participant)<input name="hours" inputmode="decimal" value="${a.hours ?? ''}" data-allow-empty="1"></label><label>Coût total (€)<input name="cost" inputmode="decimal" value="${a.cost_cents != null ? (a.cost_cents / 100).toFixed(2).replace('.', ',') : ''}" data-allow-empty="1"></label>
+        <label>Financement${sel('funding', D.financements, a.funding || 'plan')}</label><label>Statut${sel('status', Object.fromEntries(Object.entries(D.statuts).filter(([k]) => k !== 'realise')), a.status || 'a_planifier')}</label></div>
+        <h3>Participants</h3><input type="search" id="ffq" placeholder="Rechercher…" style="margin-bottom:6px"><div class="mspick" id="ffp">${d.employees.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" ${parts.has(e.id) ? 'checked' : ''} style="width:auto"> ${esc(e.last_name)} ${esc(e.first_name)}</label>`).join('')}</div>
+        <label>Notes<textarea name="notes" rows="2" maxlength="1500" data-allow-empty="1">${esc(a.notes || '')}</textarea></label>
+        <div class="row"><button type="submit">Enregistrer</button>${a.id ? '<button type="button" class="ghost" id="ffdel">Supprimer</button>' : ''}</div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#ffx').addEventListener('click', () => box.remove());
+    box.querySelector('#ffq').addEventListener('input', (ev) => { const t = ev.target.value.toLowerCase(); box.querySelectorAll('#ffp label').forEach((l) => { l.hidden = t && !l.textContent.toLowerCase().includes(t); }); });
+    onSubmit(box.querySelector('#fff'), async (x) => {
+      x.participants = [...box.querySelectorAll('#ffp input:checked')].map((c) => Number(c.value)); x.year = d.year;
+      if (a.id) await api('PUT', `/api/formation/${a.id}`, x); else await api('POST', '/api/formation', x);
+      box.remove(); toast('Formation enregistrée'); reload();
+    });
+    box.querySelector('#ffdel')?.addEventListener('click', async () => { if (!confirm('Supprimer cette formation du plan ?')) return; await api('DELETE', `/api/formation/${a.id}`); box.remove(); reload(); });
+  };
+  $('#fnew').addEventListener('click', () => form());
+  v.querySelectorAll('[data-fed]').forEach((b) => b.addEventListener('click', () => form(d.actions.find((a) => a.id === Number(b.dataset.fed)))));
+  v.querySelectorAll('[data-fneed]').forEach((b) => b.addEventListener('click', () => { const n = d.besoins[Number(b.dataset.fneed)]; form({ title: n.title, category: n.category, nature: n.nature, participants: [{ employee_id: n.employee_id }] }); }));
+  v.querySelectorAll('[data-fdone]').forEach((b) => b.addEventListener('click', () => {
+    const a = d.actions.find((x) => x.id === Number(b.dataset.fdone));
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Formation réalisée</h2><p class="small"><strong>${esc(a.title)}</strong></p>
+      <form id="fdf"><label>Date de fin<input type="date" name="date" max="${today()}" value="${esc(a.end_date && a.end_date <= today() ? a.end_date : today())}" required></label>
+        <p class="small">Décochez les absents :</p>${a.participants.map((p) => `<label class="row small"><input type="checkbox" value="${p.employee_id}" checked style="width:auto"> ${esc(p.first_name)} ${esc(p.last_name)}</label>`).join('') || '<p class="muted small">Aucun participant : ajoutez-en d\'abord.</p>'}
+        <div class="row"><button type="submit">Valider</button><button type="button" class="ghost" id="fdx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#fdx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#fdf'), async (x) => {
+      const absents = [...box.querySelectorAll('input[type=checkbox]:not(:checked)')].map((c) => Number(c.value));
+      const r = await api('POST', `/api/formation/${a.id}/realiser`, { date: x.date, absents }); box.remove(); toast(`Formation inscrite dans le Suivi RH de ${r.presents} salarié(s)`); reload();
+    });
+  }));
 }
 
 async function viewEntretiens(v) {
@@ -4882,6 +5083,7 @@ async function viewAffichage(v) {
 const PSTEP_ICON = { fait: '✓', attente: '⏳', a_faire: '•', facultatif: '○', apres: '…' };
 const CT_STATUS = { draft: '<span class="pill">projet</span>', sent: '<span class="pill warn">signé par l\'employeur, en attente du salarié</span>', signed: '<span class="pill ok">signé</span>' };
 let CT_EDIT = null; // { id, kind, employee_id, data } quand un projet est en cours de modification
+let CT_PRESEL = null; // salarié à présélectionner (embauche depuis le recrutement)
 
 /** Lien d'invitation d'un nouvel embauché, à transmettre (e-mail, SMS, WhatsApp). */
 function inviteDialog(url, first, email) {
@@ -5027,6 +5229,7 @@ async function viewContrats(v) {
     }
   };
   if (CT_EDIT) { emp.value = CT_EDIT.employee_id; kind.value = CT_EDIT.kind; }
+  else if (CT_PRESEL) { emp.value = String(CT_PRESEL); CT_PRESEL = null; }
   emp.addEventListener('change', draw); kind.addEventListener('change', draw); draw();
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();

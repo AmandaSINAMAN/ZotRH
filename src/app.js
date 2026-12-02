@@ -25,6 +25,8 @@ const actualites = require('./routes/actualites');
 const dpae = require('./routes/dpae');
 const qualiopiRoutes = require('./routes/qualiopi');
 const prepa = require('./routes/prepa');
+const recrutement = require('./routes/recrutement');
+const formation = require('./routes/formation');
 const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
@@ -1907,6 +1909,8 @@ function createApp(db, opts = {}) {
   const mdl = modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
+  recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
+  formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
   const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent });
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {

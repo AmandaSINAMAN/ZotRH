@@ -836,3 +836,12 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .crsec { margin-bottom: 10px; }
 .crchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 @media (max-width: 860px) { .crgrid { grid-template-columns: 1fr; } }
+
+/* Recrutement : colonnes par étape */
+.kanban { display: grid; grid-template-columns: repeat(6, minmax(170px, 1fr)); gap: 8px; overflow-x: auto; margin: 10px 0; }
+.kcol { background: var(--bg, #f6f4f2); border-radius: 10px; padding: 8px; min-height: 120px; display: flex; flex-direction: column; gap: 6px; }
+.khead { font-weight: 600; font-size: 13px; }
+.kcard { display: flex; flex-direction: column; gap: 2px; text-align: left; background: var(--surface); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-weight: 400; }
+.kcard:hover { border-color: var(--bordeaux); }
+.kcard small { font-size: 12px; }
+.stars { color: #c98a14; letter-spacing: 1px; }
