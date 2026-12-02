@@ -86,8 +86,13 @@ function register(app, ctx) {
     return v;
   }
 
+  /** Effectif retenu pour les cotisations et la LODEOM : salariés en poste, hors apprentis, stagiaires et fiches « hors effectif ». */
+  const headcountOf = (companyId) => q.get(`SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1
+    AND COALESCE(hors_effectif, 0) = 0 AND contract_type NOT IN ('APPRENTISSAGE', 'STAGE')`, companyId).n;
+  const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
+
   async function compute(c, e, period, vars) {
-    const headcount = q.get('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1', c.id).n;
+    const headcount = headcountOf(c.id);
     const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate };
     return computePayslip({ period, company: { ...c, headcount }, employee, vars });
   }
@@ -326,14 +331,14 @@ function register(app, ctx) {
 
   // ---------- Contrôle LODEOM ----------
   const URSSAF_API = 'https://mon-entreprise.urssaf.fr/api/v1/evaluate';
-  app.get('/api/lodeom', auth, role('admin'), (req, res) => res.json(LOD.eligibility(company(req.user.company_id))));
+  app.get('/api/lodeom', auth, role('admin'), (req, res) => res.json(LOD.eligibility(withHeadcount(company(req.user.company_id)))));
   app.put('/api/lodeom', auth, role('admin'), (req, res) => {
     const b = req.body || {};
     if (!LOD.SECTEURS[b.secteur]) throw bad('Secteur : choisissez une réponse');
     const info = { secteur: b.secteur, ca_50m: b.ca_50m === undefined ? null : Boolean(b.ca_50m), a_jour: b.a_jour === undefined ? null : Boolean(b.a_jour), answered_at: R.localDate(clock()) };
     q.run('UPDATE companies SET lodeom_info = ? WHERE id = ?', JSON.stringify(info), req.user.company_id);
     audit(req, 'lodeom.questionnaire', info);
-    res.json(LOD.eligibility(company(req.user.company_id)));
+    res.json(LOD.eligibility(withHeadcount(company(req.user.company_id))));
   });
   /** Deuxième avis : simulateur public de l'Urssaf (même règles, version en ligne la plus récente). */
   async function onlineLodeom(situation) {
@@ -351,7 +356,7 @@ function register(app, ctx) {
   app.get('/api/lodeom/:period', auth, role('admin'), async (req, res, next) => {
     try {
       const period = checkPeriod(req.params.period);
-      const c = company(req.user.company_id);
+      const c = withHeadcount(company(req.user.company_id));
       const slips = q.all(`SELECT p.employee_id, p.period, p.data, p.status, e.first_name, e.last_name FROM payslips p JOIN employees e ON e.id = p.employee_id
         WHERE p.company_id = ? AND p.period = ? ORDER BY e.last_name`, c.id, period);
       const online = req.query.online === '1';
