@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Communauté › Affichage : informations et documents que l'employeur doit porter à la connaissance des salariés,
 // consultables par tous dans ZotRH, avec « J'ai pris connaissance » et panneau imprimable pour les locaux.
 
@@ -124,7 +125,7 @@ function register(app, ctx) {
     try {
       const { c, items, others } = build(req);
       const docs = [...items.filter((it) => it.kind === 'document').flatMap((it) => it.docs.map((d) => d.title)), ...others.map((d) => d.title)];
-      const buf = await A.renderPanneau({ company: c, items: items.filter((it) => it.kind === 'info'), docs, date: R.localDate(clock()) });
+      const buf = await Logo.apply(c.id, await A.renderPanneau({ company: c, items: items.filter((it) => it.kind === 'info'), docs, date: R.localDate(clock()) }));
       res.set('Content-Type', 'application/pdf').set('Content-Disposition', 'attachment; filename="affichage-obligatoire.pdf"').send(buf);
     } catch (err) { next(err); }
   });

@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Espace « Suivi salarié » du service RH : dossier complet (intégration, matériel, accès aux outils,
 // formations, entretiens, notes RH), synthèse pour l'audit Qualiopi, départs et bilan.
 
@@ -190,7 +191,7 @@ function register(app, ctx) {
       if (!Object.keys(clean).length) throw bad('Complétez au moins une rubrique');
       const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
       const author = req.user.employee_id ? q.get('SELECT first_name, last_name, job_title FROM employees WHERE id = ?', req.user.employee_id) : null;
-      const buf = await renderCourrier({ template, company: c, employee: e, date, answers: clean, author: author ? `${author.first_name} ${author.last_name}${author.job_title ? `, ${author.job_title}` : ''}` : null });
+      const buf = await Logo.apply(req.user.company_id, await renderCourrier({ template, company: c, employee: e, date, answers: clean, author: author ? `${author.first_name} ${author.last_name}${author.job_title ? `, ${author.job_title}` : ''}` : null }));
       const title = `${t.label} du ${date.split('-').reverse().join('/')}`;
       const docId = storeDocument(req, e.id, t.kind, date.slice(0, 7), title, buf);
       if (t.action) q.run('UPDATE documents SET action = ? WHERE id = ?', t.action, docId);

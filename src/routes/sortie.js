@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Fin de contrat : calcul du solde de tout compte, éléments reportés sur le dernier bulletin, documents de sortie
 // (certificat de travail, reçu pour solde de tout compte à signer) et liste des démarches.
 
@@ -91,13 +92,13 @@ function register(app, ctx) {
 
       // Certificat de travail (art. L1234-19) et reçu pour solde de tout compte (art. L1234-20), dans le coffre-fort
       const name = `${e.first_name} ${e.last_name.toUpperCase()}`;
-      const cert = await pdfDoc('Certificat de travail', c, (t, gap) => {
+      const cert = await Logo.apply(c.id, await pdfDoc('Certificat de travail', c, (t, gap) => {
         t(`Je soussigné(e), représentant de la société ${c.name}, certifie que ${name} a été employé(e) du ${fr(e.start_date)} au ${fr(b.exit_date)}, en qualité de ${e.job_title || 'salarié(e)'}.`);
         gap(); t(`${e.first_name} ${e.last_name} quitte l'entreprise libre de tout engagement.`);
         gap(); t("Maintien des garanties santé et prévoyance (portabilité) : si vous êtes indemnisé(e) par France Travail, vous pouvez conserver gratuitement les garanties de la mutuelle et de la prévoyance de l'entreprise, pendant la durée de l'indemnisation et au plus 12 mois.");
         gap(); t(`Fait pour servir et valoir ce que de droit, le ${fr(today())}.`); gap(); t("Signature de l'employeur :");
-      });
-      const recu = await pdfDoc('Reçu pour solde de tout compte', c, (t, gap) => {
+      }));
+      const recu = await Logo.apply(c.id, await pdfDoc('Reçu pour solde de tout compte', c, (t, gap) => {
         t(`Je soussigné(e) ${name}, reconnais avoir reçu de la société ${c.name}, pour solde de tout compte, en paiement des salaires, accessoires du salaire et indemnités de toute nature dus au titre de l'exécution et de la cessation de mon contrat de travail (fin le ${fr(b.exit_date)}, motif : ${motif}), les sommes suivantes :`);
         gap();
         t('- Salaire du dernier mois et éléments de paie : selon le dernier bulletin de paie');
@@ -105,7 +106,7 @@ function register(app, ctx) {
         gap(); t(`Total des indemnités de fin de contrat : ${euros(lines.reduce((s, l) => s + l.amount, 0))} brut, versées avec le dernier salaire.`);
         gap(); t('Ce reçu peut être dénoncé dans les six mois qui suivent sa signature, délai au-delà duquel il devient libératoire pour l\'employeur pour les sommes qui y sont mentionnées.');
         gap(); t(`Fait le ${fr(today())}, en deux exemplaires. Signature du salarié, précédée de la mention « pour solde de tout compte » :`);
-      });
+      }));
       storeDocument(req, e.id, 'fin_contrat', period, `Certificat de travail - ${e.first_name} ${e.last_name}`, cert);
       const recuId = storeDocument(req, e.id, 'fin_contrat', period, `Reçu pour solde de tout compte - ${e.first_name} ${e.last_name}`, recu);
       q.run("UPDATE documents SET action = 'sign', folder = 'Contrats et avenants/Fin de contrat' WHERE id = ?", recuId);

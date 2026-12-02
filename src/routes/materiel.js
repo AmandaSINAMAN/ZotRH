@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Matériel professionnel : inventaire de tout ce qui est remis aux salariés (ordinateur, téléphone, badge, clés,
 // véhicule…), accusé de réception par le salarié, fiche de remise signée, restitution au départ.
 // Le matériel est rangé dans le dossier de suivi (employee_records, kind = 'equipment').
@@ -133,7 +134,7 @@ function register(app, ctx) {
       y -= 30;
       text("Pour l'employeur (date et signature)", { size: 10 }); text('Le/la salarié(e) (date et signature)', { size: 10, x: 320 });
       res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store')
-        .set('Content-Disposition', `attachment; filename="remise-materiel-${safe(e.last_name).replace(/[^\w-]/g, '_')}.pdf"`).send(Buffer.from(await pdf.save()));
+        .set('Content-Disposition', `attachment; filename="remise-materiel-${safe(e.last_name).replace(/[^\w-]/g, '_')}.pdf"`).send(await Logo.apply(req.user.company_id, Buffer.from(await pdf.save())));
     } catch (err) { next(err); }
   });
 

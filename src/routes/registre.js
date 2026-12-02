@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Registre unique du personnel (art. L1221-13 et R1221-26 du Code du travail), tenu automatiquement à partir des
 // fiches salariés : ordre chronologique des embauches, partie distincte pour les stagiaires, conservation
 // 5 ans après le départ. Données complémentaires (nationalité, titre de travail…) chiffrées.
@@ -69,7 +70,7 @@ function register(app, ctx) {
         return res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', 'attachment; filename="registre-du-personnel.csv"').send(csv);
       }
       if (req.query.format === 'pdf') {
-        const buf = await renderPdf(c, salaries, stagiaires, today());
+        const buf = await Logo.apply(c.id, await renderPdf(c, salaries, stagiaires, today()));
         return res.set('Content-Type', 'application/pdf').set('Content-Disposition', 'attachment; filename="registre-du-personnel.pdf"').send(buf);
       }
       res.json({ salaries, stagiaires, zones: ZONES, missing: [...salaries, ...stagiaires].filter((r) => r.missing.length).length });

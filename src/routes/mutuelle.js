@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Mutuelle d'entreprise : fiche et documents de la mutuelle (déposés par l'administrateur, avec accusé de
 // réception), demande d'affiliation (couverture, option, informations et pièces demandées par l'organisme)
 // ou de dispense (cas légaux, justificatif), signature électronique, dossier complet à transmettre,
@@ -290,8 +291,8 @@ function register(app, ctx) {
       const d = details(r);
       const pcs = r.kind === 'affiliation' ? piecesFor(info, d) : [];
       const missing = pcs.filter((p) => p.required && !(d.pieces || {})[p.index]).map((p) => p.label);
-      const buf = await M.renderRequest({ kind: r.kind, company: c, info, employee: e, signedAt, signerEmail: req.user.email,
-        request: { ...r, ...d, regles: info.regles || '', pieces_list: pcs.filter((p) => (d.pieces || {})[p.index]).map((p) => p.label) } });
+      const buf = await Logo.apply(req.user.company_id, await M.renderRequest({ kind: r.kind, company: c, info, employee: e, signedAt, signerEmail: req.user.email,
+        request: { ...r, ...d, regles: info.regles || '', pieces_list: pcs.filter((p) => (d.pieces || {})[p.index]).map((p) => p.label) } }));
       const title = r.kind === 'affiliation' ? 'Demande d\'affiliation à la mutuelle' : 'Demande de dispense de mutuelle';
       const docId = storeDocument(req, e.id, 'mutuelle', today().slice(0, 7), title, buf);
       const proof = { type: 'Signature électronique simple', at: signedAt, document_sha256: sha256(buf), document_title: title, signer_user_id: req.user.id,

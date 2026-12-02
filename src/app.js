@@ -43,7 +43,9 @@ const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
 const securite = require('./routes/securite');
 const Communes = require('./lib/communes');
+const Logo = require('./lib/logo');
 const frais = require('./routes/frais');
+const modeles = require('./routes/modeles');
 const pushRoutes = require('./routes/push');
 const { distanceMeters } = require('./lib/geo');
 
@@ -1347,6 +1349,7 @@ function createApp(db, opts = {}) {
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
     fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
     entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
+    modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
     d.action, d.action_done_at, d.sha256, d.folder`;
@@ -1777,6 +1780,38 @@ function createApp(db, opts = {}) {
 
   // ---------- Temps de travail, demandes, compteur, CP, organigramme ----------
   /** Dépose un PDF chiffré dans le coffre-fort d'un salarié ; renvoie l'identifiant du document. */
+  // ---------- Logo de l'entreprise ----------
+  Logo.setLoader((companyId) => {
+    const c = q.get('SELECT logo_key, logo_mime FROM companies WHERE id = ?', companyId);
+    if (!c || !c.logo_key) return null;
+    try { return { bytes: decryptBuffer(fs.readFileSync(vaultPath(c.logo_key))), mime: c.logo_mime }; } catch { return null; }
+  });
+  app.post('/api/company/logo', auth, role('admin'), express.raw({ type: ['image/png', 'image/jpeg'], limit: '1mb' }), (req, res) => {
+    const buf = req.body;
+    const mime = Buffer.isBuffer(buf) ? Logo.imageType(buf) : null;
+    if (!mime) throw bad('Logo : image PNG ou JPEG de 1 Mo maximum');
+    const c = q.get('SELECT logo_key FROM companies WHERE id = ?', req.user.company_id);
+    const key = `${req.user.company_id}/logo-${token()}.bin`;
+    fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+    fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+    q.run('UPDATE companies SET logo_key = ?, logo_mime = ? WHERE id = ?', key, mime, req.user.company_id);
+    if (c.logo_key) fs.rmSync(vaultPath(c.logo_key), { force: true });
+    audit(req, 'company.logo', { size: buf.length });
+    res.status(201).json({ ok: true });
+  });
+  app.get('/api/company/logo', auth, (req, res) => {
+    const l = q.get('SELECT logo_key, logo_mime FROM companies WHERE id = ?', req.user.company_id);
+    if (!l.logo_key) throw new HttpError(404, 'Pas de logo');
+    res.set('Content-Type', l.logo_mime).set('Cache-Control', 'private, max-age=300').send(decryptBuffer(fs.readFileSync(vaultPath(l.logo_key))));
+  });
+  app.delete('/api/company/logo', auth, role('admin'), (req, res) => {
+    const l = q.get('SELECT logo_key FROM companies WHERE id = ?', req.user.company_id);
+    if (l.logo_key) fs.rmSync(vaultPath(l.logo_key), { force: true });
+    q.run('UPDATE companies SET logo_key = NULL, logo_mime = NULL WHERE id = ?', req.user.company_id);
+    audit(req, 'company.logo_delete', {});
+    res.json({ ok: true });
+  });
+
   /** Type réel d'un document du coffre-fort (PDF, ou photo d'un justificatif). */
   function fileType(bytes) {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mime: 'image/jpeg', ext: 'jpg' };
@@ -1796,6 +1831,7 @@ function createApp(db, opts = {}) {
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
+  modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));

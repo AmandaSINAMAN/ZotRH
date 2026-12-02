@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Paie : calcul des bulletins (moteur officiel Urssaf), paie à blanc et comparaison avec les bulletins
 // actuels, validation, dépôt au coffre-fort, montants pour le virement, veille réglementaire.
 
@@ -283,7 +284,7 @@ function register(app, ctx) {
       const p = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
       if (!p) throw new HttpError(404, 'Bulletin non calculé');
       const c = company(req.user.company_id);
-      const buf = await renderBulletin({ company: c, employee: e, slip: JSON.parse(p.data), draft: p.status !== 'validated', leaveBalance: e.leave_balance_days });
+      const buf = await Logo.apply(c.id, await renderBulletin({ company: c, employee: e, slip: JSON.parse(p.data), draft: p.status !== 'validated', leaveBalance: e.leave_balance_days }), { allPages: false });
       res.set('Content-Type', 'application/pdf').set('Content-Disposition', `inline; filename="bulletin-${period}-${e.matricule || e.id}.pdf"`).send(buf);
     } catch (err) { next(err); }
   });
@@ -300,7 +301,7 @@ function register(app, ctx) {
       for (const p of drafts) {
         const e = q.get('SELECT * FROM employees WHERE id = ?', p.employee_id);
         const slip = JSON.parse(p.data);
-        const buf = await renderBulletin({ company: c, employee: e, slip, draft: false, leaveBalance: e.leave_balance_days });
+        const buf = await Logo.apply(c.id, await renderBulletin({ company: c, employee: e, slip, draft: false, leaveBalance: e.leave_balance_days }), { allPages: false });
         const docId = storeDocument(req, e.id, 'bulletin', period, `Bulletin de paie ${period}`, buf);
         db.exec('BEGIN');
         try {

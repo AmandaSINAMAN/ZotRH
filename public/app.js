@@ -87,6 +87,7 @@ const ROUTES = {
   '#/arrets': { label: 'Arrêts de travail', section: 'RH', roles: ['admin', 'manager'], view: viewArrets },
   '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
+  '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
@@ -240,6 +241,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   '#/appli': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   '#/frais': '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   '#/contacts': '<path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><circle cx="11.5" cy="10.5" r="2.2"/><path d="M8 16c.8-1.6 2-2.4 3.5-2.4S14.2 14.4 15 16M19 8h2M19 12h2"/>',
@@ -2008,6 +2010,126 @@ async function viewAppli(v) {
   $('#pushtest')?.addEventListener('click', async () => { const r = await api('POST', '/api/push/test').catch((e) => { toast(e.message); return null; }); if (r) toast(r.sent ? 'Notification envoyée' : "Aucun appareil n'a reçu la notification : désactivez puis réactivez"); });
 }
 
+// ---------------- Logo et modèles de documents ----------------
+/** Logo de l'entreprise : apposé sur tous les documents produits par ZotRH. */
+async function logoCard(box) {
+  const has = await fetch('/api/company/logo', { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
+  box.innerHTML = `<h2>Logo de l'entreprise</h2>
+    <div class="row" style="align-items:center;gap:16px">${has ? `<img src="/api/company/logo?t=${Date.now()}" alt="Logo" class="logoprev">` : '<div class="logoprev empty">Pas de logo</div>'}
+      <div><p class="small" style="margin:0 0 8px">Il apparaît en haut à droite des contrats, courriers, certificats, bulletins, fiches et de vos modèles. PNG ou JPEG, 1 Mo maximum (fond transparent conseillé).</p>
+      <div class="row"><label class="ghost-file"><input type="file" id="logof" accept="image/png,image/jpeg" hidden><span class="btnlike">${has ? 'Remplacer' : 'Ajouter le logo'}</span></label>${has ? '<button type="button" class="ghost" id="logodel">Retirer</button>' : ''}</div></div></div>`;
+  box.querySelector('#logof').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    if (!['image/png', 'image/jpeg'].includes(f.type) || f.size > 1024 * 1024) { toast('Logo : PNG ou JPEG de 1 Mo maximum'); return; }
+    const r = await fetch('/api/company/logo', { method: 'POST', headers: { 'Content-Type': f.type }, body: f });
+    if (!r.ok) { toast((await r.json().catch(() => ({}))).error || 'Envoi impossible'); return; }
+    toast('Logo enregistré'); logoCard(box);
+  });
+  box.querySelector('#logodel')?.addEventListener('click', async () => { if (!confirm('Retirer le logo des documents ?')) return; await api('DELETE', '/api/company/logo'); logoCard(box); });
+}
+
+async function openPdf(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Aperçu impossible');
+  const missing = decodeURIComponent(r.headers.get('X-Champs-Manquants') || '');
+  window.open(URL.createObjectURL(await r.blob()), '_blank');
+  if (missing) toast(`Champs vides pour ce salarié : ${missing}`);
+}
+
+async function viewModeles(v) {
+  const [d, emps, sites] = await Promise.all([api('GET', '/api/modeles'), api('GET', '/api/employees'), api('GET', '/api/sites').catch(() => [])]);
+  const active = emps.filter((e) => e.active && !e.hors_effectif);
+  v.innerHTML = `<h1>Modèles de documents</h1>
+    ${d.has_logo ? '' : '<div class="alert low">Ajoutez le logo de l\'entreprise (Paramètres › Logo) pour qu\'il apparaisse sur vos documents.</div>'}
+    <div class="card"><div class="row"><button type="button" id="mnew">Nouveau modèle</button><button type="button" class="ghost" id="mri">Règlement intérieur (modèle de départ)</button>
+      <label class="ghost-file"><input type="file" id="mimp" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden><span class="btnlike ghost">Importer un Word ou un PDF</span></label></div>
+      <p class="small muted">Un modèle se remplit automatiquement pour chaque salarié (nom, poste, date d'entrée…) et part dans son coffre-fort : à signer, à lire avec accusé de lecture, ou pour information. Un Word importé devient un modèle modifiable ; un PDF est envoyé tel quel.</p></div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Modèle</th><th>Type</th><th>Envoi</th><th class="num">Envoyés</th><th class="num">Signés / lus</th><th></th></tr></thead><tbody>
+      ${d.templates.map((t) => `<tr><td><strong>${esc(t.title)}</strong>${t.folder ? `<small class="muted" style="display:block">dossier : ${esc(t.folder)}</small>` : ''}</td><td>${t.kind === 'fichier' ? 'PDF importé' : 'Texte avec champs'}</td>
+        <td>${esc(d.actions[t.action])}</td><td class="num">${t.sent}</td><td class="num">${t.action === 'none' ? '—' : `${t.done}/${t.sent}`}</td>
+        <td><div class="acts">${t.kind === 'texte' ? `<button type="button" class="ghost small" data-med="${t.id}">Modifier</button>` : ''}<button type="button" class="ghost small" data-map="${t.id}">Aperçu</button><button type="button" class="small" data-msend="${t.id}">Envoyer</button>${t.sent ? `<button type="button" class="ghost small" data-msui="${t.id}">Suivi</button>` : ''}<button type="button" class="ghost small" data-mdel="${t.id}">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun modèle pour le moment.</td></tr>'}</tbody></table></div></div>`;
+  const re = () => viewModeles(v);
+  const editor = async (id) => {
+    const t = id ? await api('GET', `/api/modeles/${id}`) : { title: '', action: 'ack', folder: '', body: '' };
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${id ? 'Modifier le modèle' : 'Nouveau modèle'}</h2><button type="button" class="ghost small" id="mex">Fermer</button></div>
+      <form id="mef"><div class="grid">
+        <label>Titre<input name="title" required maxlength="120" value="${esc(t.title)}" placeholder="ex. Note de service, Charte informatique"></label>
+        <label>Envoi<select name="action">${Object.entries(d.actions).map(([k, l]) => `<option value="${k}" ${k === t.action ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Dossier du coffre-fort<input name="folder" value="${esc(t.folder || '')}" placeholder="ex. Règlement et notes de service" data-allow-empty="1"></label></div>
+        <div class="small" style="margin:8px 0 4px">Insérer un champ : ${d.fields.map((f) => `<button type="button" class="chip" data-fld="${f.key}">${esc(f.label)}</button>`).join(' ')}</div>
+        <textarea name="body" id="mebody" rows="18" class="mebody" placeholder="Rédigez votre document…">${esc(t.body || '')}</textarea>
+        <p class="small muted">Mise en forme : « # » en début de ligne pour un titre, « ## » pour un sous-titre, « - » pour une liste, **texte** sur une ligne pour du gras. Les passages « [à compléter] » sont à remplacer avant l'envoi.</p>
+        <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="meap">Enregistrer et voir l'aperçu</button></div></form></div>`;
+    document.body.appendChild(box);
+    const ta = box.querySelector('#mebody');
+    box.querySelectorAll('[data-fld]').forEach((b) => b.addEventListener('click', () => {
+      const ins = `{{${b.dataset.fld}}}`, s0 = ta.selectionStart, s1 = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s0) + ins + ta.value.slice(s1); ta.focus(); ta.selectionStart = ta.selectionEnd = s0 + ins.length;
+    }));
+    box.querySelector('#mex').addEventListener('click', () => { box.remove(); re(); });
+    const save = async () => {
+      const x = formData(box.querySelector('#mef'));
+      if (id) await api('PUT', `/api/modeles/${id}`, x); else id = (await api('POST', '/api/modeles', x)).id;
+      return id;
+    };
+    onSubmit(box.querySelector('#mef'), async () => { await save(); toast('Modèle enregistré'); box.remove(); re(); });
+    box.querySelector('#meap').addEventListener('click', async () => { try { await save(); await openPdf(`/api/modeles/${id}/apercu.pdf`); } catch (e) { toast(e.message); } });
+  };
+  const sender = (t) => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>Envoyer « ${esc(t.title)} »</h2><button type="button" class="ghost small" id="msx">Fermer</button></div>
+      <form id="msf"><div class="grid"><label>Destinataires<select name="target" id="mstg"><option value="all">Tous les salariés (${active.length})</option>${sites.map((s) => `<option value="site:${s.id}">Site ${esc(s.name)}</option>`).join('')}<option value="choix">Choisir…</option></select></label>
+        <label>Envoi<select name="action">${Object.entries(d.actions).map(([k, l]) => `<option value="${k}" ${k === t.action ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Aperçu pour<select id="msap"><option value="">— Choisir un salarié —</option>${active.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select></label></div>
+        <div id="mspick" class="mspick" hidden>${active.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" style="width:auto"> ${esc(e.last_name)} ${esc(e.first_name)}</label>`).join('')}</div>
+        <div class="row"><button type="submit">Envoyer</button></div></form><div id="msres"></div>
+      <p class="small muted">Chaque salarié reçoit le document dans son coffre-fort, avec une notification s'il les a activées. Signature : électronique simple, avec mot de passe ressaisi et preuve horodatée.</p></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#msx').addEventListener('click', () => { box.remove(); re(); });
+    box.querySelector('#mstg').addEventListener('change', (ev) => { box.querySelector('#mspick').hidden = ev.target.value !== 'choix'; });
+    box.querySelector('#msap').addEventListener('change', (ev) => { if (ev.target.value) openPdf(`/api/modeles/${t.id}/apercu.pdf?employee_id=${ev.target.value}`).catch((e) => toast(e.message)); });
+    const send = async (x, force) => {
+      const body = { action: x.action, force };
+      if (x.target === 'all') body.all = true; else if (x.target.startsWith('site:')) body.site_id = Number(x.target.slice(5));
+      else body.employee_ids = [...box.querySelectorAll('#mspick input:checked')].map((c) => Number(c.value));
+      const r = await api('POST', `/api/modeles/${t.id}/envoyer`, body);
+      box.querySelector('#msres').innerHTML = `<div class="alert info">${r.sent} document(s) envoyé(s).</div>${r.blocked.length ? `<div class="alert medium">Non envoyés, champs vides : ${r.blocked.map((b) => `<div class="small">${esc(b.name)} : ${esc(b.missing.join(', '))}</div>`).join('')}
+        <p class="small">Complétez la fiche de ces salariés, ou envoyez quand même (le texte portera « [à compléter] »).</p><button type="button" class="ghost small" id="msforce">Envoyer quand même</button></div>` : ''}`;
+      box.querySelector('#msforce')?.addEventListener('click', () => {
+        const ids = r.blocked.map((b) => b.employee_id);
+        api('POST', `/api/modeles/${t.id}/envoyer`, { action: x.action, employee_ids: ids, force: true }).then((r2) => { toast(`${r2.sent} document(s) envoyé(s)`); box.remove(); re(); }).catch((e) => toast(e.message));
+      });
+    };
+    onSubmit(box.querySelector('#msf'), (x) => send(x, false));
+  };
+  $('#mnew').addEventListener('click', () => editor(null));
+  $('#mri').addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: 'reglement' }); toast('Modèle de règlement intérieur créé : complétez les passages « [à compléter] »'); editor(r.id); });
+  $('#mimp').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    const title = prompt('Titre du document :', f.name.replace(/\.(docx|pdf)$/i, '')); if (!title) return;
+    const r = await fetch(`/api/modeles/import?title=${encodeURIComponent(title)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || 'Import impossible'); return; }
+    toast(j.kind === 'texte' ? 'Word importé : ajoutez les champs à remplir automatiquement' : 'PDF importé : il sera envoyé tel quel');
+    if (j.kind === 'texte') editor(j.id); else re();
+  });
+  v.querySelectorAll('[data-med]').forEach((b) => b.addEventListener('click', () => editor(Number(b.dataset.med))));
+  v.querySelectorAll('[data-map]').forEach((b) => b.addEventListener('click', () => openPdf(`/api/modeles/${b.dataset.map}/apercu.pdf`).catch((e) => toast(e.message))));
+  v.querySelectorAll('[data-msend]').forEach((b) => b.addEventListener('click', () => sender(d.templates.find((t) => t.id === Number(b.dataset.msend)))));
+  v.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer ce modèle ? Les documents déjà envoyés restent dans les coffres-forts.')) return; await api('DELETE', `/api/modeles/${b.dataset.mdel}`); re(); }));
+  v.querySelectorAll('[data-msui]').forEach((b) => b.addEventListener('click', async () => {
+    const rows = await api('GET', `/api/modeles/${b.dataset.msui}/suivi`);
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>Suivi des envois</h2><button type="button" class="ghost small" id="mux">Fermer</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Envoyé le</th><th>Ouvert</th><th>Signé / lu</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.last_name)} ${esc(r.first_name)}</td><td>${fr(r.sent_at.slice(0, 10))}</td><td>${r.first_viewed_at ? fr(r.first_viewed_at.slice(0, 10)) : '—'}</td>
+        <td>${!r.action ? '<span class="muted">pour information</span>' : r.action_done_at ? `<span class="pill ok">${r.action === 'sign' ? 'signé' : 'lu'} le ${fr(r.action_done_at.slice(0, 10))}</span>` : '<span class="pill warn">en attente</span>'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#mux').addEventListener('click', () => box.remove());
+  }));
+}
+
 // ---------------- Tableau de bord RH ----------------
 async function viewDashboard(v) {
   const alerts = await api('GET', '/api/alerts');
@@ -3161,6 +3283,7 @@ async function viewSettings(v) {
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card" id="exc"></div>
     <div class="card" id="admins"></div>
+    <div class="card" id="logocard"></div>
     <div class="card" id="sec2fa"></div>
     <div class="card" id="ctrlcard"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
@@ -3268,6 +3391,7 @@ async function viewSettings(v) {
     try { await api('POST', '/api/me/detach', { employee_id: id }); toast('C\'est fait : ce compte est désormais uniquement administratif'); ME = null; VIEW = 'admin'; router(); } catch (e) { toast(e.message); }
   });
   twoFaCard($('#sec2fa')).catch(() => {});
+  logoCard($('#logocard')).catch(() => {});
   controlsCard($('#ctrlcard')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;

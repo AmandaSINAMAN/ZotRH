@@ -1,4 +1,5 @@
 'use strict';
+const Logo = require('../lib/logo');
 // Contrats et avenants : rédaction pré-remplie, contrôles légaux, signature de l'employeur (mot de passe),
 // dépôt dans le coffre-fort du salarié pour signature, puis mise à jour de sa fiche à la date d'effet.
 
@@ -193,7 +194,7 @@ function register(app, ctx) {
       const c = contractOf(req), d = dataOf(c), e = employeeOf(req, c.employee_id);
       const off = OFFICIEL.includes(c.kind);
       const info = off ? C.checkOfficiel(c.kind, d, { smicHourly: await smicHourly(), hourlyCap: await hourlyCap(), employee: e, errors: [], warnings: [] }).info : null;
-      const buf = await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { draft: !off, fiche: off, info, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '' }));
+      const buf = await Logo.apply(req.user.company_id, await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { draft: !off, fiche: off, info, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '' })));
       res.set('Content-Type', 'application/pdf').set('Content-Disposition', 'attachment; filename="projet-contrat.pdf"').send(buf);
     } catch (err) { next(err); }
   });
@@ -209,7 +210,7 @@ function register(app, ctx) {
       const me = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id || -1);
       const signer = d.signataire || (me ? `${me.first_name} ${me.last_name}` : req.user.email);
       const at = new Date().toISOString();
-      const buf = await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { employerSigned: { name: signer, at }, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '', signatory: signer }));
+      const buf = await Logo.apply(req.user.company_id, await C.render(c.kind, d, ctxFor(req.user.company_id, e, d, { employerSigned: { name: signer, at }, title: c.kind === 'avenant' ? C.AVENANTS[d.avenant_type] : '', signatory: signer })));
       const docId = storeDocument(req, e.id, c.kind === 'avenant' ? 'avenant' : 'contrat', c.effective_date.slice(0, 7), titleOf(c, d, e), buf);
       q.run("UPDATE documents SET action = 'sign' WHERE id = ?", docId);
       q.run("UPDATE contracts SET status = 'sent', document_id = ?, employer_signed_by = ?, employer_signed_at = ? WHERE id = ?", docId, req.user.id, at, c.id);
@@ -246,7 +247,7 @@ function register(app, ctx) {
       const gt = (req.body || {}).gratification_totale;
       const gratifTotal = gt === '' || gt == null ? null : Math.round(Number(String(gt).replace(',', '.')) * 100);
       const e = employeeOf(req, c.employee_id), company = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
-      const buf = await C.render('stage', d, { company, employee: e, attestation: { company, employee: e, d, gratifTotal, date: today() } });
+      const buf = await Logo.apply(req.user.company_id, await C.render('stage', d, { company, employee: e, attestation: { company, employee: e, d, gratifTotal, date: today() } }));
       const docId = storeDocument(req, e.id, 'attestation', today().slice(0, 7), `Attestation de stage - ${e.first_name} ${e.last_name}`, buf);
       audit(req, 'contrat.attestation_stage', { id: c.id });
       res.json({ ok: true, document_id: docId });
