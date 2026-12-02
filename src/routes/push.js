@@ -6,7 +6,7 @@
 const webpush = require('web-push');
 const { encrypt, decrypt } = require('../lib/secret');
 
-function create({ q, sender }) {
+function create({ q, sender, also }) {
   let keys = null;
   function vapid() {
     if (keys) return keys;
@@ -29,6 +29,7 @@ function create({ q, sender }) {
   function toUsers(userIds, n) {
     const ids = [...new Set((userIds || []).filter(Boolean))];
     if (!ids.length) return Promise.resolve(0);
+    if (also) { try { also(ids, n); } catch { /* e-mail facultatif */ } } // e-mail en complément (catégories choisies)
     const subs = q.all(`SELECT * FROM push_subscriptions WHERE user_id IN (${ids.map(() => '?').join(',')})`, ...ids);
     const payload = JSON.stringify({ title: String(n.title || 'ZotRH').slice(0, 80), body: String(n.body || '').slice(0, 180), url: n.url || '/', tag: n.tag || undefined });
     return Promise.all(subs.map(async (s) => {

@@ -294,7 +294,7 @@ function register(app, ctx) {
     try {
       const b = req.body || {};
       const ne = b.new_employee;
-      let e, invite = null, pending = null;
+      let e, invite = null, pending = null, emailed = false;
       if (ne) {
         // Nouvel embauché : sa fiche est créée à partir du contrat
         if (b.kind === 'avenant') throw bad('Un avenant concerne un salarié déjà présent');
@@ -323,13 +323,18 @@ function register(app, ctx) {
         q.run('INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by) VALUES (?,?,?,?,?,?,?)',
           req.user.company_id, id, sha256(Buffer.from(t)), pending.email, 'employee', new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id);
         invite = `${process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`}/?invitation=${t}`;
+        if (pending.email && ctx.mail && ctx.mail.cfgOf(req.user.company_id).enabled) {
+          const r = await ctx.mail.send(req.user.company_id, { to: pending.email, name: `${pending.first} ${pending.last}`, subject: 'Bienvenue : créez votre espace salarié', title: `Bienvenue ${pending.first} !`,
+            lines: ['Votre employeur vous invite à créer votre espace salarié ZotRH. Vous y ferez votre choix de mutuelle, puis vous signerez votre contrat dans votre coffre-fort.', 'Le lien est valable 7 jours.'], url: invite, button: 'Créer mon espace', category: 'invitation' });
+          emailed = r.ok;
+        }
       }
       const eff = b.kind === 'avenant' ? d.date_effet : d.date_debut;
       const p = newParcours(req.user.company_id, b.kind, e.start_date);
       const r = q.run('INSERT INTO contracts (company_id, employee_id, kind, avenant_type, effective_date, data_enc, created_by, parcours) VALUES (?,?,?,?,?,?,?,?)',
         req.user.company_id, e.id, b.kind, b.kind === 'avenant' ? d.avenant_type : null, eff, encrypt(JSON.stringify(d)), req.user.id, p ? JSON.stringify(p) : null);
       audit(req, 'contrat.draft', { id: Number(r.lastInsertRowid), kind: b.kind, employee_id: e.id });
-      res.status(201).json({ id: Number(r.lastInsertRowid), employee_id: e.id, invite_url: invite, warnings, info: v.info });
+      res.status(201).json({ id: Number(r.lastInsertRowid), employee_id: e.id, invite_url: invite, invite_emailed: emailed, warnings, info: v.info });
     } catch (err) { next(err); }
   });
 

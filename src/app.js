@@ -53,6 +53,8 @@ const modeles = require('./routes/modeles');
 const obligations = require('./routes/obligations');
 const entretiens = require('./routes/entretiens');
 const pushRoutes = require('./routes/push');
+const mailer = require('./lib/mailer');
+const mailRoutes = require('./routes/mail');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -109,7 +111,8 @@ function createApp(db, opts = {}) {
   // ---------- Authentification ----------
   const loginAttempts = new Map();
   const sec = securite.create({ q, clock });
-  const push = pushRoutes.create({ q, sender: opts.pushSender });
+  const mail = mailer.create({ q, fetchImpl });
+  const push = pushRoutes.create({ q, sender: opts.pushSender, also: (ids, n) => mail.notifyUsers(ids, n) });
 
   function startSession(res, userId) {
     const t = token();
@@ -606,7 +609,8 @@ function createApp(db, opts = {}) {
 
   // ---------- Invitations : le salarié choisit lui-même son mot de passe ----------
   const INVITE_DAYS = 7;
-  app.post('/api/employees/:id/invite', auth, role('admin'), (req, res) => {
+  app.post('/api/employees/:id/invite', auth, role('admin'), async (req, res, next) => {
+   try {
     const e = ownEmployee(req, req.params.id);
     const email = String((req.body || {}).email || '').trim().toLowerCase(), r = (req.body || {}).role || 'employee';
     if (!['admin', 'manager', 'employee'].includes(r)) throw bad('Rôle inconnu');
@@ -621,7 +625,14 @@ function createApp(db, opts = {}) {
       req.user.company_id, e.id, sha256(Buffer.from(t)), email, r, new Date(Date.now() + INVITE_DAYS * 86400000).toISOString(), req.user.id);
     audit(req, 'invitation.create', { employee_id: e.id, role: r });
     const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: INVITE_DAYS, email: email || null, first_name: e.first_name });
+    const url = `${origin}/?invitation=${t}`;
+    // Avec les e-mails activés (Brevo), l'invitation part directement à l'adresse indiquée
+    const sent = email && mail.cfgOf(req.user.company_id).enabled
+      ? await mail.send(req.user.company_id, { to: email, name: `${e.first_name} ${e.last_name}`, subject: 'Votre espace salarié ZotRH', title: `Bienvenue ${e.first_name} !`,
+        lines: [`Votre employeur vous invite à créer votre espace salarié ZotRH : planning, badgeage, congés, coffre-fort de vos documents.`, `Le lien est valable ${INVITE_DAYS} jours. Vous choisirez vous-même votre mot de passe.`], url, button: 'Créer mon espace', category: 'invitation' })
+      : null;
+    res.status(201).json({ url, expires_days: INVITE_DAYS, email: email || null, first_name: e.first_name, emailed: Boolean(sent?.ok), email_error: sent && !sent.ok ? sent.error : null });
+   } catch (err) { next(err); }
   });
 
   // Comptes séparés : l'administrateur (compte pro) crée son compte salarié personnel, avec une adresse que personne ne verra
@@ -1374,6 +1385,7 @@ function createApp(db, opts = {}) {
         q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
           VALUES (?,?, 'bulletin', ?,?,?,?,?,?)`, req.user.company_id, g.employee_id, period, title, key, g.bytes.length, sha256(g.bytes), req.user.id);
         created.push({ employee_id: g.employee_id, pages: g.pages });
+        push.toEmployee(g.employee_id, { title: 'Votre bulletin de paie est disponible', body: title, url: '/#/coffre', tag: 'coffre' });
         const net = netOf(g.pages);
         if (net != null) {
           q.run(`INSERT INTO payroll_nets (company_id, employee_id, period, net_cents) VALUES (?,?,?,?)
@@ -1909,13 +1921,14 @@ function createApp(db, opts = {}) {
   const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
   materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, signHooks });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
-  contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks, mutuelleHooks, sendTemplate: mdl.sendTo });
+  contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks, mutuelleHooks, sendTemplate: mdl.sendTo, mail });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

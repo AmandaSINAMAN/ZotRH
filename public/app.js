@@ -2290,6 +2290,37 @@ async function viewAppli(v) {
 }
 
 // ---------------- Logo et modèles de documents ----------------
+/** E-mails automatiques (Brevo) : clé saisie une fois, jamais réaffichée ; catégories ; test ; journal. */
+async function mailCard(box) {
+  if (!box) return;
+  const m = await api('GET', '/api/mail/settings');
+  box.innerHTML = `<h2>E-mails automatiques (Brevo)</h2>
+    <p class="small">ZotRH envoie un e-mail en plus des notifications de l'application : invitations, documents à signer, bulletins, congés, et un récapitulatif chaque matin pour les administrateurs. Le contenu reste sobre (aucun montant, aucun motif médical, aucun document joint) : le salarié se connecte pour voir le détail.</p>
+    <details class="small"><summary><strong>Comment obtenir la clé Brevo (gratuit, 300 e-mails par jour)</strong></summary><ol>
+      <li>Créez un compte gratuit sur brevo.com.</li><li>Dans Brevo : <em>Expéditeurs, domaines et IP dédiées › Expéditeurs</em>, ajoutez l'adresse qui enverra les e-mails (ex. rh@votre-domaine.re) et validez-la avec le lien reçu.</li>
+      <li>Pour éviter les indésirables, authentifiez votre domaine dans <em>Domaines</em> (Brevo indique les enregistrements à ajouter chez votre hébergeur, par exemple OVH).</li>
+      <li>Dans <em>SMTP & API › Clés API</em>, créez une clé et collez-la ci-dessous. Elle est chiffrée et ne s'affichera plus jamais, même pour vous.</li></ol></details>
+    <form id="mlf"><div class="grid">
+      <label>Clé d'API Brevo<input type="password" name="api_key" autocomplete="off" placeholder="${m.has_key ? '•••••••• (enregistrée — laissez vide pour la garder)' : 'xkeysib-…'}" data-allow-empty="1"></label>
+      <label>Adresse d'expéditeur (validée dans Brevo)<input type="email" name="sender_email" value="${esc(m.sender_email)}" data-allow-empty="1" placeholder="rh@votre-domaine.re"></label>
+      <label>Nom affiché<input name="sender_name" value="${esc(m.sender_name)}" maxlength="80" data-allow-empty="1"></label></div>
+      <label class="row small"><input type="checkbox" name="enabled" ${m.active ? 'checked' : ''} style="width:auto"> <strong>Activer les e-mails automatiques</strong></label>
+      <fieldset class="efs"><legend>Ce qui part par e-mail</legend>${Object.entries(m.labels).map(([k, l]) => `<label class="row small"><input type="checkbox" name="c_${k}" ${m.categories[k] ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}</fieldset>
+      <div class="row"><button type="submit">Enregistrer</button>${m.has_key ? '<button type="button" class="ghost" id="mltest">M\'envoyer un e-mail de test</button><button type="button" class="ghost" id="mlrecap">Envoyer le récapitulatif maintenant</button>' : ''}
+        ${m.own_key ? '<button type="button" class="ghost small" id="mldel">Supprimer la clé</button>' : ''}</div></form>
+    <p class="small muted">État : ${m.enabled ? `<span class="pill ok">actifs</span> · ${m.sent_today} e-mail(s) envoyé(s) aujourd'hui` : m.has_key ? '<span class="pill warn">clé enregistrée, e-mails désactivés</span>' : '<span class="pill">non configurés</span>'}</p>
+    ${m.log.length ? `<details class="small"><summary>Derniers envois (${m.log.length})</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Destinataire</th><th>Objet</th><th>État</th></tr></thead><tbody>
+      ${m.log.map((x) => `<tr><td>${dateTime(x.created_at + 'Z')}</td><td>${esc(x.to_email)}</td><td>${esc(x.subject)}</td><td>${x.status === 'envoye' ? '<span class="pill ok">envoyé</span>' : `<span class="pill bad" title="${esc(x.error || '')}">échec</span><small class="muted" style="display:block">${esc(x.error || '')}</small>`}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
+  onSubmit(box.querySelector('#mlf'), async (x) => {
+    const body = { sender_email: x.sender_email || '', sender_name: x.sender_name || '', enabled: Boolean(x.enabled), categories: Object.fromEntries(Object.keys(m.labels).map((k) => [k, Boolean(x[`c_${k}`])])) };
+    if (x.api_key) body.api_key = x.api_key;
+    await api('PUT', '/api/mail/settings', body); toast('Réglages des e-mails enregistrés'); mailCard(box);
+  });
+  box.querySelector('#mltest')?.addEventListener('click', async (ev) => { ev.target.disabled = true; try { const r = await api('POST', '/api/mail/test'); toast(`E-mail de test envoyé à ${r.to}`); } catch (e) { toast(e.message); } mailCard(box); });
+  box.querySelector('#mlrecap')?.addEventListener('click', async () => { try { const r = await api('POST', '/api/mail/recap'); toast(r.nothing ? 'Rien à signaler aujourd\'hui : pas d\'e-mail envoyé' : `Récapitulatif envoyé (${r.sent})`); } catch (e) { toast(e.message); } mailCard(box); });
+  box.querySelector('#mldel')?.addEventListener('click', async () => { if (!confirm('Supprimer la clé Brevo ? Les e-mails ne partiront plus.')) return; await api('PUT', '/api/mail/settings', { api_key: '', enabled: false }); mailCard(box); });
+}
+
 /** Logo de l'entreprise : apposé sur tous les documents produits par ZotRH. */
 async function logoCard(box) {
   const has = await fetch('/api/company/logo', { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
@@ -2918,7 +2949,8 @@ function employeeForm(e, sites, emps = []) {
   if ($('#ivf')) onSubmit($('#ivf'), async (d) => {
     const r = await api('POST', `/api/employees/${e.id}/invite`, d);
     const msg = `Bonjour ${r.first_name}, voici le lien pour créer votre espace ZotRH (valable ${r.expires_days} jours) : ${r.url}`;
-    $('#ivres').innerHTML = `<div class="alert info"><strong>Lien d'invitation créé</strong>${r.email ? ` pour ${esc(r.email)}` : ''}, valable ${r.expires_days} jours. Le salarié choisira lui-même ${r.email ? '' : 'son adresse de connexion et '}son mot de passe.
+    if (r.emailed) toast(`Invitation envoyée par e-mail à ${r.email}`); else if (r.email_error) toast(`E-mail non envoyé (${r.email_error}) : transmettez le lien`);
+    $('#ivres').innerHTML = `<div class="alert info"><strong>${r.emailed ? 'Invitation envoyée par e-mail' : 'Lien d\'invitation créé'}</strong>${r.email ? ` pour ${esc(r.email)}` : ''}, valable ${r.expires_days} jours. Le salarié choisira lui-même ${r.email ? '' : 'son adresse de connexion et '}son mot de passe.
       <div class="calurl"><input readonly value="${esc(r.url)}" id="ivurl"><button type="button" id="ivcopy">Copier</button></div>
       <div class="row small"><a href="mailto:${encodeURIComponent(r.email || '')}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">Envoyer par e-mail</a>
       <a href="sms:?&body=${encodeURIComponent(msg)}">Envoyer par SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div></div>`;
@@ -3933,6 +3965,7 @@ async function viewSettings(v) {
     <div class="card" id="exc"></div>
     <div class="card" id="admins"></div>
     <div class="card" id="logocard"></div>
+    <div class="card" id="mailcard"></div>
     <div class="card" id="sec2fa"></div>
     <div class="card" id="ctrlcard"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
@@ -4042,6 +4075,7 @@ async function viewSettings(v) {
   });
   twoFaCard($('#sec2fa')).catch(() => {});
   logoCard($('#logocard')).catch(() => {});
+  mailCard($('#mailcard')).catch(() => {});
   controlsCard($('#ctrlcard')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;
@@ -4929,6 +4963,7 @@ async function viewContrats(v) {
         : await api('POST', '/api/contrats', emp.value === 'new' ? { new_employee: { first_name: $('#cnfirst').value, last_name: $('#cnlast').value, email: $('#cnmail').value }, kind: kind.value, data }
           : { employee_id: Number(emp.value), kind: kind.value, data });
       CT_EDIT = null;
+      if (r.invite_url && r.invite_emailed) toast(`Invitation envoyée par e-mail à ${$('#cnmail').value}`);
       if (r.invite_url) inviteDialog(r.invite_url, $('#cnfirst').value, $('#cnmail').value);
       if (r.info?.pct) toast(`Préparé. Minimum légal : ${r.info.pct} % du SMIC${r.info.min_cents ? `, soit ${euros(r.info.min_cents)}` : ''}`);
       if (r.warnings?.length) alert(`Projet enregistré. Points à vérifier :\n\n- ${r.warnings.join('\n- ')}`);
