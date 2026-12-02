@@ -23,8 +23,56 @@ function parseFeed(xml, source) {
   return items;
 }
 
+/** Thèmes reconnus d'après le titre et le résumé : servent aux filtres « mes thèmes ». */
+const THEMES = {
+  paie: ['Paie et cotisations', /cotisation|salaire|smic|\bpaie\b|urssaf|plafond de la s|bulletin|prime|gratification|r[ée]mun[ée]ration|net social|allègement|all[eè]gement/],
+  contrats: ['Contrats et embauche', /contrat|embauche|recrut|\bcdd\b|\bcdi\b|p[ée]riode d.essai|int[ée]rim|dpae/],
+  temps: ['Temps de travail et congés', /cong[ée]|temps de travail|heures? suppl|jour f[ée]ri[ée]|repos|arr[eê]t de travail|absence|t[ée]l[ée]travail|horaire/],
+  formation: ['Formation et apprentissage', /formation|apprenti|alternance|\bcpf\b|\bopco\b|qualiopi|stagiaire|\bstage|professionnalisation|comp[ée]tences/],
+  sante: ['Santé et sécurité', /sant[ée]|s[ée]curit[ée] au travail|accident du travail|m[ée]decine du travail|maladie|pr[ée]vention|harc[eè]lement|risques? pro/],
+  aides: ['Aides et dispositifs', /\baide|subvention|dispositif|cr[ée]dit d.imp[oô]t|exon[ée]ration|bonus|financement/],
+  outremer: ['Outre-mer et La Réunion', /outre-mer|r[ée]union|\bdom\b|lodeom|ultramarin|drom/],
+  declarations: ['Impôts et déclarations', /imp[oô]t|fiscal|d[ée]claration|\bdsn\b|\btva\b|pr[ée]l[eè]vement [àa] la source|net-entreprises/],
+  protection: ['Retraite, santé, chômage', /retraite|pr[ée]voyance|mutuelle|compl[ée]mentaire sant[ée]|ch[oô]mage|france travail|assurance/],
+  rupture: ['Départs et ruptures', /licenciement|d[ée]mission|rupture|d[ée]part|fin de contrat|reclassement/],
+};
+const themesOf = (x) => { const t = `${x.title} ${x.summary || ''}`.normalize('NFC').toLowerCase(); return Object.entries(THEMES).filter(([, [, re]]) => re.test(t)).map(([k]) => k); };
+// Sources ajoutées par l'administrateur : flux RSS publics en https uniquement (pas d'adresse interne)
+const okFeed = (u) => { try { const x = new URL(u); return x.protocol === 'https:' && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i.test(x.hostname) && !/^\d+\.\d+\.\d+\.\d+$/.test(x.hostname); } catch { return false; } };
+
 function register(app, ctx) {
-  const { auth, clock, fetchImpl, ccn, keyParameters } = ctx;
+  const { auth, clock, fetchImpl, ccn, keyParameters, q, role, bad, audit } = ctx;
+  if (q) { try { q.run('ALTER TABLE companies ADD COLUMN actu_feeds TEXT'); } catch { /* déjà présente */ } }
+  const extraOf = (cid) => { try { return (JSON.parse(q.get('SELECT actu_feeds FROM companies WHERE id = ?', cid)?.actu_feeds || '[]') || []).filter((f) => okFeed(f.url)); } catch { return []; } };
+  const extraCache = new Map(); // url → { at, items, error }
+  async function extraItems(cid) {
+    const out = [], errors = [];
+    for (const f of extraOf(cid).slice(0, 8)) {
+      let c = extraCache.get(f.url);
+      if (!c || Date.now() - c.at > TTL) {
+        c = { at: Date.now(), items: [], error: null };
+        try {
+          const r = await Promise.race([fetchImpl(f.url, { headers: { 'User-Agent': 'ZotRH (actualites)', Accept: 'application/rss+xml, application/xml, text/xml' } }), new Promise((_, no) => setTimeout(() => no(new Error('délai dépassé')), 5000))]);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          c.items = parseFeed((await r.text()).slice(0, 2000000), f.name).slice(0, 20);
+        } catch (err) { c.error = `${f.name} indisponible (${err.message})`; }
+        extraCache.set(f.url, c);
+      }
+      out.push(...c.items); if (c.error) errors.push(c.error);
+    }
+    return { items: out, errors };
+  }
+  if (q && role) {
+    app.get('/api/actualites/sources', auth, role('admin'), (req, res) => res.json({ builtin: FEEDS.map((f) => f.name), extra: extraOf(req.user.company_id) }));
+    app.put('/api/actualites/sources', auth, role('admin'), (req, res) => {
+      const list = (Array.isArray(req.body?.extra) ? req.body.extra : []).slice(0, 8).map((f) => ({ name: String(f.name || '').trim().slice(0, 60) || 'Source', url: String(f.url || '').trim().slice(0, 500) }));
+      for (const f of list) if (!okFeed(f.url)) throw bad(`Adresse refusée : ${f.url} (flux RSS public en https://)`);
+      q.run('UPDATE companies SET actu_feeds = ? WHERE id = ?', JSON.stringify(list), req.user.company_id);
+      for (const f of list) extraCache.delete(f.url);
+      audit(req, 'actualites.sources', { n: list.length });
+      res.json({ extra: list });
+    });
+  }
   const cache = { at: 0, items: [], errors: [] };
   let loading = null;
   async function load() {
@@ -58,8 +106,13 @@ function register(app, ctx) {
         try { for (const a of ccn.alertsFor(req.user.company_id)) zotrh.push({ source: 'Convention collective', title: a.title, summary: a.detail, date: a.date }); } catch { /* veille indisponible */ }
       }
       const f = await feeds();
-      const items = [...zotrh, ...f.items].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-      res.json({ items, sources: FEEDS.map((x) => x.name), errors: f.errors, updated_at: f.at ? new Date(f.at).toISOString() : null });
+      const ex = q && req.user.company_id ? await extraItems(req.user.company_id) : { items: [], errors: [] };
+      const seen = new Set();
+      const items = [...zotrh, ...f.items, ...ex.items].filter((x) => { const k = x.link || x.title; if (seen.has(k)) return false; seen.add(k); return true; })
+        .map((x) => ({ ...x, themes: x.source === 'ZotRH' ? ['paie'] : x.source === 'Convention collective' ? ['paie', 'contrats'] : themesOf(x) }))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      res.json({ items, themes: Object.fromEntries(Object.entries(THEMES).map(([k, [l]]) => [k, l])), sources: [...FEEDS.map((x) => x.name), ...(q && req.user.company_id ? extraOf(req.user.company_id).map((x) => x.name) : [])],
+        errors: [...f.errors, ...ex.errors], updated_at: f.at ? new Date(f.at).toISOString() : null });
     } catch (err) { next(err); }
   });
 }

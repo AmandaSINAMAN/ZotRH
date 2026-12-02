@@ -96,8 +96,8 @@ const ROUTES = {
   '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
-  '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
-  '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/frais': { group: 'Salariés et dossiers', label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
+  '#/coffre': { group: 'Documents', label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
@@ -111,29 +111,30 @@ const ROUTES = {
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
-  '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
-  '#/suivi': { label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
+  '#/salaries': { group: 'Salariés et dossiers', label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
+  '#/suivi': { group: 'Salariés et dossiers', label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
   '#/arrets': { label: 'Arrêts de travail', section: 'Paie', roles: ['admin', 'manager'], view: viewArrets, nav: false, parent: '#/variables' },
-  '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
-  '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
-  '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
-  '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
-  '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
-  '#/recrutement': { label: 'Recrutement', section: 'RH', roles: ['admin'], view: viewRecrutement, badge: 'nb-recru' },
-  '#/formation': { label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
-  '#/entretiens': { label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
-  '#/obligations': { label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
-  '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
+  '#/materiel': { group: 'Salariés et dossiers', label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
+  '#/contrats': { group: 'Documents', label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
+  '#/modeles': { group: 'Documents', label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
+  '#/registre': { group: 'Salariés et dossiers', label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
+  '#/mutuelle-rh': { group: 'Salariés et dossiers', label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
+  '#/recrutement': { group: 'Recruter et former', label: 'Recrutement', section: 'RH', roles: ['admin'], view: viewRecrutement, badge: 'nb-recru' },
+  '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
+  '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
+  '#/obligations': { group: 'Conformité', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
+  '#/contacts': { group: 'Conformité', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
-  '#/groupe': { label: 'Groupe et gérant', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
+  '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
+  '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/rgpd': { label: 'RGPD', section: 'Paramètres', roles: ['admin'], view: viewRgpd },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
-const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
+const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Apprendre', 'Groupe', 'Paramètres'];
 // Un administrateur ou responsable qui est aussi salarié bascule entre « Administration » et « Mon espace salarié »
 let VIEW = (() => { try { return localStorage.getItem('zotrh-view') || 'admin'; } catch { return 'admin'; } })();
 let NAV_ROLE = null; // rôle utilisé pour composer le menu (celui du compte, ou « salarié » en vue Mon espace)
@@ -159,7 +160,7 @@ async function router() {
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/actualites', '#/affichage', '#/organigramme'];
+  const VIEWER = ['#/groupe', '#/apprendre', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/actualites', '#/affichage', '#/organigramme'];
   const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
@@ -170,7 +171,7 @@ async function router() {
   }
   NAV_ROLE = dual && VIEW === 'perso' ? 'employee' : ME.user.role;
   // Compte d'administration sans fiche salarié : pas d'écrans personnels (badger, mon temps) — on badge avec son compte salarié
-  const inView = (r) => (!dual ? !(r.perso && ['admin', 'manager'].includes(ME.user.role)) : VIEW === 'perso' ? r.roles.includes('employee') && r.section !== 'Groupe' : !r.perso);
+  const inView = (r) => (!dual ? !(r.perso && ['admin', 'manager'].includes(ME.user.role)) : VIEW === 'perso' ? r.roles.includes('employee') && r.view !== viewGroupe : !r.perso);
   const def = viewerOnly ? '#/groupe' : NAV_ROLE === 'employee' ? '#/badger' : '#/tableau';
   const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
@@ -296,12 +297,24 @@ const ICON_PATHS = {
   '#/variables': '<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>',
   '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
   '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  '#/apprendre': '<path d="M3 6l9-3 9 3-9 3z"/><path d="M7 8v5c0 1.5 2.2 3 5 3s5-1.5 5-3V8M21 6v6"/>',
   '#/groupe': '<rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6M7 7h4M7 11h4M7 15h4"/>',
   '#/fournisseur': '<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>',
   '#/parametres': '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
 };
 const navIcon = (h) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[h] || '<circle cx="12" cy="12" r="8"/>'}</svg>`;
 
+/** Sous-dossiers d'une rubrique : liens sans groupe d'abord, puis un dossier repliable par groupe (ouvert s'il contient l'écran affiché). */
+function navGroups(items, link, hash, sec) {
+  if ((NAV_ROLE || ME.user.role) === 'employee' || !items.some(([, r]) => r.group)) return items.map(link).join('');
+  let open = []; try { open = JSON.parse(localStorage.getItem('zotrh-nav-open') || '[]'); } catch { /* */ }
+  const loose = items.filter(([, r]) => !r.group), groups = [...new Set(items.filter(([, r]) => r.group).map(([, r]) => r.group))];
+  return loose.map(link).join('') + groups.map((g) => {
+    const list = items.filter(([, r]) => r.group === g), key = `${sec}/${g}`;
+    const isOpen = list.some(([h]) => h === hash) || open.includes(key);
+    return `<div class="nav-grp ${isOpen ? 'open' : ''}" data-grp="${esc(key)}"><button type="button" class="nav-grp-btn" aria-expanded="${isOpen}">${esc(g)}${list.some(([, r]) => r.badge) ? `<span class="nbadge" data-secbadge="${list.filter(([, r]) => r.badge).map(([, r]) => r.badge).join(',')}" hidden></span>` : ''}</button><div class="nav-grp-items">${list.map(link).join('')}</div></div>`;
+  }).join('');
+}
 function renderNav(entries, hash) {
   const nav = $('#nav');
   const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${navIcon(h)}<span class="lbl">${esc(r.label)}</span>${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
@@ -315,8 +328,13 @@ function renderNav(entries, hash) {
     const active = items.some(([h]) => h === hash);
     if (items.length === 1) return `<div class="nav-sec single">${link(items[0]).replace('class="', `class="nav-top `)}</div>`;
     return `<div class="nav-sec ${active ? 'active' : ''}"><button type="button" class="nav-btn" aria-expanded="false">${esc(sec)}${items.some(([, r]) => r.badge) ? `<span class="nbadge" data-secbadge="${items.filter(([, r]) => r.badge).map(([, r]) => r.badge).join(',')}" hidden></span>` : ''}</button>
-      <div class="nav-menu">${items.map(link).join('')}</div></div>`;
+      <div class="nav-menu">${navGroups(items, link, hash, sec)}</div></div>`;
   }).join('');
+  nav.querySelectorAll('.nav-grp-btn').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const g = b.parentElement, isOpen = g.classList.toggle('open'); b.setAttribute('aria-expanded', String(isOpen));
+    try { const k = g.dataset.grp; let o = JSON.parse(localStorage.getItem('zotrh-nav-open') || '[]'); o = isOpen ? [...new Set([...o, k])] : o.filter((x) => x !== k); localStorage.setItem('zotrh-nav-open', JSON.stringify(o)); } catch { /* */ }
+  }));
   nav.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
     const sec = b.parentElement, open = !sec.classList.contains('open');
@@ -3413,6 +3431,51 @@ async function viewDashboard(v) {
 // ---------------- Salariés ----------------
 const CONTRACTS = { CDI: 'CDI', CDD: 'CDD', APPRENTISSAGE: 'Apprentissage', STAGE: 'Stage' };
 
+// ---------------- Apprendre : dictionnaire, micro-formations, liens ----------------
+let LEARN_TAB = 'dico', LEARN_CAT = '';
+async function viewApprendre(v) {
+  const d = await api('GET', '/api/apprendre');
+  const cats = [...new Set(d.termes.map((t) => t.cat))].sort((a, b) => a.localeCompare(b, 'fr'));
+  const tabs = [['dico', `Dictionnaire (${d.termes.length})`], ...(d.modules.length ? [['modules', 'Micro-formations']] : []), ['liens', `Liens et formations${d.liens.length ? ` (${d.liens.length})` : ''}`]];
+  if (!tabs.some(([k]) => k === LEARN_TAB)) LEARN_TAB = 'dico';
+  const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  v.innerHTML = `<h1>Apprendre</h1>
+    <p class="muted">Les mots, les règles et les gestes de la RH et de la paie, expliqués simplement. Informations générales : votre convention collective peut prévoir mieux.</p>
+    <div class="tabs">${tabs.map(([k, l]) => `<button type="button" class="btnlike small ${LEARN_TAB === k ? '' : 'ghost'}" data-lt="${k}">${l}</button>`).join('')}</div>
+    ${LEARN_TAB === 'dico' ? `<div class="card"><input type="search" id="lq" placeholder="Chercher un mot : CDD, net imposable, carence, DSN…" autocomplete="off">
+      <div class="row" style="flex-wrap:wrap;gap:6px;margin:10px 0"><button type="button" class="small ${LEARN_CAT ? 'ghost' : ''}" data-lc="">Tout</button>${cats.map((c) => `<button type="button" class="small ${LEARN_CAT === c ? '' : 'ghost'}" data-lc="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <div class="glossary">${d.termes.map((t) => `<details class="term" data-cat="${esc(t.cat)}" data-s="${esc(norm(`${t.terme} ${t.def} ${t.ref}`))}"><summary><strong>${esc(t.terme)}</strong> <span class="pill">${esc(t.cat)}</span></summary>
+        <p>${esc(t.def || '')}</p>${t.ref ? `<p class="small muted">${/^https:\/\//.test(t.ref) ? `<a href="${esc(t.ref)}" target="_blank" rel="noopener">${esc(t.ref)}</a>` : esc(t.ref)}</p>` : ''}
+        <p class="small"><a href="https://code.travail.gouv.fr/recherche?q=${encodeURIComponent(t.terme)}" target="_blank" rel="noopener">En savoir plus sur le Code du travail numérique ›</a>${t.own_id && d.can_edit ? ` · <button type="button" class="linklike small" data-ldel="${t.own_id}">Retirer ce terme</button>` : ''}</p></details>`).join('')}</div>
+      <p class="small muted" id="lnone" hidden>Aucun résultat. ${d.can_edit ? 'Ajoutez ce terme ci-dessous pour votre équipe.' : ''}</p>
+      ${d.can_edit ? `<details><summary class="small"><strong>Ajouter un terme de votre entreprise</strong></summary><form id="ltf" class="grid"><label>Terme<input name="title" required></label><label>Catégorie<input name="category" list="lcats" placeholder="Entreprise"><datalist id="lcats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+        <label style="grid-column:1/-1">Explication<textarea name="body" rows="3" required></textarea></label><label style="grid-column:1/-1">Référence ou lien (facultatif)<input name="url" placeholder="Accord d'entreprise du…, ou https://…"></label><div><button type="submit">Ajouter</button></div></form></details>` : ''}</div>` : ''}
+    ${LEARN_TAB === 'modules' ? `<div class="grid2">${d.modules.map((m) => `<div class="card lmod ${m.done ? 'done' : ''}"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(m.title)}</h2>${m.done ? '<span class="pill ok">Vu</span>' : `<span class="pill">${esc(m.duree)}</span>`}</div>
+        <ol>${m.steps.map(([t, x, href]) => `<li><strong>${esc(t)}</strong><br><span class="small">${esc(x)}</span>${href ? ` <a class="small" href="${href}">Ouvrir l'écran ›</a>` : ''}</li>`).join('')}</ol>
+        <button type="button" class="ghost small" data-lmod="${m.key}" data-done="${m.done ? 1 : 0}">${m.done ? 'Marquer comme non vu' : 'J\'ai compris'}</button></div>`).join('')}</div>` : ''}
+    ${LEARN_TAB === 'liens' ? `<div class="card"><h2>Liens et formations courtes</h2><p class="small muted">Vidéos, articles, webinaires, fiches officielles… choisis par votre service RH pour rester informé.</p>
+      ${d.liens.map((l) => `<div class="absent"><span><strong>${l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>` : esc(l.title)}</strong>${l.category ? ` <span class="pill">${esc(l.category)}</span>` : ''}${l.audience === 'equipe' ? ' <small class="muted">(administrateurs et responsables)</small>' : ''}${l.body ? `<small class="muted" style="display:block;white-space:pre-line">${esc(l.body)}</small>` : ''}</span>
+        <span class="vacts"><button type="button" class="ghost small" data-llink="${l.id}" data-done="${l.done ? 1 : 0}">${l.done ? 'Vu' : 'Marquer vu'}</button>${d.can_edit ? `<button type="button" class="ghost small" data-ldel="${l.id}">Retirer</button>` : ''}</span></div>`).join('') || '<p class="muted small">Aucun lien pour le moment.</p>'}
+      ${d.can_edit ? `<details ${d.liens.length ? '' : 'open'}><summary class="small"><strong>Ajouter un lien ou une micro-formation</strong></summary><form id="llf" class="grid"><label>Titre<input name="title" required placeholder="Webinaire Urssaf : la DSN en 30 minutes"></label><label>Lien<input name="url" placeholder="https://…"></label>
+        <label>Thème<input name="category" placeholder="Paie, contrats, formation…"></label><label>Pour<select name="audience"><option value="tous">Tout le monde</option><option value="equipe">Administrateurs et responsables</option></select></label>
+        <label style="grid-column:1/-1">Ce qu'il faut retenir (facultatif)<textarea name="body" rows="3"></textarea></label><div><button type="submit">Ajouter</button></div></form></details>` : ''}</div>` : ''}`;
+  v.querySelectorAll('[data-lt]').forEach((b) => b.addEventListener('click', () => { LEARN_TAB = b.dataset.lt; viewApprendre(v); }));
+  const filter = () => {
+    const t = norm($('#lq')?.value.trim()); let n = 0;
+    v.querySelectorAll('.term').forEach((x) => { const ok = (!LEARN_CAT || x.dataset.cat === LEARN_CAT) && (!t || x.dataset.s.includes(t)); x.hidden = !ok; if (ok) n++; if (t && ok && n <= 3) x.open = true; });
+    if ($('#lnone')) $('#lnone').hidden = n > 0;
+  };
+  $('#lq')?.addEventListener('input', filter);
+  v.querySelectorAll('[data-lc]').forEach((b) => b.addEventListener('click', () => { LEARN_CAT = b.dataset.lc; v.querySelectorAll('[data-lc]').forEach((x) => x.classList.toggle('ghost', x !== b)); filter(); }));
+  if (LEARN_CAT) filter();
+  const mark = async (item, done) => { await api('POST', '/api/apprendre/fait', { item, done }); viewApprendre(v); };
+  v.querySelectorAll('[data-lmod]').forEach((b) => b.addEventListener('click', () => mark(`m:${b.dataset.lmod}`, b.dataset.done !== '1')));
+  v.querySelectorAll('[data-llink]').forEach((b) => b.addEventListener('click', () => mark(`l:${b.dataset.llink}`, b.dataset.done !== '1')));
+  v.querySelectorAll('[data-ldel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Retirer cet élément ?')) return; await api('DELETE', `/api/apprendre/${b.dataset.ldel}`); viewApprendre(v); }));
+  if ($('#ltf')) onSubmit($('#ltf'), async (x) => { await api('POST', '/api/apprendre', { ...x, kind: 'terme' }); toast('Terme ajouté'); viewApprendre(v); });
+  if ($('#llf')) onSubmit($('#llf'), async (x) => { await api('POST', '/api/apprendre', { ...x, kind: 'lien' }); toast('Ajouté'); viewApprendre(v); });
+}
+
 // ---------------- RGPD ----------------
 async function viewRgpd(v) {
   const d = await api('GET', '/api/rgpd');
@@ -5366,17 +5429,49 @@ async function viewActualites(v) {
   const d = await api('GET', '/api/actualites');
   const when = (x) => (x.date ? new Date(x.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
   const icon = { ZotRH: ICO.pinned, 'Convention collective': ICO.doc };
+  // Mes thèmes (gardés sur cet appareil) et date de dernière visite (badge « nouveau »)
+  let mine = []; let last = ''; try { mine = JSON.parse(localStorage.getItem('zotrh-actu-themes') || '[]'); last = localStorage.getItem('zotrh-actu-seen') || ''; localStorage.setItem('zotrh-actu-seen', new Date().toISOString()); } catch { /* */ }
+  mine = mine.filter((k) => d.themes[k]);
+  const count = (k) => d.items.filter((x) => (x.themes || []).includes(k)).length;
   v.innerHTML = `${commTabs('actualites')}
-    <div class="card"><h2>Actualités sociales et RH</h2>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Actualités sociales et RH</h2>${ME.user.role === 'admin' ? '<button type="button" class="ghost small" id="actsrc">Sources</button>' : ''}</div>
       <p class="small muted">Sources : ${d.sources.map(esc).join(', ')}, convention collective et repères de paie suivis par ZotRH${d.updated_at ? ` · mis à jour le ${dateTime(d.updated_at)}` : ''}.</p>
       ${d.errors.length ? `<p class="small muted">${d.errors.map(esc).join(' · ')} : réessayez plus tard.</p>` : ''}
-      <input type="search" id="actq" placeholder="Rechercher dans les actualités…" style="margin:6px 0 10px">
-      <div class="actus">${d.items.map((x) => `<article class="actu" data-s="${esc(`${x.title} ${x.summary || ''}`.toLowerCase())}">
-        <div class="actu-meta"><span class="pill">${icon[x.source] || ICO.news} ${esc(x.source)}</span><small class="muted">${esc(when(x))}</small></div>
+      <div id="actsrcbox"></div>
+      <p class="small" style="margin:8px 0 4px"><strong>Mes thèmes</strong> <span class="muted">cliquez pour choisir ce qui vous intéresse (aucun = tout)</span></p>
+      <div class="row actthemes" style="flex-wrap:wrap;gap:6px">${Object.entries(d.themes).map(([k, l]) => `<button type="button" class="small ${mine.includes(k) ? '' : 'ghost'}" data-th="${k}">${esc(l)} <small>${count(k)}</small></button>`).join('')}</div>
+      <div class="row" style="gap:8px;margin:10px 0"><input type="search" id="actq" placeholder="Rechercher dans les actualités…" style="flex:1"><label class="row small" style="gap:6px;white-space:nowrap"><input type="checkbox" id="actnew" style="width:auto"> Nouvelles depuis ma dernière visite</label></div>
+      <div class="actus">${d.items.map((x) => `<article class="actu" data-th="${(x.themes || []).join(' ')}" data-new="${last && x.date && x.date > last ? 1 : 0}" data-s="${esc(`${x.title} ${x.summary || ''}`.toLowerCase())}">
+        <div class="actu-meta"><span class="pill">${icon[x.source] || ICO.news} ${esc(x.source)}</span>${last && x.date && x.date > last ? '<span class="pill ok">nouveau</span>' : ''}<small class="muted">${esc(when(x))}</small>${(x.themes || []).map((t) => `<small class="tag">${esc(d.themes[t] || t)}</small>`).join('')}</div>
         <strong>${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}</strong>
         ${x.summary ? `<p class="small">${esc(x.summary)}</p>` : ''}</article>`).join('') || '<p class="muted">Aucune actualité pour le moment.</p>'}</div>
-      <p class="notice">Informations générales : vérifiez toujours sur le site officiel avant d'agir. Les repères ZotRH (SMIC, plafond) viennent du moteur de calcul officiel de l'Urssaf.</p></div>`;
-  $('#actq').addEventListener('input', (ev) => { const t = ev.target.value.trim().toLowerCase(); v.querySelectorAll('.actu').forEach((a) => { a.hidden = t && !a.dataset.s.includes(t); }); });
+      <p class="muted small" id="actnone" hidden>Aucune actualité pour ces critères.</p>
+      <p class="notice">Informations générales : vérifiez toujours sur le site officiel avant d'agir. Les repères ZotRH (SMIC, plafond) viennent du moteur de calcul officiel de l'Urssaf. Un mot inconnu ? Voir <a href="#/apprendre">Apprendre</a>.</p></div>`;
+  const apply = () => {
+    const t = $('#actq').value.trim().toLowerCase(), onlyNew = $('#actnew').checked; let n = 0;
+    v.querySelectorAll('.actu').forEach((a) => { const th = a.dataset.th.split(' '); const ok = (!mine.length || mine.some((k) => th.includes(k))) && (!t || a.dataset.s.includes(t)) && (!onlyNew || a.dataset.new === '1'); a.hidden = !ok; if (ok) n++; });
+    $('#actnone').hidden = n > 0;
+  };
+  v.querySelectorAll('[data-th]').forEach((b) => { if (b.tagName !== 'BUTTON') return; b.addEventListener('click', () => {
+    const k = b.dataset.th; mine = mine.includes(k) ? mine.filter((x) => x !== k) : [...mine, k]; b.classList.toggle('ghost', !mine.includes(k));
+    try { localStorage.setItem('zotrh-actu-themes', JSON.stringify(mine)); } catch { /* */ } apply();
+  }); });
+  $('#actq').addEventListener('input', apply); $('#actnew').addEventListener('change', apply); apply();
+  $('#actsrc')?.addEventListener('click', async () => {
+    const box = $('#actsrcbox'); if (box.innerHTML) { box.innerHTML = ''; return; }
+    const s = await api('GET', '/api/actualites/sources');
+    let extra = s.extra.slice();
+    const render = () => {
+      box.innerHTML = `<div class="mcols"><p class="small">Sources incluses : ${s.builtin.map(esc).join(', ')}. Ajoutez des flux RSS publics (site officiel, OPCO, branche, Urssaf, presse spécialisée…), adresse en https://.</p>
+        ${extra.map((f, i) => `<div class="row"><input data-fn="${i}" value="${esc(f.name)}" placeholder="Nom" style="max-width:200px"><input data-fu="${i}" value="${esc(f.url)}" placeholder="https://…/rss" style="flex:1"><button type="button" class="ghost small" data-fx="${i}">Retirer</button></div>`).join('')}
+        <div class="row"><button type="button" class="ghost small" id="fadd">Ajouter une source</button><button type="button" class="small" id="fsave">Enregistrer</button></div></div>`;
+      const read = () => { extra = extra.map((f, i) => ({ name: box.querySelector(`[data-fn="${i}"]`).value, url: box.querySelector(`[data-fu="${i}"]`).value })); };
+      box.querySelector('#fadd').addEventListener('click', () => { read(); extra.push({ name: '', url: '' }); render(); });
+      box.querySelectorAll('[data-fx]').forEach((b) => b.addEventListener('click', () => { read(); extra.splice(Number(b.dataset.fx), 1); render(); }));
+      box.querySelector('#fsave').addEventListener('click', async () => { read(); try { await api('PUT', '/api/actualites/sources', { extra: extra.filter((f) => f.url) }); toast('Sources enregistrées'); viewActualites(v); } catch (e) { toast(e.message); } });
+    };
+    render();
+  });
 }
 
 async function viewAides(v) {

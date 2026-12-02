@@ -61,6 +61,7 @@ const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
 const rgpdRoutes = require('./routes/rgpd');
 const doublons = require('./routes/doublons');
+const apprendre = require('./routes/apprendre');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1983,8 +1984,9 @@ function createApp(db, opts = {}) {
     return { bytes, ext: (d.mime && MIME_EXT[d.mime]) || fileType(bytes).ext };
   } });
   doublons.register(app, { q, db, auth, role, audit, bad, HttpError });
+  apprendre.register(app, { q, db, auth, role, audit, bad, HttpError });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
-  actualites.register(app, { auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
+  actualites.register(app, { q, role, bad, audit, auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });
   paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument, ccnAlerts: ccn.alertsFor });
 
