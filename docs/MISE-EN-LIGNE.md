@@ -121,3 +121,35 @@ bash /opt/zotrh/deploy/reset.sh
 Le script demande de taper `RECOMMENCER`, fait d'abord une sauvegarde chiffrée, puis met la base et le coffre-fort
 de côté dans `/var/lib/zotrh/avant-reset-<date>` (rien n'est effacé). ZotRH redémarre vide : la page d'accueil
 propose de créer l'espace.
+
+## Mises à jour automatiques
+
+Chaque nuit à 3 h 30 (heure de La Réunion), le serveur :
+1. fait une sauvegarde chiffrée ;
+2. récupère la nouvelle version de ZotRH et la dernière version du moteur officiel de paie de l'Urssaf (« modèle social », même version majeure) ;
+3. lance tous les tests de paie dans un dossier temporaire : si un seul échoue, rien n'est installé ;
+4. redémarre ZotRH et vérifie qu'il répond, sinon il revient à la version précédente.
+
+Le résultat s'affiche dans Bulletins de paie › Veille réglementaire. Commandes utiles (en root) :
+
+```bash
+systemctl list-timers zotrh-update.timer
+```
+
+```bash
+cat /var/lib/zotrh/maj-auto.json
+```
+
+```bash
+bash /opt/zotrh/deploy/auto-update.sh
+```
+
+Pour suspendre les mises à jour automatiques :
+
+```bash
+systemctl disable --now zotrh-update.timer
+```
+
+## Application installable
+
+ZotRH s'installe sur téléphone et ordinateur depuis le navigateur (menu « Installer l'application », ou sur iPhone : Partager › « Sur l'écran d'accueil »). L'application installée se met à jour toute seule à chaque nouvelle version du serveur. Les notifications s'activent dans « Application et notifications ».

@@ -10,7 +10,7 @@ const R = require('../lib/reunion');
 const MAX_LEN = 2000;
 
 function register(app, ctx) {
-  const { q, auth, audit, bad, HttpError, clock } = ctx;
+  const { q, auth, audit, bad, HttpError, clock, push } = ctx;
 
   /** Nom affiché d'un utilisateur : prénom et nom de sa fiche, sinon « Service RH » pour un compte d'administration. */
   const people = (companyId) => {
@@ -118,12 +118,17 @@ function register(app, ctx) {
   });
 
   app.post('/api/discussions/:id/messages', auth, (req, res) => {
-    const { c } = access(req, req.params.id);
+    const { c, map } = access(req, req.params.id);
     const body = String((req.body || {}).text || '').trim();
     if (!body) throw bad('Message vide');
     if (body.length > MAX_LEN) throw bad(`Message trop long (${MAX_LEN} caractères maximum)`);
     const id = Number(q.run('INSERT INTO messages (conversation_id, user_id, body_enc) VALUES (?,?,?)', c.id, req.user.id, encrypt(body)).lastInsertRowid);
     markRead(c.id, req.user.id, id);
+    // Notification : messages privés et groupes (pas les fils de toute l'équipe ou d'un site), sans le texte du message
+    if (push && ['direct', 'group'].includes(c.kind)) {
+      const from = map.get(req.user.id)?.name || 'Un collègue';
+      push.toUsers(members(c, map).filter((u) => u !== req.user.id), { title: c.kind === 'direct' ? `Message de ${from}` : `${c.name} : nouveau message`, body: c.kind === 'direct' ? 'Ouvrez ZotRH pour le lire.' : `De ${from}`, url: '/#/equipe', tag: `conv-${c.id}` });
+    }
     res.status(201).json({ id });
   });
 

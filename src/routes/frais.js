@@ -14,7 +14,7 @@ const DOC_TYPES = ['application/pdf', 'image/png', 'image/jpeg'];
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, readDocument } = ctx;
+  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, readDocument, push } = ctx;
   const today = () => R.localDate(clock());
   const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
   const staff = (req) => ['admin', 'manager'].includes(req.user.role);
@@ -79,6 +79,7 @@ function register(app, ctx) {
     const r = q.run('INSERT INTO expense_claims (company_id, employee_id, date, category, label, amount_cents, km, comment) VALUES (?,?,?,?,?,?,?,?)',
       req.user.company_id, e.id, b.date, b.category, label, amount, km, b.comment ? String(b.comment).slice(0, 300) : null);
     audit(req, 'frais.create', { id: Number(r.lastInsertRowid), category: b.category });
+    push?.toRh(req.user.company_id, e.id, { title: 'Note de frais à valider', body: `${e.first_name} ${e.last_name} : ${label}`.slice(0, 160), url: '/#/frais', tag: 'frais' });
     res.status(201).json({ id: Number(r.lastInsertRowid) });
   });
 
@@ -128,6 +129,7 @@ function register(app, ctx) {
       q.run("UPDATE expense_claims SET status = 'approved', decided_by = ?, decided_at = datetime('now'), period = ?, var_item_id = ?, comment = COALESCE(?, comment) WHERE id = ?",
         req.user.id, period, Number(vi.lastInsertRowid), b.comment || null, x.id);
       audit(req, 'frais.approve', { id: x.id, period });
+      push?.toEmployee(x.employee_id, { title: 'Note de frais validée', body: `${x.label} : remboursée avec votre salaire`.slice(0, 160), url: '/#/frais', tag: `frais-${x.id}` });
       return res.json({ ok: true, period });
     }
     if (b.status === 'refused') {
@@ -140,6 +142,7 @@ function register(app, ctx) {
       }
       q.run("UPDATE expense_claims SET status = 'refused', decided_by = ?, decided_at = datetime('now'), comment = ?, period = NULL, var_item_id = NULL WHERE id = ?", req.user.id, why.slice(0, 300), x.id);
       audit(req, 'frais.refuse', { id: x.id });
+      push?.toEmployee(x.employee_id, { title: 'Note de frais refusée', body: x.label.slice(0, 160), url: '/#/frais', tag: `frais-${x.id}` });
       return res.json({ ok: true });
     }
     throw bad('Décision inconnue');

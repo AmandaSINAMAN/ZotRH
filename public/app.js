@@ -94,6 +94,7 @@ const ROUTES = {
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
+  '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
 const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
@@ -103,7 +104,20 @@ let NAV_ROLE = null; // rôle utilisé pour composer le menu (celui du compte, o
 const sectionOf = (r) => (typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section);
 
 async function router() {
-  if (!ME) { try { ME = await api('GET', '/api/me'); } catch { ME = null; } }
+  if (!ME) {
+    try { ME = await api('GET', '/api/me'); } catch (err) {
+      ME = null;
+      // Pas de réseau (et non une session expirée) : on ne renvoie pas vers la connexion
+      if (err instanceof TypeError || !navigator.onLine) {
+        $('#topbar').hidden = true;
+        $('#view').innerHTML = `<div class="card" style="max-width:480px;margin:60px auto;text-align:center"><img src="/logo.svg" alt="" width="56" height="56"><h1>Pas de connexion</h1>
+          <p class="muted">ZotRH a besoin d'internet pour afficher vos données à jour. Vérifiez le réseau, puis réessayez.</p><button type="button" id="offretry">Réessayer</button></div>`;
+        $('#offretry').addEventListener('click', () => router());
+        window.addEventListener('online', () => router(), { once: true });
+        return;
+      }
+    }
+  }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
@@ -226,6 +240,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/appli': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   '#/frais': '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   '#/contacts': '<path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><circle cx="11.5" cy="10.5" r="2.2"/><path d="M8 16c.8-1.6 2-2.4 3.5-2.4S14.2 14.4 15 16M19 8h2M19 12h2"/>',
   '#/arrets': '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/><path d="M12 9v5M9.5 11.5h5"/>',
@@ -317,7 +332,7 @@ function viewAuth() {
       <p class="foot">Pensé pour La Réunion : heure locale, 20 décembre férié, alerte cyclonique.</p>
     </section>
     <section class="auth-form">
-    ${signup ? `<h1>Créer votre espace</h1><form id="f">
+    ${signup ? `<h1>Créer votre espace</h1><form id="f" method="post" action="/" autocomplete="on">
       <fieldset class="profil"><legend>Vous créez l'espace en tant que</legend>
         <p class="small muted" style="margin:0 0 6px">Seul un gérant ou un administrateur crée l'espace. Vous inviterez ensuite chaque salarié depuis « Salariés » ; un salarié ne peut pas créer d'espace ni devenir administrateur de lui-même.</p>
         <label class="mcase"><input type="radio" name="profile" value="gerant" required><span><strong>Gérant(e) ou dirigeant(e)</strong><small class="muted">Vous dirigez la structure et gérez vous-même le personnel, ou le confierez à votre service RH.</small></span></label>
@@ -331,7 +346,7 @@ function viewAuth() {
       <label>Mot de passe (10 caractères min.)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
       <button type="submit">Créer mon espace entreprise</button>
       <p class="small"><a href="#/connexion">J'ai déjà un compte</a></p></form>`
-    : `<h1>Bon retour parmi nous</h1><form id="f">
+    : `<h1>Bon retour parmi nous</h1><form id="f" method="post" action="/" autocomplete="on">
       <label>E-mail<input name="email" type="email" required autocomplete="username"></label>
       <label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
       <button type="submit">Se connecter</button>
@@ -1911,6 +1926,86 @@ async function viewFrais(v) {
     try { await uploadFraisDoc(i.dataset.fj, await shrinkReceipt(i.files[0])); toast('Justificatif ajouté'); viewFrais(v); } catch (e) { toast(e.message); }
   }));
   v.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Retirer cette note ?')) return; try { await api('DELETE', `/api/frais/${b.dataset.fdel}`); viewFrais(v); } catch (e) { toast(e.message); } }));
+}
+
+// ---------------- Application installable, mises à jour et notifications ----------------
+let INSTALL_PROMPT = null;
+const IS_STANDALONE = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const IS_IOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); INSTALL_PROMPT = e; document.querySelectorAll('[data-install]').forEach((b) => { b.hidden = false; }); });
+window.addEventListener('appinstalled', () => { INSTALL_PROMPT = null; toast('ZotRH est installée sur cet appareil'); });
+
+/** Mise à jour de l'application : la nouvelle version s'installe en arrière-plan, un bandeau propose de l'ouvrir. */
+function showUpdateBanner(reg) {
+  if ($('#updbar')) return;
+  const bar = document.createElement('div'); bar.id = 'updbar'; bar.className = 'updbar';
+  bar.innerHTML = '<span>Une nouvelle version de ZotRH est disponible.</span><button type="button">Mettre à jour</button>';
+  bar.querySelector('button').addEventListener('click', () => { reg.waiting?.postMessage('skipWaiting'); bar.remove(); });
+  document.body.appendChild(bar);
+  // Application en arrière-plan : la mise à jour s'applique sans rien demander
+  const silent = () => { if (document.hidden && reg.waiting) reg.waiting.postMessage('skipWaiting'); };
+  document.addEventListener('visibilitychange', silent);
+}
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // Rechargement seulement lors d'une mise à jour (pas à la première installation, pendant qu'on saisit son mot de passe)
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').then((reg) => {
+      if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner(reg);
+      reg.addEventListener('updatefound', () => {
+        const w = reg.installing;
+        w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner(reg); });
+      });
+      // Vérifie les nouvelles versions à chaque retour sur l'application, et toutes les heures
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+      setInterval(() => reg.update().catch(() => {}), 3600 * 1000);
+    }).catch(() => {});
+  });
+}
+
+const b64ToBytes = (b) => { const p = '='.repeat((4 - (b.length % 4)) % 4); const s = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...s].map((c) => c.charCodeAt(0))); };
+async function pushSubscription() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function enablePush() {
+  if (!('Notification' in window) || !('PushManager' in window)) throw new Error(IS_IOS() && !IS_STANDALONE() ? "Sur iPhone, installez d'abord ZotRH sur l'écran d'accueil, puis ouvrez-la depuis l'icône." : 'Cet appareil ou ce navigateur ne permet pas les notifications.');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Notifications refusées : autorisez-les dans les réglages du navigateur pour ZotRH.');
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await api('GET', '/api/push/key');
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+  await api('POST', '/api/push/subscribe', { subscription: sub.toJSON(), device: `${IS_IOS() ? 'iPhone/iPad' : /android/i.test(navigator.userAgent) ? 'Android' : 'Ordinateur'}${IS_STANDALONE() ? ' (application)' : ''}` });
+}
+async function disablePush() {
+  const sub = await pushSubscription();
+  if (sub) { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+}
+
+async function viewAppli(v) {
+  const [sub, st, ver] = await Promise.all([pushSubscription().catch(() => null), api('GET', '/api/push/status').catch(() => ({ devices: 0 })), api('GET', '/api/version').catch(() => ({}))]);
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
+  v.innerHTML = `<h1>Application et notifications</h1>
+    <div class="card"><h2>Installer ZotRH sur cet appareil</h2>
+      ${IS_STANDALONE() ? '<p><span class="pill ok">installée</span> Vous utilisez l\'application ZotRH.</p>'
+      : IS_IOS() ? `<ol class="small steps2fa"><li>Dans Safari, touchez le bouton <strong>Partager</strong> (carré avec une flèche vers le haut).</li><li>Choisissez <strong>« Sur l'écran d'accueil »</strong>, puis <strong>Ajouter</strong>.</li><li>Ouvrez ZotRH depuis la nouvelle icône : elle s'ouvre en plein écran, comme une application.</li></ol>`
+      : `<p class="small">ZotRH s'installe comme une application, gratuitement et sans passer par un magasin d'applications : une icône sur l'écran d'accueil, l'ouverture en plein écran, les notifications.</p>
+        <button type="button" data-install ${INSTALL_PROMPT ? '' : 'hidden'}>Installer l'application</button>
+        <p class="small muted" ${INSTALL_PROMPT ? 'hidden' : ''}>Si le bouton n'apparaît pas : menu du navigateur (⋮) › « Installer l'application » ou « Ajouter à l'écran d'accueil ».</p>`}
+      <p class="small muted">Mises à jour automatiques : à chaque nouvelle version de ZotRH, l'application installée se met à jour toute seule (un bandeau « Mettre à jour » apparaît si elle est ouverte). Rien à télécharger.${ver.version ? ` Version : ${esc(ver.version)}.` : ''}</p></div>
+    <div class="card"><h2>Notifications</h2>
+      <p class="small">${mgr ? 'Demandes de congé, notes de frais et arrêts à valider, annonces à valider, messages privés.' : 'Réponse à vos demandes de congé et notes de frais, nouveau document dans votre coffre-fort (bulletin, document à signer), messages privés.'} Le contenu reste discret : ni montant, ni motif.</p>
+      ${!supported ? `<p class="small warn-t">${IS_IOS() && !IS_STANDALONE() ? "Sur iPhone et iPad, les notifications fonctionnent une fois ZotRH installée sur l'écran d'accueil (iOS 16.4 ou plus récent)." : 'Ce navigateur ne permet pas les notifications.'}</p>`
+      : sub ? `<p><span class="pill ok">activées sur cet appareil</span>${st.devices > 1 ? ` <small class="muted">${st.devices} appareils au total</small>` : ''}</p><div class="row"><button type="button" class="ghost" id="pushtest">Envoyer une notification d'essai</button><button type="button" class="ghost" id="pushoff">Désactiver sur cet appareil</button></div>`
+      : `<button type="button" id="pushon">Activer les notifications sur cet appareil</button>${st.devices ? ` <small class="muted">déjà activées sur ${st.devices} autre(s) appareil(s)</small>` : ''}`}</div>`;
+  v.querySelectorAll('[data-install]').forEach((b) => b.addEventListener('click', async () => { if (!INSTALL_PROMPT) return; INSTALL_PROMPT.prompt(); await INSTALL_PROMPT.userChoice.catch(() => {}); INSTALL_PROMPT = null; viewAppli(v); }));
+  $('#pushon')?.addEventListener('click', async () => { try { await enablePush(); toast('Notifications activées'); viewAppli(v); } catch (e) { toast(e.message); } });
+  $('#pushoff')?.addEventListener('click', async () => { await disablePush(); toast('Notifications désactivées sur cet appareil'); viewAppli(v); });
+  $('#pushtest')?.addEventListener('click', async () => { const r = await api('POST', '/api/push/test').catch((e) => { toast(e.message); return null; }); if (r) toast(r.sent ? 'Notification envoyée' : "Aucun appareil n'a reçu la notification : désactivez puis réactivez"); });
 }
 
 // ---------------- Tableau de bord RH ----------------

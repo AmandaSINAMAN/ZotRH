@@ -43,6 +43,7 @@ const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
 const securite = require('./routes/securite');
 const frais = require('./routes/frais');
+const pushRoutes = require('./routes/push');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -99,6 +100,7 @@ function createApp(db, opts = {}) {
   // ---------- Authentification ----------
   const loginAttempts = new Map();
   const sec = securite.create({ q, clock });
+  const push = pushRoutes.create({ q, sender: opts.pushSender });
 
   function startSession(res, userId) {
     const t = token();
@@ -851,6 +853,7 @@ function createApp(db, opts = {}) {
     }
     const r = q.run(`INSERT INTO leave_requests (company_id, employee_id, type, start_date, end_date, days, comment, hours)
       VALUES (?,?,?,?,?,?,?,?)`, req.user.company_id, emp.id, b.type, b.start_date, b.end_date, days, b.comment || null, hours);
+    push.toRh(req.user.company_id, emp.id, { title: 'Demande de congé', body: `${emp.first_name} ${emp.last_name} : du ${b.start_date.split('-').reverse().join('/')} au ${b.end_date.split('-').reverse().join('/')}`, url: '/#/conges', tag: 'conges' });
     res.status(201).json(q.get('SELECT * FROM leave_requests WHERE id = ?', r.lastInsertRowid));
   });
 
@@ -870,6 +873,7 @@ function createApp(db, opts = {}) {
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
     audit(req, 'leave.decide', { id: l.id, status });
+    push.toEmployee(l.employee_id, { title: status === 'approved' ? 'Congé accepté' : 'Demande de congé refusée', body: `Du ${l.start_date.split('-').reverse().join('/')} au ${l.end_date.split('-').reverse().join('/')}`, url: '/#/conges', tag: `leave-${l.id}` });
     res.json(q.get('SELECT * FROM leave_requests WHERE id = ?', l.id));
   });
 
@@ -1504,6 +1508,7 @@ function createApp(db, opts = {}) {
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, req.user.id, b.kind, String(b.title).slice(0, 150), b.body,
     b.site_id || null, b.event_at || null, b.location ? String(b.location).slice(0, 150) : null, b.ack_required ? 1 : 0, b.pinned ? 1 : 0, status);
     audit(req, 'post.create', { id: Number(r.lastInsertRowid), kind: b.kind, ack_required: Boolean(b.ack_required), status });
+    if (status === 'pending') push.toRh(req.user.company_id, null, { title: 'Annonce à valider', body: String(b.title).slice(0, 100), url: '/#/annonces', tag: 'posts' });
     res.status(201).json(q.get('SELECT * FROM posts WHERE id = ?', r.lastInsertRowid));
   });
 
@@ -1763,21 +1768,24 @@ function createApp(db, opts = {}) {
     fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
     const r = q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
       VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, employeeId, kind, period, title, key, buf.length, sha256(buf), req.user.id);
+    // Document déposé par le service RH : le salarié est prévenu (pas pour ses propres dépôts)
+    if (req.user.employee_id !== employeeId) push.toEmployee(employeeId, { title: 'Nouveau document dans votre coffre-fort', body: String(title).slice(0, 120), url: '/#/coffre', tag: 'coffre' });
     return Number(r.lastInsertRowid);
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   sec.register(app, { auth, role, audit, bad, HttpError });
-  const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, readDocument: (d) => {
+  const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
     if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
     return { bytes, ...fileType(bytes) };
   } });
-  const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
-  discussions.register(app, { q, auth, audit, bad, HttpError, clock });
+  discussions.register(app, { q, auth, audit, bad, HttpError, clock, push });
+  push.register(app, { auth, bad });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
   const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
   materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock });
@@ -1895,7 +1903,14 @@ function createApp(db, opts = {}) {
   // ---------- Fichiers statiques et erreurs ----------
   // Police de l'interface, servie par ZotRH lui-même (aucun appel à un service tiers)
   app.use('/fonts', express.static(path.join(__dirname, '..', 'node_modules', '@fontsource-variable', 'plus-jakarta-sans', 'files'), { maxAge: '30d', immutable: true }));
-  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
+  // Service worker (application installable) : sa version suit le contenu de l'application,
+  // une mise à jour du serveur est donc reçue automatiquement par les téléphones et ordinateurs.
+  const pub = (f) => path.join(__dirname, '..', 'public', f);
+  const swVersion = (() => { try { return sha256(Buffer.concat(['app.js', 'style.css', 'index.html', 'manifest.webmanifest'].map((f) => fs.readFileSync(pub(f))))).slice(0, 12); } catch { return String(Date.now()); } })();
+  const swBody = fs.readFileSync(path.join(__dirname, 'sw-template.js'), 'utf8').replace('__VERSION__', swVersion);
+  app.get('/sw.js', (req, res) => res.set('Content-Type', 'application/javascript; charset=utf-8').set('Cache-Control', 'no-cache').set('Service-Worker-Allowed', '/').send(swBody));
+  app.get('/api/version', (req, res) => res.json({ version: swVersion }));
+  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', setHeaders: (res, file) => { if (/\.(html|js|css|webmanifest)$/.test(file)) res.set('Cache-Control', 'no-cache'); } }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Ressource inconnue' }));
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
     const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);

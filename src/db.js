@@ -482,6 +482,19 @@ CREATE TABLE IF NOT EXISTS expense_claims (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_expense_claims ON expense_claims(company_id, status);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  keys TEXT NOT NULL,
+  device TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_ok_at TEXT
+);
 CREATE TABLE IF NOT EXISTS exits (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

@@ -67,7 +67,7 @@ function segments(days) {
 }
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument } = ctx;
+  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push } = ctx;
   const today = () => R.localDate(clock());
   const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
   const isAdmin = (req) => req.user.role === 'admin';
@@ -224,6 +224,7 @@ function register(app, ctx) {
       if (!parent) await estimate(a);
       syncLeave(a);
       audit(req, 'arret.create', { id: a.id, employee_id: e.id, kind, start: a.start_date, end: a.end_date, by_employee: !staff });
+      if (!staff) push?.toRh(c.id, e.id, { title: 'Arrêt de travail déclaré', body: `${e.first_name} ${e.last_name} : à valider`, url: '/#/arrets', tag: 'arrets' });
       res.status(201).json({ id: a.id, status: a.status });
     } catch (err) { next(err); }
   });
