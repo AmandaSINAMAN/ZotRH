@@ -304,7 +304,7 @@ function register(app, ctx) {
       .send('﻿' + [head.join(';'), ...lines].join('\r\n'));
   });
 
-  return { insertRecord, tools, TRAININGS, DEFAULT_TOOLS };
+  return { insertRecord, tools, TRAININGS, DEFAULT_TOOLS, qualiopi };
 }
 
 module.exports = { register, TRAININGS, INTERVIEWS, CHECKLIST, EXIT_REASONS };

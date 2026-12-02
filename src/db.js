@@ -663,6 +663,7 @@ function migrate(db) {
   // Paie : paramètres de l'entreprise et du salarié
   add('companies', 'address', 'TEXT');
   add('companies', 'ape', 'TEXT');
+  add('companies', 'health_service', 'TEXT'); // service de prévention et de santé au travail (DPAE)
   add('companies', 'at_rate', 'REAL');
   add('companies', 'lodeom_bareme', 'TEXT'); // 'compétitivité', 'compétitivité renforcée', 'innovation et croissance'
   add('companies', 'mutuelle_cents', 'INTEGER'); // cotisation mensuelle totale de la complémentaire santé

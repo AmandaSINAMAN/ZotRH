@@ -50,47 +50,101 @@ function fill(body, ctx) {
 const safe = (t) => String(t ?? '').replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"').replace(/…/g, '...').replace(/[–—]/g, '-')
   .replace(/ | /g, ' ').replace(/[^\x20-\x7e -ÿœŒ€]/g, '');
 
+/** Mises en page proposées (façon modèles prêts à l'emploi) : police, couleur, en-tête, titres. */
+const DESIGNS = {
+  classique: { label: 'Classique', desc: 'Sobre, nom de l\'entreprise en haut à gauche', font: 'helv', accent: [0.43, 0.11, 0.17], header: 'plain', margin: 50 },
+  moderne: { label: 'Moderne', desc: 'Bandeau de couleur, titres soulignés d\'un trait', font: 'helv', accent: [0.43, 0.11, 0.17], header: 'band', margin: 50 },
+  elegant: { label: 'Élégant', desc: 'Police à empattements, titre centré, filets fins', font: 'times', accent: [0.42, 0.33, 0.18], header: 'center', margin: 60 },
+  epure: { label: 'Épuré', desc: 'Grandes marges, peu de couleur', font: 'helv', accent: [0.2, 0.2, 0.2], header: 'minimal', margin: 72 },
+  lagon: { label: 'Lagon', desc: 'Couleurs de l\'île : bleu lagon et bande corail', font: 'helv', accent: [0.05, 0.42, 0.5], header: 'stripe', margin: 58, stripe: [0.93, 0.45, 0.36] },
+};
+
 /**
  * PDF d'un modèle rempli. Mise en forme simple : « # » titre, « ## » sous-titre, « - » liste,
- * ligne entre ** ** en gras, ligne vide = nouveau paragraphe.
+ * ligne entre ** ** en gras, ligne vide = nouveau paragraphe. design : clé de DESIGNS.
  */
-async function render({ title, text, company, draft = false }) {
+async function render({ title, text, company, draft = false, design = 'classique' }) {
+  const D = DESIGNS[design] || DESIGNS.classique;
   const pdf = await PDFDocument.create();
-  const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const bordeaux = rgb(0.43, 0.11, 0.17), grey = rgb(0.4, 0.37, 0.35), ink = rgb(0.09, 0.07, 0.07);
+  const times = D.font === 'times';
+  const font = await pdf.embedFont(times ? StandardFonts.TimesRoman : StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(times ? StandardFonts.TimesRomanBold : StandardFonts.HelveticaBold);
+  const accent = rgb(...D.accent), grey = rgb(0.4, 0.37, 0.35), ink = rgb(0.09, 0.07, 0.07), white = rgb(1, 1, 1);
+  const L = D.margin, R = 595 - D.margin;
   let page, y;
-  const newPage = () => {
-    page = pdf.addPage([595, 842]); y = 780;
+  const decorate = () => {
+    if (D.header === 'stripe') page.drawRectangle({ x: 0, y: 0, width: 14, height: 842, color: rgb(...D.stripe) });
     if (draft) page.drawText('APERCU', { x: 160, y: 380, size: 90, font: bold, color: rgb(0.85, 0.8, 0.8), opacity: 0.3, rotate: { type: 'degrees', angle: 35 } });
   };
+  const newPage = () => { page = pdf.addPage([595, 842]); y = 780; decorate(); };
   newPage();
+  const width = (t, f, size) => f.widthOfTextAtSize(safe(t), size);
   const write = (t, o = {}) => {
-    const f = o.bold ? bold : font, size = o.size || 10, x = o.x || 50, width = 495 - (x - 50);
+    const f = o.bold ? bold : font, size = o.size || (times ? 11 : 10), x = o.x || L, w = R - x;
     let line = '';
-    const flush = () => { if (y < 70) newPage(); page.drawText(line, { x, y, size, font: f, color: o.color || ink }); y -= size * 1.45; line = ''; };
-    for (const w of safe(t).split(/\s+/).filter(Boolean)) { const tt = line ? `${line} ${w}` : w; if (f.widthOfTextAtSize(tt, size) > width && line) { flush(); line = w; } else line = tt; }
+    const flush = () => {
+      if (y < 70) newPage();
+      const lx = o.center ? (595 - f.widthOfTextAtSize(line, size)) / 2 : x;
+      page.drawText(line, { x: lx, y, size, font: f, color: o.color || ink }); y -= size * 1.45; line = '';
+    };
+    for (const wd of safe(t).split(/\s+/).filter(Boolean)) { const tt = line ? `${line} ${wd}` : wd; if (f.widthOfTextAtSize(tt, size) > w && line) { flush(); line = wd; } else line = tt; }
     if (line) flush();
   };
-  write(company?.name || '', { bold: true, size: 11 });
-  if (company?.address) write(company.address, { size: 8.5, color: grey });
-  y -= 14;
-  write(title, { bold: true, size: 15, color: bordeaux });
-  y -= 6;
+  const rule = (thick = 0.6, color = accent) => { page.drawLine({ start: { x: L, y: y + 4 }, end: { x: R, y: y + 4 }, thickness: thick, color }); y -= 6; };
+  // En-tête selon la mise en page
+  if (D.header === 'band') {
+    page.drawRectangle({ x: 0, y: 842 - 78, width: 595, height: 78, color: accent });
+    page.drawText(safe(company?.name || ''), { x: L, y: 842 - 40, size: 14, font: bold, color: white });
+    if (company?.address) page.drawText(safe(company.address).slice(0, 95), { x: L, y: 842 - 58, size: 8.5, font, color: white });
+    y = 842 - 112;
+    write(title, { bold: true, size: 17, color: accent }); y -= 4;
+  } else if (D.header === 'center') {
+    write(company?.name || '', { bold: true, size: 12, center: true });
+    if (company?.address) write(company.address, { size: 9, color: grey, center: true });
+    y -= 6; rule(0.4); y -= 2; rule(0.4); y -= 10;
+    write(title, { bold: true, size: 18, color: accent, center: true }); y -= 8;
+  } else if (D.header === 'minimal') {
+    write(String(company?.name || '').toUpperCase(), { size: 8.5, color: grey });
+    y -= 26;
+    write(title, { bold: true, size: 20 }); rule(0.5, rgb(0.75, 0.75, 0.75)); y -= 6;
+  } else if (D.header === 'stripe') {
+    write(company?.name || '', { bold: true, size: 12, color: accent });
+    if (company?.address) write(company.address, { size: 8.5, color: grey });
+    y -= 16;
+    write(title, { bold: true, size: 17, color: accent });
+    page.drawRectangle({ x: L, y: y + 6, width: 60, height: 3, color: rgb(...D.stripe) }); y -= 8;
+  } else {
+    write(company?.name || '', { bold: true, size: 11 });
+    if (company?.address) write(company.address, { size: 8.5, color: grey });
+    y -= 14;
+    write(title, { bold: true, size: 15, color: accent }); y -= 6;
+  }
   for (const raw of String(text || '').split('\n')) {
     const l = raw.trimEnd();
     if (!l.trim()) { y -= 6; continue; }
-    if (/^#\s+/.test(l)) { y -= 6; write(l.replace(/^#\s+/, ''), { bold: true, size: 12.5, color: bordeaux }); y -= 2; continue; }
+    if (/^#\s+/.test(l)) {
+      y -= 8; if (y < 90) newPage();
+      const h = l.replace(/^#\s+/, '');
+      if (D.header === 'band') { page.drawRectangle({ x: L, y: y - 2, width: 3, height: 13, color: accent }); write(h, { bold: true, size: 12.5, color: accent, x: L + 9 }); }
+      else if (D.header === 'center') write(h, { bold: true, size: 13, color: accent, center: true });
+      else if (D.header === 'minimal') { write(h.toUpperCase(), { bold: true, size: 10.5 }); }
+      else write(h, { bold: true, size: 12.5, color: accent });
+      y -= 2; continue;
+    }
     if (/^##\s+/.test(l)) { y -= 2; write(l.replace(/^##\s+/, ''), { bold: true, size: 11 }); continue; }
     if (/^\s*[-•*]\s+/.test(l)) {
       if (y < 70) newPage();
-      page.drawText('-', { x: 56, y, size: 10, font, color: ink });
-      write(l.replace(/^\s*[-•*]\s+/, ''), { x: 66 }); continue;
+      page.drawText(D.header === 'band' || D.header === 'stripe' ? '•' : '-', { x: L + 6, y, size: 10, font, color: D.header === 'stripe' ? rgb(...D.stripe) : accent });
+      write(l.replace(/^\s*[-•*]\s+/, ''), { x: L + 16 }); continue;
     }
     const m = /^\*\*(.+)\*\*$/.exec(l.trim());
     write(m ? m[1] : l, { bold: Boolean(m) });
   }
   const pages = pdf.getPages();
-  pages.forEach((p, i) => p.drawText(safe(`${company?.name || ''} - ${title} - page ${i + 1}/${pages.length}`), { x: 50, y: 30, size: 7, font, color: grey }));
+  pages.forEach((p, i) => {
+    const t = safe(`${company?.name || ''} - ${title} - page ${i + 1}/${pages.length}`);
+    p.drawText(t, { x: D.header === 'center' ? (595 - width(t, font, 7)) / 2 : L, y: 30, size: 7, font, color: grey });
+  });
   return Buffer.from(await pdf.save());
 }
 
@@ -199,11 +253,85 @@ Mes images sont des données personnelles. Je peux y accéder, demander leur eff
 
 Fait le {{date_du_jour}}.`;
 
+
+/** Autres modèles prêts à l'emploi de la galerie. */
+const GALERIE = {
+  note_service: { title: 'Note de service', action: 'ack', folder: 'Règlement et notes de service', design: 'moderne', body: `Le {{date_du_jour}}
+
+**Objet : [à compléter]**
+
+À l'attention de : [à compléter : tous les salariés, le site de {{site}}…]
+
+# Ce qui change
+[à compléter : décrivez la nouvelle règle ou l'information, en quelques phrases simples.]
+
+# À partir de quand
+À compter du [à compléter].
+
+# Pour toute question
+Contactez [à compléter : nom, téléphone ou e-mail].
+
+Pour {{entreprise}}, la Direction.` },
+  attestation_employeur: { title: 'Attestation employeur', action: 'none', folder: 'Attestations', design: 'elegant', body: `Je soussigné(e), [à compléter : nom et fonction du signataire], agissant pour le compte de {{entreprise}}, SIRET {{siret}}, dont le siège est situé {{adresse_entreprise}},
+
+atteste que {{prenom}} {{nom}} est employé(e) dans l'entreprise depuis le {{date_entree}} en qualité de {{poste}}, dans le cadre d'un {{type_contrat}}, pour une durée hebdomadaire de {{horaire_hebdo}}.
+
+Cette attestation est délivrée à la demande de l'intéressé(e) pour servir et valoir ce que de droit.
+
+Fait le {{date_du_jour}}.` },
+  bienvenue: { title: 'Lettre de bienvenue', action: 'ack', folder: 'Embauche', design: 'lagon', body: `Bonjour {{prenom}},
+
+Toute l'équipe de {{entreprise}} est heureuse de vous accueillir comme {{poste}} à partir du {{date_entree}}.
+
+# Votre premier jour
+- Lieu : {{site}}, {{adresse_site}}
+- Heure d'arrivée : [à compléter]
+- Votre contact : {{responsable}}
+
+# Vos outils
+Votre espace ZotRH vous permet de badger, de consulter votre planning, de demander vos congés et de retrouver vos documents (bulletins de paie, contrat) dans votre coffre-fort.
+
+# À apporter
+- [à compléter : pièce d'identité, RIB, carte Vitale…]
+
+Nous vous souhaitons une belle réussite parmi nous !
+
+La Direction de {{entreprise}}` },
+  convocation_ep: { title: 'Convocation à l\'entretien professionnel', action: 'ack', folder: 'Entretiens', design: 'classique', body: `Bonjour {{prenom}},
+
+Conformément à l'article L6315-1 du Code du travail, vous êtes invité(e) à votre entretien professionnel :
+
+- Date et heure : [à compléter]
+- Lieu : [à compléter]
+- Avec : {{responsable}}
+
+# À quoi sert cet entretien
+Il est consacré à vos perspectives d'évolution professionnelle (qualifications, emploi) et à vos besoins de formation. Ce n'est pas une évaluation de votre travail.
+
+# Pour le préparer
+- vos réussites et difficultés depuis le dernier entretien ;
+- les compétences que vous souhaitez développer ;
+- vos souhaits d'évolution et de formation (y compris votre compte personnel de formation).
+
+Un compte rendu écrit vous sera remis.
+
+Pour {{entreprise}}, le {{date_du_jour}}.` },
+  autorisation_absence: { title: 'Autorisation d\'absence', action: 'sign', folder: 'Courriers RH', design: 'epure', body: `{{prenom}} {{nom}}, {{poste}}, est autorisé(e) à s'absenter :
+
+- le [à compléter : date], de [à compléter] à [à compléter] ;
+- motif : [à compléter : rendez-vous médical, démarche administrative, événement familial…].
+
+Cette absence est [à compléter : rémunérée / non rémunérée / à récupérer].
+
+Fait le {{date_du_jour}}, pour {{entreprise}}.` },
+};
+
 /** Modèles de départ proposés dans ZotRH. */
 const PRESETS = {
   reglement: { title: 'Règlement intérieur', action: 'ack', folder: 'Règlement et notes de service', body: REGLEMENT_INTERIEUR },
   charte: { title: 'Charte informatique', action: 'sign', folder: 'Règlement et notes de service', body: CHARTE_INFORMATIQUE },
   droit_image: { title: "Autorisation de droit à l'image", action: 'sign', folder: 'Autorisations', body: DROIT_IMAGE },
+  ...GALERIE,
 };
 
-module.exports = { FIELDS, fill, render, docxToText, REGLEMENT_INTERIEUR, CHARTE_INFORMATIQUE, DROIT_IMAGE, PRESETS, safe };
+module.exports = { FIELDS, DESIGNS, fill, render, docxToText, REGLEMENT_INTERIEUR, CHARTE_INFORMATIQUE, DROIT_IMAGE, PRESETS, safe };

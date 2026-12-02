@@ -182,6 +182,9 @@ function register(app, ctx) {
     const account = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
     const invited = !account && q.get('SELECT 1 FROM invitations WHERE employee_id = ? AND used_at IS NULL AND expires_at > ?', e.id, new Date().toISOString());
     const steps = [{ key: 'acces', label: 'Accès salarié', state: account ? 'fait' : invited ? 'attente' : 'a_faire', detail: account ? 'compte créé' : invited ? 'invitation envoyée, pas encore acceptée' : 'à inviter (Salariés › Accès)' }];
+    if (c.kind !== 'stage' && e.contract_type !== 'STAGE') {
+      steps.push({ key: 'dpae', label: 'DPAE', state: e.dpae_done_at ? 'fait' : 'a_faire', detail: e.dpae_done_at ? `faite le ${e.dpae_done_at.split('-').reverse().join('/')}` : `avant le ${(e.start_date || '').split('-').reverse().join('/')} (net-entreprises)` });
+    }
     if (p.mutuelle !== 'aucune') {
       steps.push({ key: 'mutuelle', label: p.mutuelle === 'avant' ? 'Mutuelle (avant le contrat)' : 'Mutuelle (facultative)',
         state: mutuelleDone(e) ? 'fait' : p.mutuelle === 'avant' ? 'attente' : 'facultatif', detail: e.mutuelle === 'adherent' ? 'adhésion signée' : e.mutuelle === 'dispense' ? 'dispense signée' : 'adhésion ou dispense à faire par le salarié' });

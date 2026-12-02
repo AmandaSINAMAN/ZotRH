@@ -76,6 +76,7 @@ const ROUTES = {
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: (v) => viewDiscussions(v), badge: 'nb-comm' },
   '#/annuaire': { label: 'Annuaire', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAnnuaire, nav: false, parent: '#/equipe' },
+  '#/actualites': { label: 'Actualités', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewActualites, nav: false, parent: '#/equipe' },
   '#/aides': { label: 'Aides et droits', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAides, nav: false, parent: '#/equipe' },
   '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
@@ -127,7 +128,7 @@ async function router() {
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/affichage', '#/organigramme'];
+  const VIEWER = ['#/groupe', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/actualites', '#/affichage', '#/organigramme'];
   const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
@@ -2314,6 +2315,19 @@ async function openPdf(url) {
   if (missing) toast(`Champs vides pour ce salarié : ${missing}`);
 }
 
+/** Vignette d'une mise en page (aperçu miniature du haut de la page). */
+function designThumb(dz, title) {
+  if (!dz) return '';
+  const c = `rgb(${dz.accent.map((x) => Math.round(x * 255)).join(',')})`, st = dz.stripe ? `rgb(${dz.stripe.map((x) => Math.round(x * 255)).join(',')})` : null;
+  const serif = dz.font === 'times' ? 'font-family:Georgia,serif;' : '';
+  const head = { band: `<i class="dt-band" style="background:${c}"></i><b style="color:${c};${serif}">${esc(title)}</b>`,
+    center: `<i class="dt-co" style="margin:0 auto"></i><i class="dt-rule" style="border-color:${c}"></i><b style="color:${c};text-align:center;${serif}">${esc(title)}</b>`,
+    minimal: `<i class="dt-co" style="width:30%;opacity:.5"></i><b style="color:#222;font-size:9px">${esc(title)}</b><i class="dt-rule" style="border-color:#ccc"></i>`,
+    stripe: `<i class="dt-co" style="background:${c}"></i><b style="color:${c}">${esc(title)}</b><i class="dt-mini" style="background:${st}"></i>`,
+    plain: `<i class="dt-co"></i><b style="color:${c}">${esc(title)}</b>` }[dz.header] || '';
+  return `<span class="dthumb" style="${st ? `border-left:5px solid ${st};` : ''}">${head}<i class="dt-l"></i><i class="dt-l"></i><i class="dt-l" style="width:70%"></i><i class="dt-h" style="background:${dz.header === 'minimal' ? '#333' : c}"></i><i class="dt-l"></i><i class="dt-l" style="width:80%"></i></span>`;
+}
+
 async function viewModeles(v) {
   const [d, emps, sites] = await Promise.all([api('GET', '/api/modeles'), api('GET', '/api/employees'), api('GET', '/api/sites').catch(() => [])]);
   const active = emps.filter((e) => e.active && !e.hors_effectif);
@@ -2322,19 +2336,23 @@ async function viewModeles(v) {
     <div class="card"><div class="row"><button type="button" id="mnew">Nouveau modèle</button><button type="button" class="ghost" id="mri">Règlement intérieur (modèle de départ)</button><button type="button" class="ghost" data-mpre="charte">Charte informatique (modèle de départ)</button><button type="button" class="ghost" data-mpre="droit_image">Droit à l'image (modèle de départ)</button>
       <label class="ghost-file"><input type="file" id="mimp" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden><span class="btnlike ghost">Importer un Word ou un PDF</span></label></div>
       <p class="small muted">Un modèle se remplit automatiquement pour chaque salarié (nom, poste, date d'entrée…) et part dans son coffre-fort : à signer, à lire avec accusé de lecture, ou pour information. Un Word importé devient un modèle modifiable ; un PDF est envoyé tel quel.</p></div>
+    <div class="card"><h2>Galerie de modèles prêts à l'emploi</h2><p class="small muted">Choisissez un modèle : il est créé avec sa mise en page, vous le relisez puis vous l'envoyez. Vous pouvez changer la mise en page à tout moment.</p>
+      <div class="mgal">${Object.entries(d.galerie).map(([k, g]) => `<button type="button" class="mtile" data-mgal="${k}">${designThumb(d.designs[g.design], g.title)}<strong>${esc(g.title)}</strong><small class="muted">${esc(d.designs[g.design]?.label || '')} · ${esc(d.actions[g.action])}</small></button>`).join('')}</div></div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Modèle</th><th>Type</th><th>Envoi</th><th class="num">Envoyés</th><th class="num">Signés / lus</th><th></th></tr></thead><tbody>
       ${d.templates.map((t) => `<tr><td><strong>${esc(t.title)}</strong>${t.folder ? `<small class="muted" style="display:block">dossier : ${esc(t.folder)}</small>` : ''}</td><td>${t.kind === 'fichier' ? 'PDF importé' : 'Texte avec champs'}</td>
         <td>${esc(d.actions[t.action])}</td><td class="num">${t.sent}</td><td class="num">${t.action === 'none' ? '—' : `${t.done}/${t.sent}`}</td>
         <td><div class="acts">${t.kind === 'texte' ? `<button type="button" class="ghost small" data-med="${t.id}">Modifier</button>` : ''}<button type="button" class="ghost small" data-map="${t.id}">Aperçu</button><button type="button" class="small" data-msend="${t.id}">Envoyer</button>${t.sent ? `<button type="button" class="ghost small" data-msui="${t.id}">Suivi</button>` : ''}<button type="button" class="ghost small" data-mdel="${t.id}">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun modèle pour le moment.</td></tr>'}</tbody></table></div></div>`;
   const re = () => viewModeles(v);
   const editor = async (id) => {
-    const t = id ? await api('GET', `/api/modeles/${id}`) : { title: '', action: 'ack', folder: '', body: '' };
+    const t = id ? await api('GET', `/api/modeles/${id}`) : { title: '', action: 'ack', folder: '', body: '', design: 'moderne' };
     const box = document.createElement('div'); box.className = 'overlay';
     box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>${id ? 'Modifier le modèle' : 'Nouveau modèle'}</h2><button type="button" class="ghost small" id="mex">Fermer</button></div>
       <form id="mef"><div class="grid">
         <label>Titre<input name="title" required maxlength="120" value="${esc(t.title)}" placeholder="ex. Note de service, Charte informatique"></label>
         <label>Envoi<select name="action">${Object.entries(d.actions).map(([k, l]) => `<option value="${k}" ${k === t.action ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <label>Dossier du coffre-fort<input name="folder" value="${esc(t.folder || '')}" placeholder="ex. Règlement et notes de service" data-allow-empty="1"></label></div>
+        <div class="small" style="margin:8px 0 4px"><strong>Mise en page</strong></div>
+        <div class="mdesigns">${Object.entries(d.designs).map(([k, dz]) => `<label class="mdesign"><input type="radio" name="design" value="${k}" ${(t.design || 'classique') === k ? 'checked' : ''}>${designThumb(dz, t.title || 'Titre')}<span>${esc(dz.label)}</span><small class="muted">${esc(dz.desc)}</small></label>`).join('')}</div>
         <div class="small" style="margin:8px 0 4px">Insérer un champ : ${d.fields.map((f) => `<button type="button" class="chip" data-fld="${f.key}">${esc(f.label)}</button>`).join(' ')}</div>
         <textarea name="body" id="mebody" rows="18" class="mebody" placeholder="Rédigez votre document…">${esc(t.body || '')}</textarea>
         <p class="small muted">Mise en forme : « # » en début de ligne pour un titre, « ## » pour un sous-titre, « - » pour une liste, **texte** sur une ligne pour du gras. Les passages « [à compléter] » sont à remplacer avant l'envoi.</p>
@@ -2382,6 +2400,7 @@ async function viewModeles(v) {
     onSubmit(box.querySelector('#msf'), (x) => send(x, false));
   };
   $('#mnew').addEventListener('click', () => editor(null));
+  v.querySelectorAll('[data-mgal]').forEach((b) => b.addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: b.dataset.mgal }); toast('Modèle créé : relisez-le et complétez les passages « [à compléter] »'); editor(r.id); }));
   v.querySelectorAll('[data-mpre]').forEach((b) => b.addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: b.dataset.mpre }); toast('Modèle créé : complétez les passages « [à compléter] »'); editor(r.id); }));
   $('#mri').addEventListener('click', async () => { const r = await api('POST', '/api/modeles', { preset: 'reglement' }); toast('Modèle de règlement intérieur créé : complétez les passages « [à compléter] »'); editor(r.id); });
   $('#mimp').addEventListener('change', async (ev) => {
@@ -2799,6 +2818,41 @@ async function fctuDialog(employeeId) {
   });
 }
 
+/** DPAE : informations prêtes à recopier sur le site officiel, puis suivi (date, numéro, accusé de réception). */
+async function dpaeCard(box, empId) {
+  const d = await api('GET', `/api/employees/${empId}/dpae`);
+  const st = d.status;
+  const groups = [...new Set(d.fields.map((x) => x.group))];
+  box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Déclaration préalable à l'embauche (DPAE)</h2>
+      ${st.done_at ? `<span class="pill ok">faite le ${fr(st.done_at)}${st.reference ? ` · n° ${esc(st.reference)}` : ''}</span>` : d.late ? '<span class="pill bad">en retard</span>' : `<span class="pill warn">à faire avant le ${fr(d.due)}</span>`}</div>
+    <p class="small">À faire entre le <strong>${fr(d.earliest)}</strong> (8 jours avant) et la prise de poste le <strong>${fr(d.due)}</strong>. ZotRH ne peut pas l'envoyer à votre place : recopiez ces informations sur le site officiel (bouton « Copier »), puis enregistrez ici la date et le numéro.</p>
+    ${groups.map((g) => `<h3>${esc(g)}</h3><div class="dpae">${d.fields.filter((x) => x.group === g).map((x) => `<div class="dpae-f ${x.missing ? 'miss' : ''}"><small class="muted">${esc(x.label)}</small>
+      <span>${x.missing ? `<em class="warn-t">à compléter</em>${x.hint ? ` <small class="muted">(${esc(x.hint)})</small>` : ''}` : esc(x.value)}</span>${x.missing ? '' : `<button type="button" class="linkbtn" data-dcopy="${esc(x.value)}">Copier</button>`}</div>`).join('')}</div>`).join('')}
+    <form id="dpf" class="grid" style="margin-top:10px"><label>Heure d'embauche<input type="time" name="hour" value="${esc(d.fields.find((x) => x.label === 'Heure d\'embauche')?.value || '')}" data-allow-empty="1"></label>
+      <label>Service de santé au travail (entreprise)<input name="health_service" maxlength="160" value="${esc(d.fields.find((x) => /santé au travail/.test(x.label))?.value || '')}" data-allow-empty="1"></label>
+      <div><button type="submit" class="ghost">Enregistrer</button></div></form>
+    <div class="row" style="margin:8px 0">${d.links.map((l) => `<a class="btnlike" href="${esc(l.url)}" target="_blank" rel="noopener">Ouvrir ${esc(l.label)} ›</a>`).join('')}</div>
+    <form id="dpd" class="grid"><label>DPAE faite le<input type="date" name="done_at" max="${today()}" value="${esc(st.done_at || '')}" data-allow-empty="1"></label>
+      <label>N° de la DPAE (accusé de réception)<input name="reference" maxlength="40" value="${esc(st.reference || '')}" data-allow-empty="1"></label>
+      <div><button type="submit">Enregistrer la DPAE</button></div></form>
+    <div class="row"><label class="ghost-file"><input type="file" id="dpacc" accept="application/pdf,image/jpeg,image/png" hidden><span class="btnlike ghost small">${st.document_id ? 'Remplacer' : 'Déposer'} l'accusé de réception</span></label>
+      ${st.document_id ? '<span class="small muted">Accusé rangé dans le coffre-fort, dossier « Embauche ».</span>' : ''}</div>`;
+  box.querySelectorAll('[data-dcopy]').forEach((b) => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.dcopy); toast('Copié'); } catch { toast(b.dataset.dcopy); } }));
+  onSubmit(box.querySelector('#dpf'), async (x) => { await api('PUT', `/api/employees/${empId}/dpae`, { hour: x.hour || '', health_service: x.health_service || '' }); toast('Enregistré'); dpaeCard(box, empId); });
+  onSubmit(box.querySelector('#dpd'), async (x) => { await api('PUT', `/api/employees/${empId}/dpae`, { done_at: x.done_at || '', reference: x.reference || '' }); toast('DPAE enregistrée'); dpaeCard(box, empId); });
+  box.querySelector('#dpacc').addEventListener('change', async (ev) => {
+    const file = ev.target.files[0]; if (!file) return;
+    try { const r = await fetch(`/api/employees/${empId}/dpae/accuse`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); if (!r.ok) throw new Error((await r.json()).error); toast('Accusé de réception rangé'); dpaeCard(box, empId); } catch (e) { toast(e.message); }
+  });
+}
+function dpaeDialog(empId, onClose) {
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = '<div class="card dialog wide"><div class="row" style="justify-content:flex-end"><button type="button" class="ghost small" id="dpx">Fermer</button></div><div id="dpin"></div></div>';
+  document.body.appendChild(box);
+  box.querySelector('#dpx').addEventListener('click', () => { box.remove(); if (onClose) onClose(); });
+  dpaeCard(box.querySelector('#dpin'), empId);
+}
+
 function employeeForm(e, sites, emps = []) {
   const x = e || { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter', active: 1, contact_visibility: 'all' };
   const f = $('#form');
@@ -2859,6 +2913,7 @@ function employeeForm(e, sites, emps = []) {
   if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
   // Rôle administrateur : proposé au seul créateur de l'espace, dans la limite prévue
   api('GET', '/api/admins').then((a) => { if (!a.can_grant || a.admins.filter((x) => !x.owner).length >= a.max) f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()); }).catch(() => f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()));
+  if (e && e.contract_type !== 'STAGE') { f.insertAdjacentHTML('beforeend', '<div class="card" id="dpaebox"></div>'); dpaeCard($('#dpaebox'), e.id); }
   if ($('#af')) onSubmit($('#af'), async (d) => { await api('POST', `/api/employees/${e.id}/account`, d); toast('Accès créé'); router(); });
   if ($('#ivf')) onSubmit($('#ivf'), async (d) => {
     const r = await api('POST', `/api/employees/${e.id}/invite`, d);
@@ -3201,8 +3256,59 @@ const CL_STATUS = { ok: '<span class="pill ok">fait</span>', dispense: '<span cl
   a_faire: '<span class="pill warn">à faire</span>', non_concerne: '<span class="pill">non concerné</span>' };
 const POLES = { pedagogie: 'Pédagogie', hors_pedagogie: 'Hors pédagogie' };
 let SUIVI_TAB = 'liste';
+/** Qualiopi : les 32 indicateurs, statut, responsable, notes, preuves ; indicateurs RH mis à jour par ZotRH. */
+async function qualiopiRef(box) {
+  if (!box) return;
+  const d = await api('GET', '/api/qualiopi/referentiel');
+  const S = d.summary, pct = S.applicable ? Math.round(S.conforme / S.applicable * 100) : 0;
+  const pill = { conforme: 'ok', en_cours: 'warn', a_faire: 'bad', non_concerne: '' };
+  const empSel = (k) => `<select data-qref="${k}"><option value="">— À désigner —</option>${d.employees.map((e) => `<option value="${e.id}" ${Number(d.cfg.referents[k]) === e.id ? 'selected' : ''}>${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select>`;
+  const days = d.cfg.audit_date ? Math.round((Date.parse(d.cfg.audit_date) - Date.parse(today())) / 86400000) : null;
+  box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h2 style="margin:0">Référentiel national qualité</h2>
+      <p class="small muted" style="margin:4px 0 0">7 critères, 32 indicateurs. 🔄 = mis à jour automatiquement par ZotRH (personnel, entretiens, veille). Libellés résumés : référez-vous au guide de lecture officiel.</p></div>
+      <div class="qprog"><strong>${S.conforme}/${S.applicable}</strong><small>indicateurs conformes</small><div class="progress"><div style="width:${pct}%"></div></div>
+        <small class="muted">${S.en_cours} en cours · ${S.a_faire} à faire</small></div></div>
+    <form id="qcfg" class="grid" style="margin-top:10px">
+      <label>Prochain audit<input type="date" name="audit_date" value="${esc(d.cfg.audit_date || '')}" data-allow-empty="1"></label>
+      ${days != null ? `<div class="small" style="align-self:end">${days >= 0 ? `Audit dans <strong>${days} jour(s)</strong>` : 'Date d\'audit passée'}</div>` : ''}
+      <fieldset class="efs" style="grid-column:1/-1"><legend>Vos activités (les indicateurs spécifiques s'affichent si l'activité est cochée)</legend>
+        ${Object.entries(d.scopes).map(([k, l]) => `<label class="row small"><input type="checkbox" name="s_${k}" ${d.cfg.scopes[k] ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}</fieldset>
+      <fieldset class="efs" style="grid-column:1/-1"><legend>Référents (indicateurs 20 et 26)</legend><div class="grid">
+        ${Object.entries(d.referents_labels).map(([k, l]) => `<label>${esc(l)}${empSel(k)}</label>`).join('')}</div></fieldset>
+      <div class="row"><button type="submit" class="ghost">Enregistrer</button><a class="btnlike ghost" href="/api/qualiopi/referentiel.csv">Exporter le tableau (CSV)</a></div></form></div>
+    ${Object.entries(d.criteres).map(([c, label]) => { const list = d.items.filter((i) => String(i.critere) === c); const ok = list.filter((i) => i.applicable && i.status === 'conforme').length, ap = list.filter((i) => i.applicable).length;
+      return `<div class="card"><details ${list.some((i) => i.applicable && i.status === 'a_faire') ? 'open' : ''}><summary><strong>Critère ${c}</strong> — ${esc(label)} <span class="pill ${ok === ap && ap ? 'ok' : ''}">${ok}/${ap}</span></summary>
+        ${list.map((i) => `<div class="qind ${i.applicable ? '' : 'na'}"><div class="qhead"><span class="qnum">${i.n}</span><span class="qlab">${esc(i.label)}${i.scope ? ` <small class="muted">(${esc(d.scopes[i.scope])})</small>` : ''}${i.auto ? ' <span title="Mis à jour automatiquement par ZotRH">🔄</span>' : ''}</span>
+            ${i.applicable ? `<select data-qst="${i.n}"><option value="">${i.auto ? `Automatique (${esc(d.statuts[i.auto.status])})` : '—'}</option>${Object.entries(d.statuts).filter(([k]) => k !== 'non_concerne' || true).map(([k, l]) => `<option value="${k}" ${i.manual && i.status === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : '<span class="pill">non concerné</span>'}
+            <span class="pill ${pill[i.status]}">${esc(d.statuts[i.status])}</span></div>
+          ${i.applicable ? `${i.auto ? `<ul class="small qauto">${i.auto.evidence.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+          <details class="small"><summary>Responsable, notes et preuves (${i.proofs.length})</summary>
+            <div class="grid"><label>Responsable<input data-qown="${i.n}" value="${esc(i.owner)}" maxlength="80"></label><label style="grid-column:span 2">Notes<textarea data-qnote="${i.n}" rows="2" maxlength="2000">${esc(i.note)}</textarea></label></div>
+            ${i.proofs.map((p) => `<div class="absent"><span>📎 ${esc(p.title)}${p.url ? ` · <a href="${esc(/^https?:/.test(p.url) ? p.url : '#')}" target="_blank" rel="noopener">${esc(p.url)}</a>` : ''}</span><span class="row">${p.has_file ? `<button type="button" class="ghost small" data-qpdl="${p.id}">Télécharger</button>` : ''}<button type="button" class="ghost small" data-qpdel="${p.id}">✕</button></span></div>`).join('')}
+            <div class="row"><input data-qptitle="${i.n}" placeholder="Titre de la preuve (ex. Programme de formation 2026)" style="flex:2;min-width:200px"><input data-qpurl="${i.n}" placeholder="Lien ou emplacement (facultatif)" style="flex:2;min-width:160px">
+              <label class="ghost-file"><input type="file" data-qpfile="${i.n}" hidden><span class="btnlike ghost small">Fichier…</span></label><button type="button" class="ghost small" data-qpadd="${i.n}">Ajouter</button></div>
+            <button type="button" class="small" data-qsave="${i.n}">Enregistrer l'indicateur</button></details>` : ''}</div>`).join('')}</details></div>`; }).join('')}`;
+  const reload = () => qualiopiRef(box);
+  onSubmit(box.querySelector('#qcfg'), async (x) => {
+    await api('PUT', '/api/qualiopi/config', { audit_date: x.audit_date || '', scopes: Object.fromEntries(Object.keys(d.scopes).map((k) => [k, Boolean(x[`s_${k}`])])),
+      referents: Object.fromEntries([...box.querySelectorAll('[data-qref]')].map((el) => [el.dataset.qref, el.value || null])) });
+    toast('Qualiopi : réglages enregistrés'); reload();
+  });
+  const saveInd = async (n) => api('PUT', `/api/qualiopi/indicateurs/${n}`, { status: box.querySelector(`[data-qst="${n}"]`)?.value || '', owner: box.querySelector(`[data-qown="${n}"]`)?.value || '', note: box.querySelector(`[data-qnote="${n}"]`)?.value || '' });
+  box.querySelectorAll('[data-qst]').forEach((sel) => sel.addEventListener('change', async () => { await saveInd(sel.dataset.qst); toast('Statut enregistré'); reload(); }));
+  box.querySelectorAll('[data-qsave]').forEach((b) => b.addEventListener('click', async () => { await saveInd(b.dataset.qsave); toast('Indicateur enregistré'); reload(); }));
+  box.querySelectorAll('[data-qpadd]').forEach((b) => b.addEventListener('click', async () => {
+    const n = b.dataset.qpadd, title = box.querySelector(`[data-qptitle="${n}"]`).value.trim(), url = box.querySelector(`[data-qpurl="${n}"]`).value.trim(), file = box.querySelector(`[data-qpfile="${n}"]`).files[0];
+    if (!title) return toast('Donnez un titre à la preuve');
+    try { const r = await fetch(`/api/qualiopi/indicateurs/${n}/preuves?${new URLSearchParams({ title, url })}`, { method: 'POST', headers: { 'Content-Type': file ? (file.type || 'application/octet-stream') : 'application/octet-stream' }, body: file || undefined });
+      if (!r.ok) throw new Error((await r.json()).error); toast('Preuve ajoutée'); reload(); } catch (e) { toast(e.message); }
+  }));
+  box.querySelectorAll('[data-qpdl]').forEach((b) => b.addEventListener('click', () => download(`/api/qualiopi/preuves/${b.dataset.qpdl}/file`, 'preuve').catch((e) => toast(e.message))));
+  box.querySelectorAll('[data-qpdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cette preuve ?')) return; await api('DELETE', `/api/qualiopi/preuves/${b.dataset.qpdel}`); reload(); }));
+}
+
 async function viewSuivi(v, openId) {
-  const tabs = [['liste', 'Salariés'], ...(ME.company.qualiopi ? [['qualiopi', 'Synthèse Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
+  const tabs = [['liste', 'Salariés'], ...(ME.company.qualiopi ? [['qualiopi', 'Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
   v.innerHTML = `<h1>Suivi RH</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === SUIVI_TAB ? '' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div><div id="sv"></div>`;
   v.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { SUIVI_TAB = b.dataset.tab; viewSuivi(v); }));
   const box = $('#sv');
@@ -3222,7 +3328,7 @@ async function viewSuivi(v, openId) {
     box.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => viewSuivi(v, b.dataset.open)));
   } else if (SUIVI_TAB === 'qualiopi') {
     const d = await api('GET', '/api/qualiopi');
-    box.innerHTML = `<div class="grid">
+    box.innerHTML = `<div id="qref"><p class="muted small">Chargement du référentiel…</p></div><h2 style="margin-top:22px">Synthèse du personnel (indicateurs 21 et 22)</h2><div class="grid">
         <div class="card"><div class="muted small">Effectif</div><div class="kpi">${d.headcount}</div><div class="small muted">${num(d.etp)} ETP · ${d.apprentices} apprenti(s)</div></div>
         <div class="card"><div class="muted small">Pédagogie / hors pédagogie</div><div class="kpi">${d.pedagogie} / ${d.hors_pedagogie}</div><div class="small muted">formateurs : ${d.trainers.with_cv}/${d.trainers.count} CV, ${d.trainers.with_diploma}/${d.trainers.count} diplômes</div></div>
         <div class="card"><div class="muted small">Entretiens professionnels en retard</div><div class="kpi" style="color:${d.interviews_overdue ? 'var(--danger)' : 'var(--ok)'}">${d.interviews_overdue}</div></div></div>
@@ -3237,6 +3343,7 @@ async function viewSuivi(v, openId) {
           <td style="white-space:normal">${p.trainings.map((t) => `<span class="pill ${t.expired ? 'bad' : 'ok'}">${esc(t.title)}${t.date ? ` · ${fr(t.date)}` : ''}</span>`).join(' ') || '<span class="muted small">—</span>'}</td>
           <td>${p.cv ? '✓' : (p.pole === 'pedagogie' ? '<span class="pill warn">manquant</span>' : '')}</td><td>${p.diploma ? '✓' : (p.pole === 'pedagogie' ? '<span class="pill warn">manquant</span>' : '')}</td>
           <td>${p.interview_last ? fr(p.interview_last) : '—'}${p.interview_overdue ? ' <span class="pill bad">en retard</span>' : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+    qualiopiRef($('#qref'));
   } else if (SUIVI_TAB === 'departs') {
     const d = await api('GET', '/api/departs');
     box.innerHTML = `<div class="grid"><div class="card"><div class="muted small">Départs sur 12 mois</div><div class="kpi">${d.summary.last12}</div><div class="small muted">taux de rotation ${num(d.summary.turnover_pct)} %</div></div>
@@ -3538,6 +3645,7 @@ async function viewPaie(v) {
       <p class="small">${veille.auto_update ? `Mise à jour automatique (chaque nuit, testée avant mise en service) : dernier passage le ${fr(veille.auto_update.date.slice(0, 10))} — ${esc(veille.auto_update.message)}` : 'Mise à jour automatique : pas encore de passage enregistré sur ce serveur (elle tourne chaque nuit une fois la mise à jour installée).'}</p>
       ${veille.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail)}</small></div>`).join('')}
       <h2>Sources officielles suivies</h2>${veille.sources.map((x) => `<div class="absent"><strong>${esc(x.name)}</strong><span class="small muted">${esc(x.how)} <a href="${esc(x.url)}" target="_blank" rel="noopener">source</a></span></div>`).join('')}`}</div>
+    <div class="card" id="ccncard"></div>
     <div class="card"><h2>Taux d'impôt des salariés (prélèvement à la source)</h2>
       <p class="small">Après chaque DSN, l'administration fiscale renvoie le taux de chaque salarié dans un <strong>compte rendu nominatif</strong>. Téléchargez-le sur net-entreprises (espace DSN › comptes rendus › taux de prélèvement à la source) et déposez-le ici : ZotRH met à jour les taux pour les prochains bulletins. Un tableau avec les colonnes Nom, Prénom et Taux fonctionne aussi.</p>
       <label class="ghost-file"><input type="file" id="pasfile" accept=".txt,.xml,.csv,.xlsx,.dsn,text/plain" hidden><span class="btnlike">Déposer le compte rendu des taux</span></label>
@@ -3606,6 +3714,7 @@ async function viewPaie(v) {
     } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
   });
   $('#tvareg').addEventListener('change', (e) => { $('#tvarat').hidden = e.target.value !== 'partiel'; });
+  ccnCard($('#ccncard'));
   if (st.tva_regime && st.tva_regime !== 'assujetti') api('GET', `/api/taxe-salaires/${period.slice(0, 4)}`).then((t) => {
     const card = document.createElement('div'); card.className = 'card';
     card.innerHTML = `<h2>Taxe sur les salaires ${t.year}</h2>
@@ -3615,6 +3724,23 @@ async function viewPaie(v) {
   }).catch(() => {});
   onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.');
     if (d.km_rate) d.km_rate = String(d.km_rate).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
+}
+
+/** Veille de la convention collective : textes publiés, nouveautés détectées chaque semaine. */
+async function ccnCard(box) {
+  if (!box) return;
+  let s; try { s = await api('GET', '/api/veille/convention'); } catch (e) { box.innerHTML = `<h2>Convention collective</h2><p class="muted small">${esc(e.message)}</p>`; return; }
+  const fresh = (s?.changes || []).filter((x) => !x.seen);
+  box.innerHTML = `<h2>Veille de la convention collective${s?.idcc ? ` (IDCC ${esc(s.idcc)})` : ''}</h2>
+    ${!s ? `<p class="small muted">${ME.company.idcc ? 'Première vérification en cours… revenez dans un instant.' : 'Renseignez la convention collective dans les paramètres de l\'entreprise.'}</p>` : `
+    <p class="small"><strong>${esc(s.title || '')}</strong><br>Vérifiée chaque semaine sur le Code du travail numérique du ministère du Travail (données Légifrance). Dernière vérification : ${s.checked_at ? dateTime(s.checked_at) : '—'}${s.error ? ` <span class="pill warn">${esc(s.error)}</span>` : ''}.</p>
+    ${fresh.map((x) => `<div class="alert ${x.salaires ? 'high' : 'medium'}">${x.salaires ? '<strong>Nouvel avenant sur les salaires minima</strong>' : '<strong>Nouveauté détectée</strong>'} le ${fr(x.date.slice(0, 10))}
+      <small>${x.added.length ? x.added.map((t) => `« ${esc(t)} »`).join('<br>') : `${x.new_articles} article(s) nouveau(x) ou modifié(s)`}${x.salaires ? '<br>Vérifiez sa date d\'entrée en vigueur (arrêté d\'extension) puis mettez à jour la grille dans Obligations et conformité.' : ''}</small></div>`).join('')}
+    <details class="small"><summary>Textes cités par le ministère (${s.texts.length}) · ${s.articles} article(s) suivis</summary>${s.texts.map((t) => `<div>${esc(t)}</div>`).join('') || '<p class="muted">Aucun texte listé.</p>'}</details>
+    <div class="row">${s.url ? `<a class="btnlike ghost small" href="${esc(s.url)}" target="_blank" rel="noopener">Voir la convention (code.travail.gouv.fr)</a>` : ''}${s.legifrance ? `<a class="btnlike ghost small" href="${esc(s.legifrance)}" target="_blank" rel="noopener">Texte intégral (Légifrance)</a>` : ''}
+      <button type="button" class="ghost small" id="ccncheck">Vérifier maintenant</button>${fresh.length ? '<button type="button" class="small" id="ccnseen">J\'ai pris connaissance</button>' : ''}</div>`}`;
+  box.querySelector('#ccncheck')?.addEventListener('click', async (ev) => { ev.target.disabled = true; try { await api('POST', '/api/veille/convention/check'); toast('Convention vérifiée'); } catch (e) { toast(e.message); } ccnCard(box); });
+  box.querySelector('#ccnseen')?.addEventListener('click', async () => { await api('POST', '/api/veille/convention/vu'); ccnCard(box); });
 }
 
 // ---------------- DSN ----------------
@@ -4246,6 +4372,25 @@ async function viewMutuelleRh(v) {
 
 /* ---------- Communauté : fil d'actualité et affichage ---------- */
 /** Aides et droits des salariés : informations générales et liens officiels, complétés par l'entreprise. */
+// ---------------- Actualités : flux officiels et repères calculés par ZotRH ----------------
+async function viewActualites(v) {
+  v.innerHTML = `${commTabs('actualites')}<div class="card"><p class="muted small">Chargement des actualités…</p></div>`;
+  const d = await api('GET', '/api/actualites');
+  const when = (x) => (x.date ? new Date(x.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+  const icon = { ZotRH: '📌', 'Convention collective': '📜' };
+  v.innerHTML = `${commTabs('actualites')}
+    <div class="card"><h2>Actualités sociales et RH</h2>
+      <p class="small muted">Sources : ${d.sources.map(esc).join(', ')}, convention collective et repères de paie suivis par ZotRH${d.updated_at ? ` · mis à jour le ${dateTime(d.updated_at)}` : ''}.</p>
+      ${d.errors.length ? `<p class="small muted">${d.errors.map(esc).join(' · ')} : réessayez plus tard.</p>` : ''}
+      <input type="search" id="actq" placeholder="Rechercher dans les actualités…" style="margin:6px 0 10px">
+      <div class="actus">${d.items.map((x) => `<article class="actu" data-s="${esc(`${x.title} ${x.summary || ''}`.toLowerCase())}">
+        <div class="actu-meta"><span class="pill">${icon[x.source] || '📰'} ${esc(x.source)}</span><small class="muted">${esc(when(x))}</small></div>
+        <strong>${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}</strong>
+        ${x.summary ? `<p class="small">${esc(x.summary)}</p>` : ''}</article>`).join('') || '<p class="muted">Aucune actualité pour le moment.</p>'}</div>
+      <p class="notice">Informations générales : vérifiez toujours sur le site officiel avant d'agir. Les repères ZotRH (SMIC, plafond) viennent du moteur de calcul officiel de l'Urssaf.</p></div>`;
+  $('#actq').addEventListener('input', (ev) => { const t = ev.target.value.trim().toLowerCase(); v.querySelectorAll('.actu').forEach((a) => { a.hidden = t && !a.dataset.s.includes(t); }); });
+}
+
 async function viewAides(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const d = await api('GET', '/api/aides');
@@ -4332,7 +4477,7 @@ async function viewContacts(v) {
 function commTabs(active) {
   const t = (h, k, l, extra = '') => `<a href="${h}" class="btnlike ${active === k ? '' : 'ghost'}">${l}${extra}</a>`;
   return `<h1>Communauté</h1><div class="tabs">${t('#/equipe', 'discussions', 'Discussions', '<span class="nbadge" id="nb-disc" hidden></span>')}${t('#/annuaire', 'annuaire', 'Annuaire')}
-    ${t('#/annonces', 'fil', 'Annonces')}${t('#/aides', 'aides', 'Aides et droits')}${t('#/affichage', 'affichage', 'Affichage et documents internes', '<span class="nbadge" id="nb-aff" hidden></span>')}</div>`;
+    ${t('#/annonces', 'fil', 'Annonces')}${t('#/aides', 'aides', 'Aides et droits')}${t('#/actualites', 'actualites', 'Actualités')}${t('#/affichage', 'affichage', 'Affichage et documents internes', '<span class="nbadge" id="nb-aff" hidden></span>')}</div>`;
 }
 
 /** Pastille Communauté : messages non lus + documents à lire. */
@@ -4682,6 +4827,7 @@ async function viewContrats(v) {
           ${c.steps ? `<div class="psteps">${c.steps.map((st) => `<span class="pstep ${st.state}" title="${esc(st.detail)}">${PSTEP_ICON[st.state]} ${esc(st.label)}<small>${esc(st.detail)}</small></span>`).join('')}</div>` : ''}</span>
         <span class="row">${c.status === 'draft' ? (c.officiel ? `<button class="ghost small" data-cprev="${c.id}">Fiche de préparation</button><button class="ghost small" data-cedit="${c.id}">Modifier</button><label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-coff="${c.id}"><span class="btnlike small">Déposer le document signé</span></label>`
           : `<button class="ghost small" data-cprev="${c.id}">Aperçu</button><button class="ghost small" data-cedit="${c.id}">Modifier</button>${c.waiting_mutuelle ? `<button class="ghost small" data-cforce="${c.id}">Envoyer sans attendre la mutuelle</button>` : `<button class="small" data-csend="${c.id}">Signer et envoyer</button>`}`) : `<button class="ghost small" data-cdoc="${c.document_id}">PDF</button>${c.kind === 'stage' ? `<button class="ghost small" data-catt="${c.id}">Attestation de fin de stage</button>` : ''}`}
+          ${c.steps?.some((st) => st.key === 'dpae') ? `<button type="button" class="ghost small" data-cdpae="${c.employee_id}">DPAE</button>` : ''}
           ${c.alternance && c.steps?.find((st) => st.key === 'cfa')?.state === 'a_faire' ? `<label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-ccfa="${c.id}"><span class="btnlike ghost small">Déposer la convention du CFA</span></label>` : ''}
           ${c.status !== 'signed' ? `<button class="ghost small" data-cdel="${c.id}">Annuler</button>` : ''}</span></div>`).join('') || '<p class="muted">Aucun contrat rédigé dans ZotRH pour le moment.</p>'}</div>
     <div class="card"><h2>${CT_EDIT ? 'Modifier le projet' : 'Rédiger un contrat ou un avenant'}</h2>
@@ -4830,6 +4976,7 @@ async function viewContrats(v) {
     const pw = prompt('Votre mot de passe ZotRH, pour confirmer :'); if (!pw) return;
     try { await api('POST', `/api/contrats/${b.dataset.cforce}/send`, { password: pw, sans_mutuelle: true }); toast('Contrat envoyé au salarié'); viewContrats(v); } catch (e) { toast(e.message); }
   }));
+  v.querySelectorAll('[data-cdpae]').forEach((b) => b.addEventListener('click', () => dpaeDialog(Number(b.dataset.cdpae), () => viewContrats(v))));
   v.querySelectorAll('[data-ccfa]').forEach((inp) => inp.addEventListener('change', async () => {
     const file = inp.files[0]; if (!file) return;
     try { const res = await fetch(`/api/contrats/${inp.dataset.ccfa}/cfa`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file }); if (!res.ok) throw new Error((await res.json()).error); toast('Convention du CFA rangée dans « Alternance »'); viewContrats(v); } catch (e) { toast(e.message); }

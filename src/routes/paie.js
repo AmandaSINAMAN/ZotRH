@@ -501,6 +501,7 @@ function register(app, ctx) {
       if (Number(m) >= 11) alerts.push({ level: 'info', title: `Préparer le 1er janvier ${Number(y) + 1}`, detail: 'Nouveau SMIC, plafond de la Sécurité sociale, taux : vérifiez que le moteur intègre les valeurs publiées avant la paie de janvier.' });
       const c = company(req.user.company_id);
       if (!c.at_rate) alerts.push({ level: 'medium', title: 'Taux accidents du travail non renseigné', detail: 'Il figure sur votre compte AT/MP (net-entreprises) et change chaque année.' });
+      if (ctx.ccnAlerts) { try { alerts.unshift(...ctx.ccnAlerts(req.user.company_id)); } catch { /* veille indisponible */ } }
       const auto = autoUpdateStatus();
       if (auto && auto.result === 'echec') alerts.unshift({ level: 'high', title: 'Échec de la dernière mise à jour automatique', detail: auto.message });
       else if (auto && Date.now() - Date.parse(auto.date) > 3 * 86400000) alerts.push({ level: 'medium', title: 'Mise à jour automatique : pas de passage depuis plus de 3 jours', detail: 'Vérifiez le minuteur sur le serveur : systemctl status zotrh-update.timer' });

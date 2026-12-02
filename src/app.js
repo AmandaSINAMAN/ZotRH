@@ -20,6 +20,10 @@ const R = require('./lib/reunion');
 const attendance = require('./routes/attendance');
 const field = require('./routes/field');
 const paie = require('./routes/paie');
+const veilleccn = require('./routes/veilleccn');
+const actualites = require('./routes/actualites');
+const dpae = require('./routes/dpae');
+const qualiopiRoutes = require('./routes/qualiopi');
 const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
@@ -1911,7 +1915,11 @@ function createApp(db, opts = {}) {
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
-  paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument });
+  const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
+  actualites.register(app, { auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
+  qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });
+  paie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl, isPeriod, variablesFor, storeDocument, ccnAlerts: ccn.alertsFor });
 
   etablissements.register(app, { q, auth, role, audit, bad, HttpError, fetchImpl });
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
@@ -1936,6 +1944,8 @@ function createApp(db, opts = {}) {
     if (toReturn.length) push('medium', 'Matériel à récupérer (départ passé ou dans les 30 jours)', toReturn.map((x) => `${x.first_name} ${x.last_name} (${x.n})`).join(', '));
     const informed = q.get('SELECT COUNT(*) AS n FROM shifts WHERE company_id = ? AND informed = 1 AND seen_at IS NULL', c.id).n;
     if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
+    const noDpae = dp.missing(c.id);
+    if (noDpae.length) push(noDpae.some((x) => x.start_date <= today) ? 'high' : 'medium', 'DPAE à faire avant l\'embauche', `${noDpae.map((x) => `${x.first_name} ${x.last_name} (embauche le ${x.start_date.split('-').reverse().join('/')})`).join(', ')} · fiche du salarié › DPAE`);
     const cut = vs.cutoffAlert(c);
     if (cut) push('high', cut, 'Paie › Préparation de la paie');
     for (const o of obl.calendarOf(c.id).items.filter((x) => x.status === 'a_faire')) {

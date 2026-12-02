@@ -49,7 +49,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   assert.equal(r.data.waiting_mutuelle, true); assert.equal(r.data.has_account, true);
   let c = (await admin('GET', '/api/contrats')).data.find((x) => x.id === cid);
   assert.equal(c.status, 'draft'); assert.equal(c.waiting_mutuelle, true);
-  assert.deepEqual(c.steps.map((s) => [s.key, s.state]), [['acces', 'fait'], ['mutuelle', 'attente'], ['contrat', 'attente'], [`doc${ri}`, 'apres'], [`doc${img}`, 'apres']]);
+  assert.deepEqual(c.steps.map((s) => [s.key, s.state]), [['acces', 'fait'], ['dpae', 'a_faire'], ['mutuelle', 'attente'], ['contrat', 'attente'], [`doc${ri}`, 'apres'], [`doc${img}`, 'apres']]);
   assert.equal((await lea('GET', '/api/me/parcours')).data.waiting_mutuelle, true);
   assert.equal((await lea('GET', '/api/documents')).data.length, 0, 'pas encore de contrat dans le coffre-fort');
 
@@ -69,7 +69,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   assert.ok(after, 'documents envoyés après la signature');
   c = (await admin('GET', '/api/contrats')).data.find((x) => x.id === cid);
   assert.equal(c.status, 'signed');
-  assert.deepEqual(c.steps.map((s) => s.state), ['fait', 'fait', 'fait', 'attente', 'attente']);
+  assert.deepEqual(c.steps.map((s) => s.state), ['fait', 'a_faire', 'fait', 'fait', 'attente', 'attente']);
   const image = after.find((x) => /image/.test(x.title));
   await sign(image.id);
   c = (await admin('GET', '/api/contrats')).data.find((x) => x.id === cid);

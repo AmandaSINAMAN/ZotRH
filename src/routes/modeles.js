@@ -26,6 +26,7 @@ function register(app, ctx) {
     id INTEGER PRIMARY KEY, template_id INTEGER NOT NULL REFERENCES doc_templates(id) ON DELETE CASCADE,
     employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
     sent_by INTEGER, sent_at TEXT NOT NULL DEFAULT (datetime('now')));`);
+  try { db.exec("ALTER TABLE doc_templates ADD COLUMN design TEXT NOT NULL DEFAULT 'classique'"); } catch { /* déjà présente */ }
 
   const load = (req, id) => {
     const t = q.get('SELECT * FROM doc_templates WHERE id = ? AND company_id = ?', Number(id), req.user.company_id);
@@ -36,7 +37,7 @@ function register(app, ctx) {
     const title = String(b.title || '').trim().slice(0, 120);
     if (!title) throw bad('Titre du modèle manquant');
     const action = ACTIONS[b.action] ? b.action : 'ack';
-    return { title, action, folder: cleanFolder(b.folder) || null, body: b.body === undefined ? undefined : String(b.body || '').slice(0, 60000) };
+    return { title, action, folder: cleanFolder(b.folder) || null, body: b.body === undefined ? undefined : String(b.body || '').slice(0, 60000), design: M.DESIGNS[b.design] ? b.design : 'classique' };
   };
   /** Contexte d'un salarié pour les champs. */
   const ctxOf = (c, e) => ({ c, e, today: today(), site: e?.site_id ? q.get('SELECT * FROM sites WHERE id = ?', e.site_id) : null,
@@ -44,31 +45,33 @@ function register(app, ctx) {
   async function produce(c, t, e, draft = false) {
     if (t.kind === 'fichier') return decryptBuffer(fs.readFileSync(vaultPath(t.file_key)));
     const { text, missing } = M.fill(t.body, ctxOf(c, e));
-    const buf = await Logo.apply(c.id, await M.render({ title: t.title, text, company: c, draft }));
+    const buf = await Logo.apply(c.id, await M.render({ title: t.title, text, company: c, draft, design: t.design }));
     return Object.assign(buf, { missing });
   }
 
   app.get('/api/modeles', auth, role('admin'), (req, res) => {
-    const rows = q.all(`SELECT t.id, t.title, t.kind, t.action, t.folder, t.updated_at,
+    const rows = q.all(`SELECT t.id, t.title, t.kind, t.action, t.folder, t.design, t.updated_at,
       (SELECT COUNT(*) FROM doc_template_sends s WHERE s.template_id = t.id) AS sent,
       (SELECT COUNT(*) FROM doc_template_sends s JOIN documents d ON d.id = s.document_id WHERE s.template_id = t.id AND d.action_done_at IS NOT NULL) AS done
       FROM doc_templates t WHERE t.company_id = ? ORDER BY t.updated_at DESC`, req.user.company_id);
-    res.json({ templates: rows, fields: M.FIELDS.map(({ key, label }) => ({ key, label })), actions: ACTIONS, has_logo: Boolean(company(req.user.company_id).logo_key) });
+    res.json({ templates: rows, fields: M.FIELDS.map(({ key, label }) => ({ key, label })), actions: ACTIONS, has_logo: Boolean(company(req.user.company_id).logo_key),
+      designs: Object.fromEntries(Object.entries(M.DESIGNS).map(([k, d]) => [k, { label: d.label, desc: d.desc, accent: d.accent, header: d.header, stripe: d.stripe || null, font: d.font }])),
+      galerie: Object.fromEntries(Object.entries(M.PRESETS).map(([k, x]) => [k, { title: x.title, action: x.action, design: x.design || 'classique' }])) });
   });
   app.get('/api/modeles/:id', auth, role('admin'), (req, res) => { const t = load(req, req.params.id); res.json({ ...t, file_key: undefined }); });
 
   app.post('/api/modeles', auth, role('admin'), (req, res) => {
     const b = req.body || {};
     const x = check(M.PRESETS[b.preset] ? { ...M.PRESETS[b.preset], ...b } : b);
-    const r = q.run('INSERT INTO doc_templates (company_id, title, kind, body, action, folder, created_by) VALUES (?,?,?,?,?,?,?)',
-      req.user.company_id, x.title, 'texte', x.body || '', x.action, x.folder, req.user.id);
+    const r = q.run('INSERT INTO doc_templates (company_id, title, kind, body, action, folder, created_by, design) VALUES (?,?,?,?,?,?,?,?)',
+      req.user.company_id, x.title, 'texte', x.body || '', x.action, x.folder, req.user.id, x.design);
     audit(req, 'modele.create', { id: Number(r.lastInsertRowid), preset: b.preset || null });
     res.status(201).json({ id: Number(r.lastInsertRowid) });
   });
   app.put('/api/modeles/:id', auth, role('admin'), (req, res) => {
     const t = load(req, req.params.id), x = check({ ...t, ...req.body });
-    q.run("UPDATE doc_templates SET title = ?, action = ?, folder = ?, body = COALESCE(?, body), updated_at = datetime('now') WHERE id = ?",
-      x.title, x.action, x.folder, t.kind === 'texte' ? x.body ?? null : null, t.id);
+    q.run("UPDATE doc_templates SET title = ?, action = ?, folder = ?, body = COALESCE(?, body), design = ?, updated_at = datetime('now') WHERE id = ?",
+      x.title, x.action, x.folder, t.kind === 'texte' ? x.body ?? null : null, x.design, t.id);
     audit(req, 'modele.update', { id: t.id });
     res.json({ ok: true });
   });
