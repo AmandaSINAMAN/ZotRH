@@ -11,7 +11,7 @@ const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/ti
 const { splitRcc, forEmployee } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
-const { extractPages, findPeriod, matchPage, splitByEmployee } = require('./lib/payslips');
+const { extractPages, findPeriod, findNetPaid, matchPage, splitByEmployee } = require('./lib/payslips');
 const { encryptBuffer, decryptBuffer, sha256 } = require('./lib/secret');
 const fs = require('node:fs');
 const bridge = require('./lib/bridge');
@@ -1082,6 +1082,31 @@ function createApp(db, opts = {}) {
     res.json({ ok: true });
   });
 
+  /** Reprend le net payé des bulletins du mois : bulletins ZotRH validés, sinon bulletins déposés au coffre-fort (PDF du gestionnaire). */
+  app.post('/api/payroll/:period/reprendre', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = req.params.period;
+      if (!isPeriod(period)) throw bad('Période invalide');
+      const emps = q.all('SELECT id FROM employees WHERE company_id = ? AND active = 1', req.user.company_id);
+      let filled = 0; const missing = [];
+      for (const e of emps) {
+        let net = q.get("SELECT net_paid_cents FROM payslips WHERE employee_id = ? AND period = ? AND status = 'validated'", e.id, period)?.net_paid_cents ?? null;
+        if (net == null) {
+          const d = q.get("SELECT storage_key FROM documents WHERE employee_id = ? AND period = ? AND kind = 'bulletin' ORDER BY id DESC LIMIT 1", e.id, period);
+          if (d) {
+            try { const pages = await extractPages(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)))); net = pages.map((p) => findNetPaid(p.text)).filter((x) => x != null).pop() ?? null; } catch { net = null; }
+          }
+        }
+        if (net == null) { missing.push(e.id); continue; }
+        q.run(`INSERT INTO payroll_nets (company_id, employee_id, period, net_cents) VALUES (?,?,?,?)
+          ON CONFLICT(employee_id, period) DO UPDATE SET net_cents = excluded.net_cents`, req.user.company_id, e.id, period, net);
+        filled++;
+      }
+      audit(req, 'payroll.reprendre', { period, filled });
+      res.json({ filled, missing: missing.length });
+    } catch (err) { next(err); }
+  });
+
   app.post('/api/payroll/:period/sepa', auth, role('admin'), (req, res) => {
     const period = req.params.period;
     if (!isPeriod(period)) throw bad('Période invalide');
@@ -1305,7 +1330,7 @@ function createApp(db, opts = {}) {
       res.json({
         import_id: id,
         period: periods[0] || null,
-        pages: pages.map((p) => ({ page: p.page, ...matchPage(p.text, emps), period: findPeriod(p.text) })),
+        pages: pages.map((p) => ({ page: p.page, ...matchPage(p.text, emps), period: findPeriod(p.text), net_cents: findNetPaid(p.text) })),
         employees: emps.map((e) => ({ id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule,
           ebulletin_optout: e.ebulletin_optout, ebulletin_info_at: e.ebulletin_info_at, ebulletin_ready_from: ebulletinReadyFrom(e) })),
       });
@@ -1330,6 +1355,11 @@ function createApp(db, opts = {}) {
       if (!valid.length) throw bad('Aucune page attribuée');
       const buf = decryptBuffer(fs.readFileSync(vaultPath(`imports/${imp.id}.bin`)));
       const groups = await splitByEmployee(buf, valid);
+      // Net payé lu sur chaque bulletin : repris dans « Virement des salaires »
+      let texts = [];
+      try { texts = await extractPages(buf); } catch { texts = []; }
+      const netOf = (pages) => pages.map((n) => findNetPaid(texts[n - 1]?.text)).filter((x) => x != null).pop() ?? null;
+      let nets = 0;
       const created = [];
       for (const g of groups) {
         const existing = q.get("SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND period = ? AND kind = 'bulletin'", g.employee_id, period).n;
@@ -1340,11 +1370,17 @@ function createApp(db, opts = {}) {
         q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
           VALUES (?,?, 'bulletin', ?,?,?,?,?,?)`, req.user.company_id, g.employee_id, period, title, key, g.bytes.length, sha256(g.bytes), req.user.id);
         created.push({ employee_id: g.employee_id, pages: g.pages });
+        const net = netOf(g.pages);
+        if (net != null) {
+          q.run(`INSERT INTO payroll_nets (company_id, employee_id, period, net_cents) VALUES (?,?,?,?)
+            ON CONFLICT(employee_id, period) DO UPDATE SET net_cents = excluded.net_cents`, req.user.company_id, g.employee_id, period, net);
+          nets++;
+        }
       }
       fs.rmSync(vaultPath(`imports/${imp.id}.bin`), { force: true });
       q.run('DELETE FROM imports WHERE id = ?', imp.id);
       audit(req, 'payslips.deposit', { period, documents: created.length });
-      res.json({ created: created.length, unassigned_pages: imp.pages - assignments.filter((a) => a.employee_id).length, paper_required: [...optout] });
+      res.json({ created: created.length, nets, unassigned_pages: imp.pages - assignments.filter((a) => a.employee_id).length, paper_required: [...optout] });
     } catch (err) { next(err); }
   });
 
@@ -1441,7 +1477,7 @@ function createApp(db, opts = {}) {
     if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
     audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
-    const t = fileType(bytes);
+    const t = d.mime ? { mime: d.mime, ext: MIME_EXT[d.mime] || 'bin' } : fileType(bytes);
     res.set('Content-Type', t.mime).set('Cache-Control', 'no-store')
       .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.${t.ext}"`).send(bytes);
   });
@@ -1817,19 +1853,22 @@ function createApp(db, opts = {}) {
   });
 
   /** Type réel d'un document du coffre-fort (PDF, ou photo d'un justificatif). */
+  const MIME_EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.ms-excel': 'xls', 'text/csv': 'csv' };
   function fileType(bytes) {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mime: 'image/jpeg', ext: 'jpg' };
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return { mime: 'image/png', ext: 'png' };
     return { mime: 'application/pdf', ext: 'pdf' };
   }
-  function storeDocument(req, employeeId, kind, period, title, buf) {
+  function storeDocument(req, employeeId, kind, period, title, buf, { notify = true } = {}) {
     const key = `${req.user.company_id}/${token()}.bin`;
     fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
     fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
     const r = q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
       VALUES (?,?,?,?,?,?,?,?,?)`, req.user.company_id, employeeId, kind, period, title, key, buf.length, sha256(buf), req.user.id);
     // Document déposé par le service RH : le salarié est prévenu (pas pour ses propres dépôts)
-    if (req.user.employee_id !== employeeId) push.toEmployee(employeeId, { title: 'Nouveau document dans votre coffre-fort', body: String(title).slice(0, 120), url: '/#/coffre', tag: 'coffre' });
+    if (notify && req.user.employee_id !== employeeId) push.toEmployee(employeeId, { title: 'Nouveau document dans votre coffre-fort', body: String(title).slice(0, 120), url: '/#/coffre', tag: 'coffre' });
     return Number(r.lastInsertRowid);
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });

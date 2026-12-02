@@ -39,6 +39,73 @@ function register(app, ctx) {
     return { title, category, status, date: date ?? null, value, ref: keep('ref', 80), condition: keep('condition', 200), details: keep('details', 1000) };
   }
 
+  // ---------- Reprise d'un inventaire existant (Excel ou CSV) ----------
+  const nrm = (x) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const CAT_WORDS = [['ordinateur', /ordi|pc|portable|laptop|macbook|unite centrale/], ['telephone', /tel|phone|smartphone|iphone|samsung|mobile/], ['tablette', /tablette|ipad/],
+    ['ecran', /ecran|clavier|souris|casque|chargeur|station|dock/], ['badge', /badge|cle|bip|carte d acces/], ['vehicule', /vehicule|voiture|camion|scooter|velo/],
+    ['carburant', /carburant|peage|essence|total|carte card/], ['tenue', /tenue|epi|chaussure|gilet|uniforme|casque de chantier/], ['logiciel', /licence|abonnement|logiciel|office/]];
+  const toIso = (v) => {
+    if (v instanceof Date && !Number.isNaN(v.getTime())) return v.toISOString().slice(0, 10);
+    const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(String(v ?? '').trim());
+    if (m) { const y = m[3].length === 2 ? `20${m[3]}` : m[3]; return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
+    return isDate(String(v ?? '').trim()) ? String(v).trim() : null;
+  };
+  app.post('/api/materiel/import', auth, role('admin'), require('express').raw({ type: () => true, limit: '10mb' }), async (req, res, next) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier manquant');
+      const ExcelJS = require('exceljs');
+      const wb = new ExcelJS.Workbook();
+      let rows = [];
+      if (buf[0] === 0x50 && buf[1] === 0x4b) {
+        await wb.xlsx.load(buf);
+        const ws = wb.worksheets[0];
+        ws.eachRow((row) => rows.push(row.values.slice(1).map((c) => (c && typeof c === 'object' && !(c instanceof Date) ? c.text ?? c.result ?? '' : c))));
+      } else {
+        const text = buf.toString('utf8').replace(/^\ufeff/, '');
+        const sep = (text.split('\n')[0].match(/;/g) || []).length >= (text.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+        rows = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
+      }
+      // Ligne d'en-têtes : la première qui nomme un salarié et un matériel
+      const hi = rows.findIndex((r) => r.some((c) => /salari|nom|collaborat|agent/.test(nrm(c))) && r.some((c) => /materiel|designation|equipement|objet|article/.test(nrm(c))));
+      if (hi < 0) throw bad('En-têtes introuvables : il faut au moins une colonne « Salarié » (ou « Nom ») et une colonne « Matériel » (ou « Désignation »)');
+      const H = rows[hi].map(nrm);
+      const col = (re) => H.findIndex((h) => re.test(h));
+      const C = { who: col(/salari|collaborat|agent|nom et prenom|nom prenom/), last: col(/^nom$/), first: col(/^prenom$/), title: col(/materiel|designation|equipement|objet|article/),
+        cat: col(/categorie|type/), ref: col(/ref|serie|numero|imei|immatric/), date: col(/date de remise|remis le|date remise|^date$/), value: col(/valeur|prix|montant/),
+        cond: col(/etat|condition/), status: col(/statut|situation/), ret: col(/restitu|rendu|retour/) };
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
+      const find = (text) => {
+        const words = new Set(nrm(text).split(' ').filter(Boolean));
+        const has = (n) => { const t = nrm(n).split(' ').filter(Boolean); return t.length > 0 && t.every((w) => words.has(w)); };
+        const m = emps.filter((e) => has(e.last_name) && has(e.first_name));
+        return m.length === 1 ? m[0] : null;
+      };
+      let created = 0; const skipped = [];
+      for (const r of rows.slice(hi + 1)) {
+        const name = C.who >= 0 ? r[C.who] : `${r[C.last] ?? ''} ${r[C.first] ?? ''}`;
+        const title = String(r[C.title] ?? '').trim();
+        if (!title && !String(name).trim()) continue;
+        const e = find(name);
+        if (!e) { skipped.push(`${String(name).trim() || '(sans nom)'} : salarié non reconnu`); continue; }
+        if (!title) { skipped.push(`${e.first_name} ${e.last_name} : désignation vide`); continue; }
+        const catText = nrm(`${C.cat >= 0 ? r[C.cat] : ''} ${title}`);
+        const category = CAT_WORDS.find(([, re]) => re.test(catText))?.[0] || 'autre';
+        const ret = C.ret >= 0 ? toIso(r[C.ret]) : null;
+        const st = nrm(C.status >= 0 ? r[C.status] : '');
+        const status = ret || /restitu|rendu/.test(st) ? 'restitue' : /perdu|vol/.test(st) ? 'perdu' : /hs|hors service|casse/.test(st) ? 'hs' : 'remis';
+        const ref = C.ref >= 0 ? String(r[C.ref] ?? '').trim() : '';
+        if (q.get("SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = 'equipment' AND title = ? AND COALESCE(ref, '') = ?", e.id, title.slice(0, 150), ref.slice(0, 80))) { skipped.push(`${e.first_name} ${e.last_name} : « ${title} » déjà dans l'inventaire`); continue; }
+        const m = clean({ title, category, status, date: C.date >= 0 ? toIso(r[C.date]) : null, ref, value: C.value >= 0 ? String(r[C.value] ?? '').replace(/[€\s]/g, '') : null, condition: C.cond >= 0 ? String(r[C.cond] ?? '') : '' });
+        q.run(`INSERT INTO employee_records (company_id, employee_id, kind, title, category, status, date, details, ref, value_cents, condition, returned_at, created_by)
+          VALUES (?,?, 'equipment', ?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, m.title, m.category, m.status, m.date, 'Repris de l\'inventaire existant', m.ref, Number.isFinite(m.value) ? m.value : null, m.condition, ret, req.user.id);
+        created++;
+      }
+      audit(req, 'materiel.import', { created, skipped: skipped.length });
+      res.json({ created, skipped });
+    } catch (err) { next(err); }
+  });
+
   // ---------- Inventaire (administrateur) ----------
   app.get('/api/materiel', auth, role('admin'), (req, res) => {
     const rows = q.all(`SELECT r.*, e.first_name, e.last_name, e.job_title, e.active, e.exit_date FROM employee_records r JOIN employees e ON e.id = r.employee_id

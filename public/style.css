@@ -710,3 +710,6 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .obl-list { display: flex; flex-direction: column; gap: 8px; } .obl { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 .obl.a_faire { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); } .obl.non_concerne { opacity: .7; }
 .enrule { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; } .filters { gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.dropzone { border: 2px dashed var(--line); border-radius: 14px; padding: 22px; text-align: center; background: color-mix(in srgb, var(--bordeaux-soft) 25%, transparent); }
+.dropzone.over { border-color: var(--bordeaux); background: var(--bordeaux-soft); }
+.progress { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 10px 0 4px; } .progress > div { height: 100%; background: var(--foret, #1f4d3a); transition: width .2s; }

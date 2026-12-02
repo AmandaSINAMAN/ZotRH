@@ -1095,7 +1095,7 @@ async function viewVault(v) {
     onSubmit($('#dep'), async (d) => {
       const assignments = data.pages.map((p) => ({ page: p.page, employee_id: d[`p${p.page}`] ? Number(d[`p${p.page}`]) : null }));
       const r = await api('POST', `/api/payslips/import/${data.import_id}/confirm`, { period: d.period, assignments });
-      $('#preview').innerHTML = `<div class="alert info">${r.created} bulletin(s) distribué(s).${r.unassigned_pages ? ` ${r.unassigned_pages} page(s) non distribuée(s).` : ''}
+      $('#preview').innerHTML = `<div class="alert info">${r.created} bulletin(s) distribué(s).${r.nets ? ` ${r.nets} net(s) à payer repris dans « Virement des salaires ».` : ''}${r.unassigned_pages ? ` ${r.unassigned_pages} page(s) non distribuée(s).` : ''}
         ${r.paper_required.length ? `<small>À remettre en papier : ${r.paper_required.map(esc).join(', ')}</small>` : ''}</div>`;
       $('#pdf').value = ''; loadAllDocs();
     });
@@ -1556,6 +1556,8 @@ async function viewMateriel(v) {
       <div class="card"><div class="muted small">Réception non confirmée</div><div class="kpi">${inv.items.filter((m) => held(m) && !m.ack_at).length}</div><div class="small muted">le salarié confirme dans son coffre-fort</div></div>
       <div class="card"><div class="muted small">À récupérer</div><div class="kpi" style="color:${toReturn.length ? 'var(--danger)' : 'var(--ok)'}">${toReturn.length}</div><div class="small muted">départs passés ou dans les 30 jours</div></div>
     </div>
+    <div class="card row" style="justify-content:space-between"><span class="small"><strong>Vous avez déjà un tableau de suivi ?</strong> Importez-le (Excel ou CSV) : colonnes « Salarié », « Matériel », et si possible « Catégorie », « Référence », « Date de remise », « Valeur », « État », « Restitué le ».</span>
+      <label class="ghost-file"><input type="file" id="matimp" accept=".xlsx,.csv" hidden><span class="btnlike ghost">Importer un inventaire existant</span></label></div><div id="matimpres"></div>
     <div class="card"><details ${inv.items.length ? '' : 'open'}><summary><strong>Remettre du matériel</strong></summary>
       <form id="matf"><div class="grid">
         <label>Salarié<select name="employee_id" required><option value="">— Choisir —</option>${empOpts()}</select></label>
@@ -1581,6 +1583,14 @@ async function viewMateriel(v) {
   v.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { MAT_FILTER.status = b.dataset.mf; viewMateriel(v); }));
   let t; $('#mq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { MAT_FILTER.q = ev.target.value.trim().toLowerCase(); viewMateriel(v).then(() => { const x = $('#mq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 300); });
   onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); await api('POST', '/api/materiel', d); toast('Remise enregistrée'); viewMateriel(v); });
+  $('#matimp').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    const res = await fetch('/api/materiel/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(r.error || 'Import impossible'); return; }
+    await viewMateriel(v);
+    $('#matimpres').innerHTML = `<div class="alert ${r.skipped.length ? 'medium' : 'info'}">${r.created} matériel(s) repris.${r.skipped.length ? `<small>Non repris : ${r.skipped.slice(0, 15).map(esc).join(' · ')}${r.skipped.length > 15 ? '…' : ''}</small>` : ''}</div>`;
+  });
   v.querySelectorAll('[data-mst]').forEach((s) => s.addEventListener('change', async () => { try { await api('PUT', `/api/materiel/${s.dataset.mst}`, { status: s.value }); toast('Statut mis à jour'); viewMateriel(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-mfiche]').forEach((b) => b.addEventListener('click', () => download(`/api/materiel/fiche/${b.dataset.mfiche}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cette ligne de l\'inventaire ? (pour une restitution, changez plutôt le statut)')) return; await api('DELETE', `/api/materiel/${b.dataset.mdel}`); viewMateriel(v); }));
@@ -2249,6 +2259,81 @@ async function entretiensRules(box, reload) {
   render();
 }
 
+// ---------------- Import en masse de dossiers ----------------
+/** Panneau d'import : dossiers ou fichiers (PDF, Word, Excel, photos), rangés dans le coffre-fort de chaque salarié. */
+async function bulkImportPanel(box, onDone) {
+  const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
+  const opts = emps.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  box.innerHTML = `<div class="dropzone" id="bdz"><strong>Déposez ici les dossiers de vos salariés</strong>
+      <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
+      <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
+      <label class="ghost-file"><input type="file" id="bfiles" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png" hidden><span class="btnlike ghost">Choisir des fichiers</span></label></div></div>
+    <div id="bprog"></div><div id="bres"></div>
+    <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
+  const results = [];
+  const render = () => {
+    const ok = results.filter((r) => r.stored), dup = results.filter((r) => r.duplicate), ko = results.filter((r) => !r.stored && !r.duplicate);
+    box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span><span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
+      ${ko.length ? `<h3>À rattacher</h3>${ko.map((r) => `<div class="absent"><span>${esc(r.path || r.filename)}<small class="muted" style="display:block">${esc(r.reason || '')}</small></span>
+        ${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié —</option>${opts}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
+      <details ${ok.length < 40 ? 'open' : ''}><summary><strong>Rangés</strong></summary><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Salarié</th><th>Type</th><th>Dossier</th><th>Fiche complétée</th></tr></thead><tbody>
+      ${ok.map((r) => `<tr><td>${esc(r.filename)}</td><td>${esc(r.employee)}<small class="muted" style="display:block">${esc(r.method || '')}</small></td><td>${esc(KINDS[r.kind] || r.kind)}</td><td>${esc(r.folder || '—')}</td><td>${(r.filled || []).map((f) => `<small style="display:block">${esc(f)}</small>`).join('') || '—'}</td></tr>`).join('')}</tbody></table></div></details>`;
+    box.querySelectorAll('[data-bgo]').forEach((b) => b.addEventListener('click', async () => {
+      const r = results[Number(b.dataset.bgo)], emp = box.querySelector(`[data-bemp="${b.dataset.bgo}"]`).value;
+      if (!emp) { toast('Choisissez le salarié'); return; }
+      Object.assign(r, await send(r.file, r.path, emp)); render();
+    }));
+  };
+  const send = async (f, path, empId) => {
+    const qs = new URLSearchParams({ filename: f.name, path: path || '' }); if (empId) qs.set('employee_id', empId);
+    try {
+      const res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      const j = await res.json(); if (!res.ok) throw new Error(j.error);
+      return j;
+    } catch (e) { return { stored: false, filename: f.name, path, reason: e.message }; }
+  };
+  const run = async (files) => {
+    files = files.filter((f) => !/^\./.test(f.name) && f.size > 0 && f.size <= 20 * 1024 * 1024);
+    if (!files.length) return;
+    if (!KINDS || !Object.keys(KINDS).length) KINDS = await api('GET', '/api/document-kinds').catch(() => ({}));
+    const prog = box.querySelector('#bprog');
+    let n = 0;
+    const queue = [...files];
+    const worker = async () => {
+      while (queue.length) {
+        const f = queue.shift(), path = f.webkitRelativePath || f.relPath || f.name;
+        const r = await send(f, path);
+        results.push({ ...r, file: r.stored || r.duplicate ? null : f, path, i: results.length });
+        n++; prog.innerHTML = `<div class="progress"><div style="width:${Math.round(n / files.length * 100)}%"></div></div><small class="muted">${n} / ${files.length} fichier(s)</small>`;
+        if (n % 10 === 0 || !queue.length) render();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    render(); toast(`Import terminé : ${results.filter((r) => r.stored).length} document(s) rangé(s)`);
+    if (onDone) onDone();
+  };
+  box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
+  box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));
+  // Glisser-déposer de dossiers : parcours des sous-dossiers
+  const dz = box.querySelector('#bdz');
+  dz.addEventListener('dragover', (ev) => { ev.preventDefault(); dz.classList.add('over'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+  dz.addEventListener('drop', async (ev) => {
+    ev.preventDefault(); dz.classList.remove('over');
+    const out = [];
+    const walk = (entry, prefix) => new Promise((resolve) => {
+      if (entry.isFile) entry.file((f) => { f.relPath = `${prefix}${f.name}`; out.push(f); resolve(); }, () => resolve());
+      else if (entry.isDirectory) {
+        const reader = entry.createReader(), all = [];
+        const read = () => reader.readEntries(async (ents) => { if (!ents.length) { for (const e of all) await walk(e, `${prefix}${entry.name}/`); resolve(); } else { all.push(...ents); read(); } }, () => resolve());
+        read();
+      } else resolve();
+    });
+    const items = [...(ev.dataTransfer.items || [])].map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+    if (items.length) { for (const it of items) await walk(it, ''); run(out); } else run([...ev.dataTransfer.files]);
+  });
+}
+
 // ---------------- Tableau de bord RH ----------------
 async function viewDashboard(v) {
   const alerts = await api('GET', '/api/alerts');
@@ -2281,6 +2366,7 @@ async function viewEmployees(v) {
   v.innerHTML = `<h1>Salariés</h1>
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
+      <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
@@ -2304,6 +2390,12 @@ async function viewEmployees(v) {
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
   $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
+  $('#dosbtn').addEventListener('click', () => {
+    const box = $('#impbox');
+    box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';
+    box.querySelector('#dosx').addEventListener('click', () => { box.innerHTML = ''; });
+    bulkImportPanel(box.querySelector('#dospanel'));
+  });
   $('#impbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = `<div class="card"><h2>Importer des salariés depuis Excel</h2>
@@ -2857,8 +2949,8 @@ async function viewSuivi(v, openId) {
       <p class="muted small">Onglets reconnus : Salariés, Accès, Actions de compétences, Départs. Les colonnes sont reconnues d'après leur intitulé (Nom & Prénom, Département, Date d'embauche, Mutuelle, Droit à l'image…). Vous voyez un aperçu avant toute modification ; un même fichier peut être réimporté sans créer de doublon. Le fichier n'est pas conservé.</p>
       <label class="ghost-file"><input type="file" id="ixls" accept=".xlsx" hidden><span class="btnlike">Choisir le fichier .xlsx</span></label><div id="ixres"></div></div>
       <div class="card"><h2>2. Documents des salariés (PDF, en lot)</h2>
-      <p class="muted small">Sélectionnez plusieurs PDF à la fois (contrats, avenants, visites médicales, fiches de poste, diplômes, anciens bulletins…). Chaque fichier est rattaché au salarié reconnu dans son nom (matricule, ou nom et prénom) et classé d'après des mots-clés : « Contrat_HOARAU_Lea.pdf » va dans le coffre-fort de Léa Hoarau, rubrique Contrat.</p>
-      <label class="ghost-file"><input type="file" id="idocs" accept="application/pdf" multiple hidden><span class="btnlike">Choisir les PDF</span></label><div id="idres"></div></div>
+      <p class="muted small">Déposez les dossiers de vos salariés en une fois : chaque fichier est rangé dans le bon coffre-fort et la fiche est complétée.</p>
+      <div id="idpanel"></div><div id="idres"></div></div>
       <div class="card"><h2>3. Autres reprises</h2><ul class="small">
         <li><strong>Anciens bulletins</strong> (un PDF par mois, tous salariés) : Coffre-fort → « Déposer les bulletins du mois ».</li>
         <li><strong>DSN</strong> : Salariés → « Comparer mes fiches avec la DSN (net-entreprises) », pour vérifier contrats, dates et sorties.</li>
@@ -2876,7 +2968,8 @@ async function viewSuivi(v, openId) {
         $('#ixgo').addEventListener('click', async () => { try { const r = await api('POST', `/api/import/suivi/${p.token}/apply`); toast(`${r.created} créé(s), ${r.updated} mis à jour, ${r.records} élément(s) repris`); SUIVI_TAB = 'liste'; viewSuivi(v); } catch (e) { toast(e.message); } });
       } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
     });
-    $('#idocs').addEventListener('change', async (ev) => {
+    bulkImportPanel($('#idpanel'));
+    if ($('#idocs')) $('#idocs').addEventListener('change', async (ev) => {
       const files = [...ev.target.files]; if (!files.length) return;
       const out = $('#idres'); out.innerHTML = '';
       for (const f of files) {
@@ -3298,8 +3391,10 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
   const rows = await api('GET', `/api/payroll/${period}`);
   const total = rows.reduce((s, r) => s + (r.net_cents || 0), 0);
   v.innerHTML = `<h1>Virement des salaires</h1>
-    <div class="card"><p class="muted small">Saisissez le <strong>net à payer</strong> de chaque bulletin (fourni par votre gestionnaire de paie), puis générez l'ordre de virement groupé SEPA à importer dans votre banque. Un seul fichier, un seul dépôt, tous les salaires partent ensemble.</p>
-      <div class="row"><label style="margin:0">Mois de paie<input type="month" id="per" value="${period}"></label></div></div>
+    <div class="card"><p class="muted small">Vérifiez le <strong>net à payer</strong> de chaque bulletin (repris automatiquement, modifiable), puis générez l'ordre de virement groupé SEPA à importer dans votre banque. Un seul fichier, un seul dépôt, tous les salaires partent ensemble.</p>
+      <div class="row"><label style="margin:0">Mois de paie<input type="month" id="per" value="${period}"></label>
+        <button type="button" id="prep" class="secondary">Reprendre les nets des bulletins</button></div>
+      <p class="small muted">Les montants se remplissent tout seuls quand vous validez les bulletins ZotRH (Paie › Bulletins) ou quand vous déposez le PDF de votre gestionnaire (Coffre-fort › « Déposer les bulletins du mois »). Le bouton relit les bulletins du mois si besoin. Vérifiez toujours le total avant de payer.</p></div>
     <div class="card"><form id="pf"><div class="table-wrap"><table>
       <thead><tr><th>Salarié</th><th>IBAN</th><th class="num">Net à payer (€)</th></tr></thead>
       <tbody>${rows.map((r) => `<tr><td>${esc(r.last_name)} ${esc(r.first_name)}</td><td>${r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
@@ -3316,6 +3411,11 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
       <button type="submit" ${total ? '' : 'disabled'}>Télécharger le fichier SEPA</button></form>
       <p class="notice">Le fichier (format pain.001, catégorie « salaires ») s'importe dans l'espace « virements groupés » de votre banque. Vérifiez le total avant de valider dans la banque.</p></div>`;
   $('#per').addEventListener('change', (e) => viewPayroll(v, e.target.value));
+  $('#prep').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try { const r = await api('POST', `/api/payroll/${period}/reprendre`); toast(`${r.filled} net(s) repris des bulletins${r.missing ? `, ${r.missing} sans bulletin ce mois` : ''}`); viewPayroll(v, period); }
+    catch (e) { toast(e.message); ev.target.disabled = false; }
+  });
   onSubmit($('#pf'), async (d) => {
     const items = rows.map((r) => ({ employee_id: r.employee_id, net: d[`n${r.employee_id}`] ?? null }));
     await api('PUT', `/api/payroll/${period}`, { items }); toast('Montants enregistrés'); viewPayroll(v, period);

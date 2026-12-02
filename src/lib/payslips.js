@@ -26,6 +26,20 @@ function findPeriod(text) {
 }
 
 /**
+ * Net payé au salarié lu sur un bulletin (« Net à payer », « Net payé », « Net à payer au salarié »),
+ * en excluant le « net à payer avant impôt ». Le dernier montant de la page est retenu (bas du bulletin).
+ * @returns {number|null} montant en centimes
+ */
+function findNetPaid(text) {
+  const re = /net\s+(?:a|à)?\s*pay(?:er|é|e)(?!\s+avant)(?:\s+(?:au|du)\s+salari[ée]+)?(?:\s+en\s+euros)?\s*:?\s*(?:€\s*)?(-?\d{1,3}(?:[\s.\u202f\u00a0]?\d{3})*[.,]\d{2})/gi;
+  let m, last = null;
+  while ((m = re.exec(String(text || '')))) last = m[1];
+  if (last == null) return null;
+  const n = Number(last.replace(/[\s\u202f\u00a0]/g, '').replace(/\.(?=\d{3}(?:[.,]|$))/g, '').replace(',', '.'));
+  return Number.isFinite(n) && n >= 0 && n < 100000 ? Math.round(n * 100) : null;
+}
+
+/**
  * Rattache une page à un salarié.
  * @returns {{employee_id:number|null, method:'matricule'|'nom'|null, ambiguous:boolean}}
  */
@@ -66,4 +80,4 @@ async function splitByEmployee(buffer, assignments) {
   return groups;
 }
 
-module.exports = { extractPages, findPeriod, matchPage, splitByEmployee, norm };
+module.exports = { extractPages, findPeriod, findNetPaid, matchPage, splitByEmployee, norm };

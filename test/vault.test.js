@@ -11,7 +11,7 @@ const { createApp } = require('../src/app');
 async function payrollPdf(lines) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (const l of lines) doc.addPage().drawText(l, { x: 30, y: 700, size: 10, font });
+  for (const l of lines) { const pg = doc.addPage(); String(l).split(' | ').forEach((part, i) => pg.drawText(part, { x: 30, y: 700 - i * 14, size: 10, font })); }
   return Buffer.from(await doc.save());
 }
 
@@ -40,8 +40,8 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
   await boss('POST', '/api/login', { email: 'max@v.re', password: 'motdepasse123' });
 
   const pdf = await payrollPdf([
-    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000020 Madame HOARAU',
-    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000099 Monsieur Noé TÉCHER',
+    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000020 Madame HOARAU | Net a payer avant impot sur le revenu 1 950,00 NET A PAYER 1 812,45',
+    'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000099 Monsieur Noé TÉCHER | Net payé en euros : 2 104,10',
     'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Monsieur Paul PAPIER',
     'Page sans nom',
   ]);
@@ -58,6 +58,14 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
   assert.equal(r.data.created, 2);
   assert.deepEqual(r.data.paper_required, ['Paul Papier']);
   assert.equal(r.data.unassigned_pages, 1);
+  assert.equal(r.data.nets, 2, 'nets lus sur les bulletins');
+  let nets = (await admin('GET', '/api/payroll/2026-11')).data;
+  assert.equal(nets.find((x) => x.employee_id === eLea.id).net_cents, 181245);
+  assert.equal(nets.find((x) => x.employee_id === eNoe.id).net_cents, 210410);
+  await admin('PUT', '/api/payroll/2026-11', { items: [{ employee_id: eLea.id, net: null }] });
+  assert.equal((await admin('POST', '/api/payroll/2026-11/reprendre')).data.filled, 2, 'relecture des bulletins du coffre-fort');
+  nets = (await admin('GET', '/api/payroll/2026-11')).data;
+  assert.equal(nets.find((x) => x.employee_id === eLea.id).net_cents, 181245);
 
   const leaDocs = (await lea('GET', '/api/documents')).data;
   const noeDocs = (await noe('GET', '/api/documents')).data;

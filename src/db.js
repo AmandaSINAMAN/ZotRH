@@ -796,7 +796,8 @@ function migrate(db) {
   }
   add('companies', 'posts_policy', "TEXT NOT NULL DEFAULT 'moderated'"); // annonces des salariés : 'off', 'moderated', 'free'
   add('companies', 'rcc_equivalence', "TEXT NOT NULL DEFAULT 'majore'"); // 'majore' (1 h à 25 % = 1 h 15) ou 'simple' (1 h = 1 h, majoration payée)
-  add('documents', 'folder', 'TEXT'); // dossier du coffre-fort, ex. « Contrats/Avenants »
+  add('documents', 'folder', 'TEXT');
+  add('documents', 'mime', 'TEXT'); // type du fichier déposé (PDF, Word, Excel, photo) // dossier du coffre-fort, ex. « Contrats/Avenants »
   add('companies', 'rcc_rate', 'INTEGER NOT NULL DEFAULT 10'); // taux de majoration fixé par accord (10 % minimum)
   add('companies', 'orgchart_key', 'TEXT'); // organigramme importé (fichier chiffré)
   add('companies', 'orgchart_mime', 'TEXT');

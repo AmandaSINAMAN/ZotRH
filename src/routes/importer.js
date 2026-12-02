@@ -309,23 +309,115 @@ function register(app, ctx) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
     let emp = req.query.employee_id ? ownEmployee(req, req.query.employee_id) : null;
     let method = emp ? 'choisi' : null;
-    if (!emp) {
-      const byMat = emps.filter((e) => e.matricule && new RegExp(`(^|\\D)${e.matricule}(\\D|$)`).test(base));
-      const byName = emps.filter((e) => base.includes(norm(e.last_name)) && base.includes(norm(e.first_name)));
-      const byLast = emps.filter((e) => norm(e.last_name).length > 2 && new RegExp(`\\b${norm(e.last_name)}\\b`).test(base));
-      emp = byMat.length === 1 ? byMat[0] : byName.length === 1 ? byName[0] : byLast.length === 1 ? byLast[0] : null;
-      method = byMat.length === 1 ? 'matricule' : byName.length === 1 ? 'nom et prénom' : byLast.length === 1 ? 'nom' : null;
-    }
+    if (!emp) { const m = matchEmployee(emps, clean); if (m) { emp = m.emp; method = m.method; } }
     if (!emp) return res.status(200).json({ stored: false, filename, reason: 'Salarié non reconnu dans le nom du fichier : choisissez-le à la main.' });
     const kind = req.query.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || 'autre';
     const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
     const period = pm ? `${pm[1]}-${pm[2]}` : null;
     const title = filename.replace(/\.pdf$/i, '').slice(0, 120) || 'Document importé';
-    const id = storeDocument(req, emp.id, kind, period, title, buf);
+    const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false });
     const filled = await fillFromDocument(emp, kind, buf, low);
     audit(req, 'import.document', { employee_id: emp.id, kind, method, filled: filled.length });
     res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method, filled });
    } catch (err) { next(err); }
+  });
+
+  // ---------- Dossiers complets : tous formats, salarié reconnu par le dossier ou le nom du fichier ----------
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const TYPES = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    doc: 'application/msword', xls: 'application/vnd.ms-excel', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', csv: 'text/csv' };
+  /** Type réel d'un fichier (contenu d'abord, extension ensuite pour les formats Office). */
+  function detectType(buf, filename) {
+    const ext = (/\.([a-z0-9]{2,5})$/i.exec(filename) || [])[1]?.toLowerCase();
+    if (buf.subarray(0, 5).toString() === '%PDF-') return 'application/pdf';
+    if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+    if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
+    if (buf[0] === 0x50 && buf[1] === 0x4b && ['docx', 'xlsx'].includes(ext)) return TYPES[ext];
+    if (buf[0] === 0xd0 && buf[1] === 0xcf && ['doc', 'xls'].includes(ext)) return TYPES[ext];
+    if (ext === 'csv') return TYPES.csv;
+    return null;
+  }
+  /** Salarié reconnu dans un texte (nom de dossier ou de fichier). */
+  function matchEmployee(emps, text) {
+    const words = new Set(norm(text).split(' ').filter(Boolean));
+    if (!words.size) return null;
+    const has = (name) => { const t = norm(name).split(' ').filter(Boolean); return t.length > 0 && t.every((w) => words.has(w)); };
+    const byMat = emps.filter((e) => e.matricule && words.has(norm(e.matricule)));
+    if (byMat.length === 1) return { emp: byMat[0], method: 'matricule' };
+    // Nom et prénom en mots entiers (évite qu'un nom très court soit trouvé dans un autre mot)
+    const byName = emps.filter((e) => has(e.last_name) && has(e.first_name));
+    if (byName.length === 1) return { emp: byName[0], method: 'nom et prénom' };
+    const byLast = emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name));
+    if (byLast.length === 1) return { emp: byLast[0], method: 'nom' };
+    return null;
+  }
+  async function textOf(buf, mime) {
+    try {
+      if (mime === 'application/pdf') return (await extractPages(buf)).map((p) => p.text).join(' ').slice(0, 20000);
+      if (mime === TYPES.docx) return (await require('../lib/modeles').docxToText(buf)).slice(0, 20000);
+    } catch { /* document scanné ou illisible */ }
+    return '';
+  }
+  /** Classification lue sur un bulletin ou un contrat : « Classification : … », « Niveau … », « Coefficient … ». */
+  function classificationIn(text) {
+    const t = String(text).replace(/\s+/g, ' ');
+    const m = /classification\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9 .,\-]{0,30}?)(?=\s{2}|\s(?:coef|coefficient|emploi|statut|salaire|date)\b|$)/i.exec(t)
+      || /\b(niveau\s*[A-I]?\d{0,3}[A-Z]?)\b/i.exec(t) || /\b(coefficient\s*\d{2,4})\b/i.exec(t);
+    return m ? m[1].trim().replace(/[ ,.\-]+$/, '').slice(0, 40) : null;
+  }
+
+  app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '20mb' }), async (req, res, next) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
+      const filename = String(req.query.filename || '').slice(0, 200) || 'document';
+      const relPath = String(req.query.path || '').replace(/\\/g, '/').slice(0, 500);
+      const mime = detectType(buf, filename);
+      if (!mime) return res.json({ stored: false, filename, reason: 'Format non pris en charge (PDF, Word, Excel, photo JPEG ou PNG)' });
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
+      // Dossiers du chemin, du plus profond au plus haut, puis nom du fichier
+      const dirs = relPath.split('/').slice(0, -1);
+      let found = req.query.employee_id ? { emp: ownEmployee(req, req.query.employee_id), method: 'choisi' } : null;
+      let depth = -1;
+      for (let i = dirs.length - 1; !found && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
+      const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
+      if (!found) found = matchEmployee(emps, clean);
+      if (!found) return res.json({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.' });
+      const emp = found.emp;
+      const hash = sha(buf);
+      const dup = q.get('SELECT id, title FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, hash);
+      if (dup) return res.json({ stored: false, duplicate: true, filename, employee: `${emp.first_name} ${emp.last_name}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
+      const text = await textOf(buf, mime);
+      const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
+      const kind = req.query.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
+      const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
+      // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
+      const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
+      const id = storeDocument(req, emp.id, kind, pm ? `${pm[1]}-${pm[2]}` : null, clean.slice(0, 120) || 'Document importé', buf, { notify: false }); // reprise d'historique : pas de notification
+      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder) WHERE id = ?', mime, sub, id);
+      const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
+      // Informations lues dans le contenu : classification, formation SST, entretien professionnel
+      const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+      const fresh = q.get('SELECT * FROM employees WHERE id = ?', emp.id);
+      if (['bulletin', 'contrat', 'avenant'].includes(kind) && !fresh.classification) {
+        const cl = classificationIn(text);
+        if (cl) { q.run('UPDATE employees SET classification = ? WHERE id = ?', cl, emp.id); filled.push(`classification « ${cl} » (lue dans le document, à vérifier)`); }
+      }
+      const when = datesIn(`${low.replace(/\s/g, '/')} ${text}`, today)[0] || null;
+      if ((kind === 'formation' || kind === 'diplome') && /\bsst\b|sauveteur secouriste/.test(`${low} ${key(text)}`)) {
+        if (!fresh.sst_trained) q.run('UPDATE employees SET sst_trained = 1 WHERE id = ?', emp.id);
+        if (!q.get("SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = 'training' AND category IN ('sst','mac_sst') AND COALESCE(date, '') = ?", emp.id, when || '')) {
+          insertRecord(req.user.company_id, emp.id, { kind: 'training', title: 'Sauveteur secouriste du travail (SST)', category: 'sst', status: 'ok', date: when, document_id: id }, req.user.id);
+          filled.push(`formation SST${when ? ` du ${when.split('-').reverse().join('/')}` : ''} ajoutée au Suivi RH`);
+        }
+      }
+      if (kind === 'entretien' && when && !q.get("SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = 'interview' AND date = ?", emp.id, when)) {
+        insertRecord(req.user.company_id, emp.id, { kind: 'interview', title: 'Entretien professionnel', category: 'professionnel', date: when, document_id: id }, req.user.id);
+        filled.push(`entretien professionnel du ${when.split('-').reverse().join('/')} ajouté au Suivi RH (à vérifier)`);
+      }
+      audit(req, 'import.fichier', { employee_id: emp.id, kind, method: found.method, mime, filled: filled.length });
+      res.status(201).json({ stored: true, filename, path: relPath, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
+    } catch (err) { next(err); }
   });
 }
 

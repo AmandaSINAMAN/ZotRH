@@ -1,0 +1,84 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = 'b2'.repeat(32);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const JSZip = require('jszip');
+const ExcelJS = require('exceljs');
+const { PDFDocument, StandardFonts } = require('pdf-lib');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+async function pdf(lines) {
+  const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const p = d.addPage();
+  lines.forEach((l, i) => p.drawText(l, { x: 40, y: 780 - i * 16, size: 11, font: f }));
+  return Buffer.from(await d.save());
+}
+async function docx(text) {
+  const z = new JSZip();
+  z.file('word/document.xml', `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+  return z.generateAsync({ type: 'nodebuffer' });
+}
+
+test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, formats, doublons, fiche complétée ; inventaire du matériel', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-imp-'));
+  process.env.ZOTRH_VAULT = vault;
+  const server = createApp(openDb(':memory:'), { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, filename, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(filename)}&path=${encodeURIComponent(p)}${extra}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-01-08' })).data;
+  const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-03-03' })).data;
+
+  // Bulletin dans « Dossiers/HOARAU Léa/Paie » : salarié reconnu par le dossier, classification lue, sous-dossier conservé
+  let r = (await up(await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']), 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
+  assert.equal(r.stored, true); assert.equal(r.employee_id, L.id); assert.match(r.method, /dossier/); assert.equal(r.kind, 'bulletin'); assert.equal(r.folder, 'Paie');
+  assert.ok(r.filled.some((f) => /classification « B1 »/.test(f)));
+  // Même fichier : doublon
+  r = (await up(await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']), 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
+  assert.equal(r.duplicate, true);
+  // Attestation SST en Word, visite médicale en PDF : Suivi RH et fiche complétés
+  r = (await up(await docx('Attestation de formation Sauveteur Secouriste du Travail (SST) du 12/03/2025'), 'attestation SST.docx', 'Dossiers/Payet Kévin/Formations/attestation SST.docx')).data;
+  assert.equal(r.stored, true); assert.equal(r.employee_id, K.id); assert.equal(r.kind, 'formation');
+  assert.ok(r.filled.some((f) => /formation SST du 12\/03\/2025/.test(f)), JSON.stringify(r));
+  r = (await up(await pdf(['Attestation de suivi individuel', 'Visite du 15/04/2025']), 'visite medicale.pdf', 'Dossiers/Payet Kévin/visite medicale.pdf')).data;
+  assert.ok(r.filled.some((f) => /visite médicale du 15\/04\/2025/.test(f)));
+  // Photo rattachée par le nom du fichier ; fichier non reconnu puis rangé à la main ; format refusé
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 1, 2, 3]);
+  r = (await up(jpg, 'piece identite PAYET Kevin.jpg', 'piece identite PAYET Kevin.jpg')).data;
+  assert.equal(r.employee_id, K.id);
+  r = (await up(await pdf(['Document divers']), 'divers.pdf', 'Vrac/divers.pdf')).data;
+  assert.equal(r.stored, false); assert.match(r.reason, /non reconnu/);
+  r = (await up(await pdf(['Document divers']), 'divers.pdf', 'Vrac/divers.pdf', `&employee_id=${L.id}`)).data;
+  assert.equal(r.stored, true);
+  assert.match((await up(Buffer.from('bonjour'), 'notes.txt', 'Dossiers/HOARAU Léa/notes.txt')).data.reason, /Format/);
+  // Fiches et Suivi RH à jour
+  const emps = (await call('GET', '/api/employees')).data;
+  assert.equal(emps.find((e) => e.id === L.id).classification, 'B1');
+  assert.equal(emps.find((e) => e.id === K.id).medical_visit_date, '2025-04-15');
+  const suivi = (await call('GET', `/api/suivi/${K.id}`)).data;
+  assert.ok(suivi.records.some((x) => x.kind === 'training' && x.category === 'sst' && x.date === '2025-03-12'));
+  // La photo se télécharge comme une image
+  const photoId = suivi.documents.find((d) => /identite/.test(d.title)).id;
+  const dl = await fetch(`${base}/api/documents/${photoId}/file`, { headers: { Cookie: cookie } });
+  assert.equal(dl.headers.get('content-type'), 'image/jpeg');
+
+  // Inventaire du matériel existant (Excel)
+  const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Matériel');
+  ws.addRow(['Suivi du matériel']); ws.addRow(['Salarié', 'Matériel', 'N° de série', 'Remis le', 'Valeur', 'Restitué le']);
+  ws.addRow(['HOARAU Léa', 'Ordinateur portable Dell', 'SN123', '08/01/2024', '850', '']);
+  ws.addRow(['Payet Kévin', 'Téléphone Samsung', 'IMEI9', new Date(Date.UTC(2025, 2, 3)), '', '15/11/2026']);
+  ws.addRow(['Inconnu Jean', 'Badge', '', '', '', '']);
+  const m = (await call('POST', '/api/materiel/import', Buffer.from(await wb.xlsx.writeBuffer()), 'application/octet-stream')).data;
+  assert.equal(m.created, 2); assert.equal(m.skipped.length, 1);
+  const inv = (await call('GET', '/api/materiel')).data.items;
+  const pc = inv.find((x) => x.ref === 'SN123'), tel = inv.find((x) => x.ref === 'IMEI9');
+  assert.equal(pc.category, 'ordinateur'); assert.equal(pc.value, 850); assert.equal(pc.date, '2024-01-08'); assert.equal(pc.status, 'remis');
+  assert.equal(tel.category, 'telephone'); assert.equal(tel.status, 'restitue'); assert.equal(tel.returned_at, '2026-11-15');
+  assert.equal((await call('POST', '/api/materiel/import', Buffer.from(await wb.xlsx.writeBuffer()), 'application/octet-stream')).data.created, 0, 'pas de doublon');
+});
