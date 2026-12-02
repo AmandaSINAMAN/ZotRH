@@ -23,6 +23,12 @@ const TEMPLATES = {
     sections: ['Bilan de l\'année', 'Objectifs pour l\'année à venir', 'Besoins (formation, moyens)', 'Observations du salarié'],
     closing: 'Le salarié peut formuler ses observations ci-dessus avant de signer.',
   },
+  entretien_suivi: {
+    label: 'Compte rendu d\'entretien de suivi', kind: 'entretien', action: 'sign', record: 'interview', category: 'suivi',
+    intro: (e) => `Entretien de suivi avec ${e.name}.`,
+    sections: ['Intégration et conditions de travail', 'Points positifs', 'Difficultés et besoins', 'Actions convenues', 'Observations du salarié'],
+    closing: 'Une copie de ce compte rendu est remise au salarié.',
+  },
   rappel: {
     label: 'Courrier de rappel des règles', kind: 'courrier', action: 'ack', record: 'note', category: 'rappel',
     intro: (e) => `${e.civ} ${e.name},\n\nNous souhaitons revenir avec vous sur les faits suivants, afin de vous rappeler les règles applicables dans notre structure.`,

@@ -12,6 +12,7 @@ const CATEGORIES = {
   conges: { label: 'Demandes de congé et réponses', on: true, tags: ['conges', 'leave'] },
   arrets: { label: 'Arrêts de travail déclarés (sans motif médical)', on: true, tags: ['arrets'] },
   frais: { label: 'Notes de frais', on: true, tags: ['frais'] },
+  entretiens: { label: 'Préparation des entretiens (questionnaire envoyé, préparation reçue)', on: true, tags: ['entretien'] },
   annonces: { label: 'Annonces à valider', on: false, tags: ['posts'] },
   messages: { label: 'Messages des discussions', on: false, tags: ['chat', 'discussions', 'conv'] },
   recap: { label: 'Récapitulatif quotidien des points à traiter (administrateurs, 7 h)', on: true, tags: [] },

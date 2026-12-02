@@ -72,6 +72,7 @@ const ROUTES = {
   '#/conges': { label: 'Congés et absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewLeaves },
   '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: (v) => viewDiscussions(v), badge: 'nb-comm' },
@@ -246,6 +247,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/mes-entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M8 9h4"/>',
   '#/entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M15 9h5v8l-3-2h-6v-2"/>',
   '#/obligations': '<path d="M9 11l2 2 4-4"/><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
   '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
@@ -2504,8 +2506,71 @@ async function viewObligations(v) {
 
 // ---------------- Entretiens planifiés ----------------
 let ENT_FILTER = { q: '', status: 'a_traiter', rule: '' };
+/** Compte rendu d'entretien : réponses du salarié, éléments du dossier, brouillon pré-rempli et formulations. */
+async function crEditor(id, onClose) {
+  const d = await api('GET', `/api/entretiens/preparations/${id}`);
+  const done = d.status === 'termine';
+  const val = (s) => (d.report ? d.report[s] : d.draft[s]) || '';
+  const box = document.createElement('div'); box.className = 'overlay';
+  const f = d.facts;
+  box.innerHTML = `<div class="card dialog wide crd"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(d.kind_label)} — ${esc(d.employee.name)}</h2><button type="button" class="ghost small" id="crx">Fermer</button></div>
+    <div class="crgrid"><aside class="craside">
+      <h3>Préparation du salarié</h3>${d.shared ? d.questions.map((x) => `<div class="small"><strong>${esc(x.label)}</strong><p>${esc(x.answer) || '<em class="muted">pas de réponse</em>'}</p></div>`).join('') : '<p class="small muted">Le salarié n\'a pas encore transmis sa préparation. Vous pouvez rédiger quand même : ses réponses s\'ajouteront au brouillon dès qu\'il les aura transmises (si le compte rendu n\'est pas encore commencé).</p>'}
+      <h3>Dans son dossier</h3><ul class="small">
+        <li>Poste : ${esc(f.job || '—')}, depuis le ${fr(f.start)}</li><li>Dernier entretien professionnel : ${f.last_pro ? fr(f.last_pro) : 'aucun enregistré'}</li>
+        <li>Formations ${d.kind === 'bilan6' ? 'sur 6 ans' : 'depuis'} : ${(d.kind === 'bilan6' ? f.trainings6 : f.trainings).map((t) => esc(`${t.title} (${fr(t.date)})`)).join(', ') || 'aucune enregistrée'}</li>
+        ${d.kind === 'bilan6' ? `<li>Évolutions : ${f.moves.map((m) => esc(`${m.label} (${fr(m.date)})`)).join(', ') || 'aucune enregistrée'}</li>` : ''}</ul>
+      ${d.notes.map((n) => `<div class="alert low small">${esc(n)}</div>`).join('')}</aside>
+    <form id="crf"><label style="max-width:220px">Date de l'entretien<input type="date" name="date" max="${today()}" value="${esc(d.report_date || (d.planned && d.planned <= today() ? d.planned : today()))}" ${done ? 'disabled' : ''}></label>
+      ${d.sections.map((s, i) => `<div class="crsec"><label>${esc(s)}<textarea name="s${i}" rows="5" maxlength="4000" ${done ? 'disabled' : ''}>${esc(val(s))}</textarea></label>
+        ${done ? '' : `<div class="crchips">${(d.phrases[s] || []).map((ph) => `<button type="button" class="chip" data-ph="${i}" data-txt="${esc(ph)}">+ ${esc(ph.length > 60 ? `${ph.slice(0, 57)}…` : ph)}</button>`).join('')}</div>`}</div>`).join('')}
+      ${done ? `<div class="alert info">Compte rendu validé le ${fr(d.report_date)} : il est dans le coffre-fort du salarié (dossier Entretiens), à signer.</div>`
+        : `<p class="small muted">Relisez le brouillon : remplacez les « … » et retirez ce qui ne convient pas. À la validation, le compte rendu (PDF à votre logo) part à la signature dans le coffre-fort du salarié, et l'entretien est marqué comme fait.</p>
+      <div class="row"><button type="button" class="ghost" id="crsave">Enregistrer le brouillon</button><button type="submit">Valider et envoyer à la signature</button></div>`}</form></div></div>`;
+  document.body.appendChild(box);
+  const close = () => { box.remove(); if (onClose) onClose(); };
+  box.querySelector('#crx').addEventListener('click', close);
+  if (done) return;
+  const form = box.querySelector('#crf');
+  box.querySelectorAll('[data-ph]').forEach((b) => b.addEventListener('click', () => {
+    const ta = form.querySelector(`[name="s${b.dataset.ph}"]`);
+    ta.value = `${ta.value.trim()}${ta.value.trim() ? '\n' : ''}${b.dataset.txt}`; ta.focus();
+  }));
+  const payload = () => ({ date: form.date.value, sections: Object.fromEntries(d.sections.map((s, i) => [s, form.querySelector(`[name="s${i}"]`).value])) });
+  box.querySelector('#crsave').addEventListener('click', async () => { try { await api('PUT', `/api/entretiens/preparations/${id}/compte-rendu`, payload()); toast('Brouillon enregistré'); } catch (e) { toast(e.message); } });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!confirm('Valider le compte rendu et l\'envoyer à la signature du salarié ?')) return;
+    try { await api('POST', `/api/entretiens/preparations/${id}/valider`, payload()); toast('Compte rendu envoyé à la signature ; entretien marqué comme fait'); close(); } catch (e) { toast(e.message); }
+  });
+}
+
+/** Espace salarié : préparer ses entretiens. Les réponses restent privées tant qu'elles ne sont pas transmises. */
+async function viewMesEntretiens(v) {
+  const list = await api('GET', '/api/me/entretiens');
+  v.innerHTML = `<h1>Mes entretiens</h1>
+    ${list.length ? '' : '<div class="card"><p class="muted">Aucun entretien à préparer pour le moment. Quand votre responsable vous enverra une préparation, elle apparaîtra ici.</p></div>'}
+    ${list.map((p) => `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.kind_label)}${p.planned ? ` <small class="muted">prévu le ${fr(p.planned)}</small>` : ''}</h2>
+        ${p.status === 'termine' ? '<span class="pill ok">entretien réalisé</span>' : p.shared_at ? `<span class="pill ok">transmise le ${fr(p.shared_at.slice(0, 10))}</span>` : '<span class="pill warn">à préparer</span>'}</div>
+      ${p.message ? `<p class="small"><em>« ${esc(p.message)} »</em></p>` : ''}
+      ${p.status === 'termine' ? `<p class="small">Le compte rendu est dans votre <a href="#/coffre">coffre-fort</a> (dossier Entretiens) : lisez-le et signez-le.</p>` : `
+      <p class="small muted">Prenez quelques minutes pour réfléchir à ces questions. ${p.shared_at ? '' : 'Vos réponses restent <strong>privées</strong> tant que vous ne les transmettez pas.'}</p>
+      <form data-mef="${p.id}">${p.questions.map((x) => `<label>${esc(x.label)}${x.help ? `<small class="muted" style="display:block;font-weight:400">${esc(x.help)}</small>` : ''}<textarea name="${x.id}" rows="3" maxlength="3000" ${p.shared_at ? 'disabled' : ''}>${esc(x.answer)}</textarea></label>`).join('')}
+        ${p.shared_at ? '<p class="small">Préparation transmise : vous pourrez compléter de vive voix pendant l\'entretien.</p>' : '<div class="row"><button type="button" class="ghost" data-mesave>Enregistrer pour plus tard</button><button type="submit">Transmettre à mon responsable</button></div>'}</form>`}</div>`).join('')}`;
+  v.querySelectorAll('[data-mef]').forEach((f) => {
+    const send = async (share) => {
+      const answers = Object.fromEntries([...f.querySelectorAll('textarea')].map((t) => [t.name, t.value]));
+      try { await api('PUT', `/api/me/entretiens/${f.dataset.mef}`, { answers, share }); toast(share ? 'Préparation transmise, merci !' : 'Réponses enregistrées (privées)'); if (share) viewMesEntretiens(v); } catch (e) { toast(e.message); }
+    };
+    f.querySelector('[data-mesave]')?.addEventListener('click', () => send(false));
+    f.addEventListener('submit', (ev) => { ev.preventDefault(); if (confirm('Transmettre vos réponses ? Vous ne pourrez plus les modifier ensuite.')) send(true); });
+  });
+}
+
 async function viewEntretiens(v) {
-  const d = await api('GET', '/api/entretiens');
+  const [d, pr] = await Promise.all([api('GET', '/api/entretiens'), api('GET', '/api/entretiens/preparations').catch(() => ({ rows: [] }))]);
+  const prepOf = (r) => pr.rows.find((p) => p.employee_id === r.employee_id && p.rule_id === r.rule_id && p.seq === r.seq);
+  const PST = { envoyee: 'warn', partagee: 'ok', redaction: 'warn', termine: 'ok' };
   const admin = ME.user.role === 'admin';
   const ST = { en_retard: '<span class="pill bad">en retard</span>', bientot: '<span class="pill warn">dans les 30 jours</span>', a_venir: '<span class="pill">à venir</span>', fait: '<span class="pill ok">fait</span>' };
   const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -2526,12 +2591,22 @@ async function viewEntretiens(v) {
       <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Entretien</th><th>Prévu le</th><th>Statut</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(d.contracts[r.contract] || r.contract)}${r.site ? ` · ${esc(r.site)}` : ''}</small></td>
         <td>${esc(r.label)}${r.last_done ? `<small class="muted" style="display:block">dernier le ${fr(r.last_done)}</small>` : ''}</td><td>${fr(r.planned)}</td><td>${ST[r.status]}${r.done_date ? ` <small class="muted">le ${fr(r.done_date)}</small>` : ''}</td>
-        <td>${r.status !== 'fait' ? `<button type="button" class="ghost small" data-endone="${r.employee_id}|${esc(r.rule_id)}|${r.seq}">Marquer comme fait</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun entretien pour ce filtre.</td></tr>'}</tbody></table></div>
-      <p class="small muted">Le compte rendu se rédige dans Suivi RH (fiche du salarié › « Compte rendu d'entretien ») et part à la signature dans son coffre-fort.</p></div>
+        <td>${(() => { const p = prepOf(r); if (r.status === 'fait' && !p) return '';
+          return `<div class="acts">${p ? `<span class="pill ${PST[p.status]}">${esc(p.status_label)}</span><button type="button" class="small ${p.status === 'termine' ? 'ghost' : ''}" data-encr="${p.id}">${p.status === 'termine' ? 'Voir le compte rendu' : 'Rédiger le compte rendu'}</button>`
+            : `<button type="button" class="small" data-enprep="${r.employee_id}|${esc(r.rule_id)}|${r.seq}|${r.planned}">Envoyer la préparation</button>`}
+            ${r.status !== 'fait' && (!p || p.status !== 'termine') ? `<button type="button" class="ghost small" data-endone="${r.employee_id}|${esc(r.rule_id)}|${r.seq}">Marquer comme fait</button>` : ''}</div>`; })()}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun entretien pour ce filtre.</td></tr>'}</tbody></table></div>
+      <p class="small muted"><strong>Envoyer la préparation</strong> : le salarié reçoit quelques questions dans son espace (Mes entretiens) et vous les transmet quand il le souhaite. <strong>Rédiger le compte rendu</strong> : ZotRH pré-remplit le compte rendu avec ses réponses et son dossier (formations, entretiens passés, évolutions) ; vous relisez, vous complétez, puis il part à la signature dans son coffre-fort et l'entretien est marqué comme fait.</p></div>
     ${admin ? `<div class="card"><details id="enrules"><summary><strong>Paramétrer les entretiens</strong> <small class="muted">rythmes et entretiens propres à l'entreprise</small></summary><div id="enrbox"></div></details></div>` : ''}`;
   let t; $('#enq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { ENT_FILTER.q = ev.target.value; viewEntretiens(v).then(() => { const x = $('#enq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 250); });
   $('#enst').addEventListener('change', (ev) => { ENT_FILTER.status = ev.target.value; viewEntretiens(v); });
   $('#enru').addEventListener('change', (ev) => { ENT_FILTER.rule = ev.target.value; viewEntretiens(v); });
+  v.querySelectorAll('[data-enprep]').forEach((b) => b.addEventListener('click', async () => {
+    const [employee_id, rule_id, seq, planned] = b.dataset.enprep.split('|');
+    const message = prompt('Message pour le salarié (facultatif) :', 'Pour préparer notre entretien, pouvez-vous répondre à ces quelques questions ? Merci !');
+    if (message === null) return;
+    try { const r = await api('POST', '/api/entretiens/preparations', { employee_id: Number(employee_id), rule_id, seq: Number(seq), planned, message }); toast(`Préparation envoyée (${pr.kinds?.[r.kind] || 'questionnaire'})`); viewEntretiens(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-encr]').forEach((b) => b.addEventListener('click', () => crEditor(Number(b.dataset.encr), () => viewEntretiens(v))));
   v.querySelectorAll('[data-endone]').forEach((b) => b.addEventListener('click', async () => {
     const [employee_id, rule_id, seq] = b.dataset.endone.split('|');
     const date = prompt("Date de l'entretien (JJ/MM/AAAA) :", fr(today())); if (!date) return;
