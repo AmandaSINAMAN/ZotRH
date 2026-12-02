@@ -4,7 +4,97 @@ const ExcelJS = require('exceljs');
 const R = require('../lib/rgpd');
 
 function register(app, ctx) {
-  const { q, auth, role, audit, noTimer } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, noTimer, readDocument } = ctx;
+  db.exec(`CREATE TABLE IF NOT EXISTS rgpd_items (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('demande', 'violation')), data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ouvert', created_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT)`);
+  try { db.exec('ALTER TABLE companies ADD COLUMN rgpd_settings TEXT'); } catch { /* déjà présente */ }
+  const settingsOf = (cid) => { try { return JSON.parse(q.get('SELECT rgpd_settings FROM companies WHERE id = ?', cid)?.rgpd_settings || '{}'); } catch { return {}; } };
+  const DEMANDES = { acces: "Droit d'accès (copie des données)", rectification: 'Rectification', effacement: 'Effacement', limitation: 'Limitation', opposition: 'Opposition', portabilite: 'Portabilité' };
+  const str = (v, n) => String(v ?? '').trim().slice(0, n);
+
+  /** Point de conformité : ce qui est fait, ce qui reste à faire, calculé à partir des données. */
+  app.get('/api/rgpd', auth, role('admin'), (req, res) => {
+    const c = req.user.company_id, st = settingsOf(c);
+    const n = (sql, ...a) => { try { return q.get(sql, ...a)?.n || 0; } catch { return 0; } };
+    const staff = n("SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0", c);
+    const noteSent = n(`SELECT COUNT(DISTINCT employee_id) AS n FROM documents WHERE company_id = ? AND title LIKE 'Information des salariés sur leurs données%'`, c);
+    const noteAck = n(`SELECT COUNT(DISTINCT employee_id) AS n FROM documents WHERE company_id = ? AND title LIKE 'Information des salariés sur leurs données%' AND action_done_at IS NOT NULL`, c);
+    const admins = n("SELECT COUNT(*) AS n FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = ? AND m.role = 'admin'", c);
+    const admins2fa = n("SELECT COUNT(*) AS n FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = ? AND m.role = 'admin' AND u.totp_enabled = 1", c);
+    const geoloc = n('SELECT COUNT(*) AS n FROM sites WHERE company_id = ? AND lat IS NOT NULL', c) > 0;
+    const assistant = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+    const items = q.all('SELECT * FROM rgpd_items WHERE company_id = ? ORDER BY created_at DESC', c).map((x) => ({ ...x, data: JSON.parse(x.data) }));
+    const checks = [
+      { key: 'registre', label: 'Registre des traitements tenu à jour', ok: n("SELECT COUNT(*) AS n FROM audit_log WHERE company_id = ? AND action = 'rgpd.registre'", c) > 0, help: 'Téléchargez le registre pré-rempli, relisez-le et complétez les mentions « à compléter ».' },
+      { key: 'contact', label: 'Contact RGPD désigné (personne à qui écrire)', ok: Boolean(st.contact), help: 'Indiquez ci-dessous le nom ou le service et l\'e-mail ; il figure dans la note d\'information.' },
+      { key: 'note', label: `Note d'information remise aux salariés (${noteAck}/${staff} accusés de lecture)`, ok: staff > 0 && noteAck >= staff, partial: noteSent > 0, help: 'Galerie de modèles : « Information des salariés sur leurs données (RGPD) », envoyée à tous avec accusé de lecture.' },
+      { key: '2fa', label: `Double authentification des administrateurs (${admins2fa}/${admins})`, ok: admins > 0 && admins2fa >= admins, help: 'Paramètres › Double authentification : protège l\'accès aux données de tout le personnel.' },
+      { key: 'geoloc', label: geoloc ? 'Badgeage avec position : justifié et annoncé aux salariés' : 'Badgeage sans géolocalisation', ok: !geoloc || Boolean(st.geoloc_ok), help: 'La CNIL n\'admet la position pour le temps de travail que si aucun autre moyen n\'est possible. ZotRH n\'enregistre que la distance au site. Cochez une fois la raison notée et les salariés informés.' },
+      { key: 'ia', label: assistant ? 'Assistant IA : accord de traitement Anthropic conservé, salariés informés' : 'Assistant IA désactivé (aucune donnée envoyée hors de l\'UE)', ok: !assistant || Boolean(st.ia_ok), help: 'Joignez l\'accord de traitement d\'Anthropic au registre (onglet Sous-traitants).' },
+      { key: 'soustraitants', label: 'Contrats des sous-traitants conservés (OVH, Brevo, expert-comptable, mutuelle…)', ok: Boolean(st.dpa_ok), help: 'Chaque prestataire qui traite des données du personnel doit avoir un contrat avec clause RGPD (article 28).' },
+      { key: 'durees', label: 'Durées de conservation appliquées', ok: true, help: 'Automatique : journaux après 1 an, candidatures après 2 ans ; les dossiers des salariés partis restent consultables pendant les délais légaux.' },
+      { key: 'securite', label: 'Données hébergées en France, chiffrées, accès par rôle et journal des accès', ok: true, help: 'Assuré par ZotRH.' },
+    ];
+    res.json({ checks, settings: st, demandes: DEMANDES, items, staff });
+  });
+  app.put('/api/rgpd/reglages', auth, role('admin'), (req, res) => {
+    const b = req.body || {}, st = settingsOf(req.user.company_id);
+    for (const k of ['contact']) if (b[k] !== undefined) st[k] = str(b[k], 200);
+    for (const k of ['geoloc_ok', 'ia_ok', 'dpa_ok']) if (b[k] !== undefined) st[k] = Boolean(b[k]);
+    q.run('UPDATE companies SET rgpd_settings = ? WHERE id = ?', JSON.stringify(st), req.user.company_id);
+    audit(req, 'rgpd.reglages', {});
+    res.json(st);
+  });
+  /** Registre des demandes d'exercice des droits (réponse sous 1 mois) et registre des violations (CNIL sous 72 h). */
+  app.post('/api/rgpd/items', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    if (!['demande', 'violation'].includes(b.kind)) throw bad('Type inconnu');
+    const data = b.kind === 'demande'
+      ? { date: str(b.date, 10), personne: str(b.personne, 120), type: DEMANDES[b.type] ? b.type : 'acces', detail: str(b.detail, 2000) }
+      : { date: str(b.date, 10), nature: str(b.nature, 500), personnes: str(b.personnes, 300), consequences: str(b.consequences, 1000), mesures: str(b.mesures, 1000), cnil: Boolean(b.cnil), info_personnes: Boolean(b.info_personnes) };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(data.date)) throw bad('Date obligatoire');
+    if (b.kind === 'demande' && !data.personne) throw bad('Personne concernée obligatoire');
+    if (b.kind === 'violation' && !data.nature) throw bad('Décrivez la violation');
+    const r = q.run('INSERT INTO rgpd_items (company_id, kind, data, created_by) VALUES (?,?,?,?)', req.user.company_id, b.kind, JSON.stringify(data), req.user.id);
+    audit(req, `rgpd.${b.kind}`, { id: Number(r.lastInsertRowid) });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+  app.put('/api/rgpd/items/:id', auth, role('admin'), (req, res) => {
+    const it = q.get('SELECT * FROM rgpd_items WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!it) throw new HttpError(404, 'Introuvable');
+    const data = { ...JSON.parse(it.data), reponse: str(req.body?.reponse, 2000) || JSON.parse(it.data).reponse };
+    const closed = req.body?.status === 'clos';
+    q.run(`UPDATE rgpd_items SET data = ?, status = ?, closed_at = ${closed ? "datetime('now')" : 'NULL'} WHERE id = ?`, JSON.stringify(data), closed ? 'clos' : 'ouvert', it.id);
+    res.json({ ok: true });
+  });
+  /** Droit d'accès / portabilité : toutes les données d'un salarié et ses documents, en une archive. */
+  app.get('/api/rgpd/export/:employeeId', auth, role('admin'), async (req, res, next) => {
+    try {
+      const JSZip = require('jszip');
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.params.employeeId, req.user.company_id);
+      if (!e) throw new HttpError(404, 'Salarié introuvable');
+      const { iban_enc, dsn_identity_enc, ...fiche } = e; // eslint-disable-line no-unused-vars
+      const all = (sql) => { try { return q.all(sql, e.id); } catch { return []; } };
+      const zip = new JSZip();
+      const data = {
+        fiche, suivi: all('SELECT kind, category, title, status, date, details FROM employee_records WHERE employee_id = ?'),
+        conges: all('SELECT type, start_date, end_date, status, comment FROM leave_requests WHERE employee_id = ?'),
+        pointages: all('SELECT type, ts, in_zone, distance_m, source, note FROM punches WHERE employee_id = ?'),
+        arrets: all('SELECT start_date, end_date FROM sick_leaves WHERE employee_id = ?'),
+        frais: all('SELECT * FROM expense_claims WHERE employee_id = ?'),
+        entretiens: all('SELECT rule_id, done_date, note FROM interviews WHERE employee_id = ?'),
+        documents: all('SELECT id, kind, title, period, uploaded_at, action, action_done_at FROM documents WHERE employee_id = ?'),
+      };
+      zip.file('donnees.json', JSON.stringify(data, null, 2));
+      zip.file('LISEZ-MOI.txt', `Données personnelles de ${e.first_name} ${e.last_name}, extraites de ZotRH le ${new Date().toLocaleDateString('fr-FR')}.\nLe fichier donnees.json contient la fiche, le suivi RH, les congés, les pointages, les arrêts, les notes de frais et les entretiens. Le dossier documents contient les fichiers du coffre-fort.\n`);
+      for (const d of q.all('SELECT * FROM documents WHERE employee_id = ?', e.id)) {
+        try { const f = readDocument(d); zip.file(`documents/${d.id}-${String(d.original_name || `${d.title}.${f.ext}`).replace(/[\\/:*?"<>|]/g, '_')}`, f.bytes); } catch { /* fichier absent */ }
+      }
+      audit(req, 'rgpd.export', { employee_id: e.id });
+      res.set('Content-Type', 'application/zip').set('Content-Disposition', `attachment; filename="${`donnees-${e.last_name}-${e.first_name}`.normalize('NFD').replace(/[^\w.-]/g, '_')}.zip"`).send(await zip.generateAsync({ type: 'nodebuffer' }));
+    } catch (err) { next(err); }
+  });
   const has = (sql, ...a) => { try { return Boolean(q.get(sql, ...a)); } catch { return false; } };
 
   app.get('/api/rgpd/registre.xlsx', auth, role('admin'), async (req, res, next) => {

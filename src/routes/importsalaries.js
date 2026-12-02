@@ -125,7 +125,11 @@ function register(app, ctx) {
         if (get('base_salary') && !Number.isFinite(salary)) warnings.push('salaire illisible (ignoré)');
         let siteId = null;
         if (get('site')) { const s = sites.find((x) => norm(x.name).includes(norm(get('site')))); if (s) siteId = s.id; else warnings.push(`site « ${get('site')} » inconnu (à rattacher ensuite)`); }
-        const email = get('email_pro'); if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) warnings.push('e-mail pro invalide (ignoré)');
+        // Colonnes « Téléphone », « Téléphone / Mail » : on ne garde qu'un vrai numéro et une vraie adresse (« OK » est ignoré)
+        const both = `${get('phone_pro')} ${get('email_pro')}`;
+        const phone = (/(\+?\d[\d .-]{6,}\d)/.exec(both) || [])[1]?.trim() || null;
+        const email = (/[^\s@;,/]+@[^\s@;,/]+\.[a-z]{2,}/i.exec(both) || [])[0] || '';
+        if (get('email_pro') && !email && /@/.test(get('email_pro'))) warnings.push('e-mail pro invalide (ignoré)');
         // Informations complémentaires (dossier RH) et colonnes non reconnues : rien n'est perdu
         const personal = [get('personal_phone') && `Téléphone personnel : ${get('personal_phone')}`, get('personal_email') && `E-mail personnel : ${get('personal_email')}`,
           get('address') && `Adresse : ${get('address')}`].filter(Boolean).join('\n') || null;
@@ -143,7 +147,7 @@ function register(app, ctx) {
         const existing = find(first, last);
         out.push({ extra, personal, first_name: first, last_name: last, existing_id: existing?.id || null, action: errors.length ? 'ignoré' : existing ? 'mis à jour' : 'créé', errors, warnings,
           data: { job_title: get('job_title') || null, department: get('department') || null, site_id: siteId, contract_type: contract, start_date: start, end_date: end,
-            weekly_hours: hours, base_salary_cents: Number.isFinite(salary) ? salary : null, matricule: get('matricule') || null, phone_pro: get('phone_pro') || null,
+            weekly_hours: hours, base_salary_cents: Number.isFinite(salary) ? salary : null, matricule: get('matricule') || null, phone_pro: phone,
             email_pro: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cdd_reason: get('cdd_reason') || null,
             birth_date: get('birth_date') ? toDate(get('birth_date')) : null, medical_visit_date: med, mutuelle, classification: get('classification') || null, cadre,
             pole: get('pole') || null, benefits: get('benefits') || null, image_rights: image } });

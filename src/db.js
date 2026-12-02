@@ -681,6 +681,10 @@ function migrate(db) {
   add('employees', 'pole', 'TEXT'); // 'pedagogie' ou 'hors_pedagogie'
   add('employees', 'birth_date', 'TEXT');
   add('employees', 'personal_contact', 'TEXT');
+  // Colonnes du tableau de suivi conservées telles quelles (rémunération nette, heures sup, heures à rattraper)
+  add('employees', 'net_reference', 'TEXT');
+  add('employees', 'overtime_note', 'TEXT');
+  add('employees', 'recover_note', 'TEXT');
   add('employees', 'benefits', 'TEXT'); // carte essence, véhicule, frais kilométriques…
   add('employees', 'image_rights', 'TEXT'); // 'ok', 'refus', 'a_discuter'
   add('employees', 'exit_date', 'TEXT');

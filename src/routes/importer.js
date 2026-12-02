@@ -23,6 +23,7 @@ const COLS = {
   reglement: ['reglement interieur'], fiche: ['fiche de poste'], gerant: ['signature gerant'], discipline: ['discipline et suivi salaries', 'discipline'],
   remark: ['remarque', 'remarques', 'commentaires', 'commentaire'], contract: ['type de contrat', 'contrat'], hours: ['heures hebdomadaires', 'heures'],
   pole: ['pedagogie / hors pedagogie', 'pole'], benefits: ['bon essence/ frais kilo.', 'bon essence', 'frais kilo', 'avantages'],
+  net: ['remuneration net', 'remuneration nette', 'salaire net'], recover: ['heures a rattraper', 'heures a recuperer'],
   exit_date: ["date d'effet de rupture", 'date de depart', 'date de sortie'], exit_reason: ['motif'],
 };
 // Intitulé en minuscules, sans accents, espaces normalisés (la ponctuation est conservée)
@@ -186,7 +187,10 @@ function register(app, ctx) {
             const other = cellText(pick(row, 'other_equipment')); if (other) p.records.push({ kind: 'equipment', category: 'autre', title: other.slice(0, 200), status: 'remis' });
             const disc = cellText(pick(row, 'discipline')); if (disc) p.records.push({ kind: 'note', category: 'suivi', title: 'Discipline et suivi (repris du tableau)', details: disc });
             const rem = cellText(pick(row, 'remark')); if (rem) p.records.push({ kind: 'note', category: 'remarque', title: 'Remarque (reprise du tableau)', details: rem });
-            const ot = Number(cellText(pick(row, 'overtime')).replace(',', '.')); if (ot) p.overtime_hours = ot;
+            const otTxt = cellText(pick(row, 'overtime')); if (otTxt) f.overtime_note = otTxt.slice(0, 200);
+            const ot = Number(otTxt.replace(',', '.')); if (ot) p.overtime_hours = ot;
+            const rec = cellText(pick(row, 'recover')); if (rec) f.recover_note = rec.slice(0, 200);
+            const net = cellText(pick(row, 'net')); if (net) f.net_reference = net.slice(0, 60);
           }
         }
       }
@@ -243,7 +247,7 @@ function register(app, ctx) {
           if (p.start_unknown) insertRecord(c.id, id, { kind: 'note', category: 'import', title: "Date d'embauche à compléter (non indiquée dans le registre des départs)", status: null, date: null, due_date: null, details: null, document_id: null }, req.user.id);
         } else updated++;
         const allowed = ['job_title', 'department', 'site_id', 'contract_type', 'start_date', 'end_date', 'weekly_hours', 'mutuelle', 'pole', 'birth_date',
-          'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes'];
+          'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'overtime_note', 'recover_note', 'net_reference'];
         const keys = allowed.filter((k) => f[k] !== undefined);
         if (keys.length) q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => f[k]), id);
         if (p.departed && f.exit_date && f.exit_date <= today) q.run('UPDATE employees SET active = 0, end_date = COALESCE(end_date, ?) WHERE id = ?', f.exit_date, id);

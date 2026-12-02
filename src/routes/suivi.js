@@ -13,7 +13,7 @@ const TRAININGS = {
   harcelement: { label: 'Harcèlement et discriminations', validity_months: null }, metier: { label: 'Formation métier / pédagogique', validity_months: null },
   autre: { label: 'Autre', validity_months: null },
 };
-const INTERVIEWS = { professionnel: 'Entretien professionnel (tous les 2 ans)', bilan6: 'État des lieux à 6 ans', annuel: "Entretien annuel d'évaluation", autre: 'Autre entretien' };
+const INTERVIEWS = { professionnel: 'Entretien professionnel (tous les 2 ans)', bilan6: 'État des lieux à 6 ans', annuel: "Entretien individuel / annuel", autre: 'Autre entretien' };
 const CHECKLIST = {
   contrat: 'Contrat de travail signé', medecine: 'Visite médicale (VIP)', mutuelle: 'Mutuelle : adhésion ou dispense',
   droit_image: "Droit à l'image", reglement: 'Règlement intérieur remis', fiche_poste: 'Fiche de poste signée',
@@ -54,7 +54,10 @@ function register(app, ctx) {
 
   /** Échéances d'entretiens : professionnel tous les 2 ans, état des lieux à 6 ans (art. L6315-1). */
   function interviewStatus(e, records) {
-    const pro = records.filter((r) => r.kind === 'interview' && ['professionnel', 'bilan6'].includes(r.category) && r.date).map((r) => r.date).sort();
+    // Entretiens professionnels : Suivi RH et module Entretiens (mêmes dates, une seule échéance)
+    let fromModule = [];
+    try { fromModule = q.all("SELECT done_date FROM interviews WHERE employee_id = ? AND rule_id IN ('pro', 'bilan6') AND done_date IS NOT NULL", e.id).map((x) => x.done_date); } catch { /* module absent */ }
+    const pro = [...records.filter((r) => r.kind === 'interview' && ['professionnel', 'bilan6'].includes(r.category) && r.date).map((r) => r.date), ...fromModule].filter((d) => d <= today()).sort();
     const last = pro[pro.length - 1] || null;
     const next = addMonths(last || e.start_date, 24);
     const bilan = addMonths(e.start_date, 72);
@@ -96,6 +99,52 @@ function register(app, ctx) {
     });
   });
 
+  /** Tableau complet, colonnes du tableau de suivi habituel (une ligne par salarié). */
+  app.get('/api/suivi/tableau', auth, role('admin'), (req, res) => res.json(tableauRows(req)));
+  app.get('/api/suivi/tableau.xlsx', auth, role('admin'), async (req, res, next) => {
+    try {
+      const ExcelJS = require('exceljs'), rows = tableauRows(req);
+      const ST = { ok: 'OK', a_faire: 'À faire', dispense: 'Dispense', justificatif: 'Justificatif à fournir', a_discuter: 'À discuter', refus: 'Refus', non_concerne: 'Non concerné', papier: 'Papier' };
+      const EQ = (x) => (!x ? '' : `${({ oui: 'Oui', non: 'Non', demande: 'Demandé', perso: 'Perso' })[x.state] || x.note || x.state}${x.ref ? ` - ${x.ref}` : ''}`);
+      const fr = (d) => (d ? d.split('-').reverse().join('/') : '');
+      const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Suivi des salariés');
+      ws.addRow(['Département', 'Intitulé de poste', 'Nom & Prénom', 'SIRET Affilié', 'Rémunération net', 'Bon essence / Frais kilo.', "Date d'embauche", 'Fin de contrat', 'Date de naissance', 'Téléphone / Mail', 'Téléphone', 'Ordinateur', 'Autre matériel pro', 'Heures supp', 'Heures à rattraper', 'Médecine du travail', 'Mutuelle entreprise', "Droit à l'image", 'Règlement intérieur', 'Fiche de poste', 'Signature Gérant', 'Discipline et suivi', 'Remarque', 'Type de contrat', 'Heures hebdomadaires', 'ETP', 'Pédagogie / Hors pédagogie', 'Dernier entretien pro.', 'Prochain entretien pro.']).font = { bold: true };
+      for (const r of rows) ws.addRow([r.department, r.job_title, r.name, r.siret, r.net ? (r.net.amount ?? r.net.text) : '', r.benefits, fr(r.start_date), fr(r.end_date), fr(r.birth_date), r.contact, EQ(r.telephone), EQ(r.ordinateur), r.autre, r.overtime, r.recover,
+        ST[r.checklist.medecine] || r.checklist.medecine, r.mutuelle === 'adherent' ? 'OK' : r.mutuelle === 'dispense' ? 'Dispense' : 'À faire', ST[r.checklist.droit_image] || r.checklist.droit_image, ST[r.checklist.reglement] || r.checklist.reglement,
+        ST[r.checklist.fiche_poste] || r.checklist.fiche_poste, ST[r.checklist.signature_gerant] || r.checklist.signature_gerant, r.discipline, r.remark, r.contract_type, r.weekly_hours, r.etp,
+        r.pole === 'hors_pedagogie' ? 'Hors pédagogie' : r.pole === 'pedagogie' ? 'Pédagogie' : '', fr(r.interview.last), fr(r.interview.next)]);
+      ws.columns.forEach((c) => { c.width = 18; });
+      res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').set('Content-Disposition', 'attachment; filename="suivi-salaries.xlsx"').send(Buffer.from(await wb.xlsx.writeBuffer()));
+    } catch (e) { next(e); }
+  });
+  function tableauRows(req) {
+    const E = require('../lib/equipement');
+    const emps = q.all(`SELECT e.*, s.name AS site_name, s.siret AS site_siret FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.department, e.last_name`, req.user.company_id);
+    let grid = []; try { grid = q.all('SELECT g.* FROM equipment_grid g JOIN employees e ON e.id = g.employee_id WHERE e.company_id = ?', req.user.company_id); } catch { /* */ }
+    const lastNote = (records, cat) => records.filter((r) => r.kind === 'note' && r.category === cat).map((r) => r.details || r.title).join(' — ') || null;
+    return emps.map((e) => {
+      const records = loadRecords(e.id), docs = loadDocs(e.id), cl = checklist(e, records, docs), iv = interviewStatus(e, records);
+      const eq = E.fromRecords(records.filter((r) => r.kind === 'equipment'));
+      for (const g of grid.filter((x) => x.employee_id === e.id)) eq[g.item] = { state: g.state, ref: g.ref, note: g.note };
+      const net = q.get('SELECT period, net_cents FROM payroll_nets WHERE employee_id = ? ORDER BY period DESC LIMIT 1', e.id);
+      const others = ['souris', 'badge', 'cle', 'rehausseur', 'tapis', 'pochette'].filter((k) => eq[k]?.state === 'oui').map((k) => E.ITEMS.find((x) => x.key === k).label);
+      const wants = ['souris', 'badge', 'cle', 'rehausseur', 'tapis', 'pochette'].filter((k) => eq[k]?.state === 'demande').map((k) => E.ITEMS.find((x) => x.key === k).label);
+      return {
+        id: e.id, department: e.department, job_title: e.job_title, name: `${e.last_name} ${e.first_name}`, siret: e.site_siret || null, site: e.site_name || null,
+        net: net ? { amount: net.net_cents / 100, period: net.period } : e.net_reference ? { text: e.net_reference } : null, benefits: e.benefits,
+        start_date: e.start_date, end_date: e.end_date, birth_date: e.birth_date,
+        contact: [e.phone_pro, e.email_pro].filter(Boolean).join(' · ') || e.personal_contact || null,
+        telephone: eq.telephone || null, ordinateur: eq.ordinateur || null, autre: [others.join(', '), wants.length ? `demandé : ${wants.join(', ')}` : ''].filter(Boolean).join(' ; ') || null,
+        overtime: e.overtime_note, recover: e.recover_note,
+        checklist: cl.items, mutuelle: e.mutuelle, image_rights: e.image_rights,
+        discipline: lastNote(records, 'suivi'), remark: lastNote(records, 'remarque'),
+        contract_type: e.contract_type, weekly_hours: e.weekly_hours, etp: etp(e), pole: e.pole,
+        interview: iv,
+      };
+    });
+  }
+
   // ---------- Dossier ----------
   app.get('/api/suivi/:id', auth, role('admin'), (req, res) => {
     const e = ownEmployee(req, req.params.id);
@@ -109,8 +158,32 @@ function register(app, ctx) {
       records: records.map((r) => (r.kind === 'training' ? { ...r, ...trainingState(r) } : r)),
       documents: docs, tools: tools(req.user.company_id), templates: Object.fromEntries(Object.entries(TEMPLATES).map(([k, t]) => [k, { label: t.label, sections: t.sections, action: t.action, legal: t.legal || null }])),
       labels: { trainings: TRAININGS, interviews: INTERVIEWS, checklist: CHECKLIST, exit_reasons: EXIT_REASONS },
+      module_interviews: moduleInterviews(e.id), history: historyOf(e, records, docs),
     });
   });
+
+  /** Entretiens enregistrés dans le module Entretiens (individuels, de suivi, professionnels). */
+  function moduleInterviews(empId) {
+    try {
+      const c = q.get('SELECT interview_rules FROM companies c JOIN employees e ON e.company_id = c.id WHERE e.id = ?', empId);
+      let custom = []; try { custom = JSON.parse(c?.interview_rules || '{}').custom || []; } catch { /* */ }
+      const name = (id) => ({ pro: 'Entretien professionnel', bilan6: 'État des lieux à 6 ans' })[id] || custom.find((x) => String(x.id) === String(id))?.name || 'Entretien';
+      return q.all('SELECT rule_id, seq, done_date, note FROM interviews WHERE employee_id = ? ORDER BY done_date DESC', empId).map((x) => ({ ...x, name: name(x.rule_id) }));
+    } catch { return []; }
+  }
+  /** Historique du salarié : tout ce qui s'est passé, du plus récent au plus ancien. */
+  function historyOf(e, records, docs) {
+    const KIND = { equipment: 'Matériel', access: 'Accès', training: 'Formation', interview: 'Entretien', note: 'Note RH', checklist: 'Intégration' };
+    const ev = [];
+    if (e.start_date) ev.push({ date: e.start_date, type: 'Embauche', text: `Entrée en ${e.contract_type || 'contrat'}${e.job_title ? ` comme ${e.job_title}` : ''}` });
+    if (e.exit_date) ev.push({ date: e.exit_date, type: 'Départ', text: e.exit_reason || 'Départ' });
+    for (const r of records) ev.push({ date: r.date || String(r.created_at || '').slice(0, 10), type: KIND[r.kind] || r.kind, text: r.title, details: r.details || null, record_id: r.id });
+    for (const d of docs) ev.push({ date: String(d.uploaded_at || '').slice(0, 10), type: 'Document', text: d.title, details: d.action ? (d.action_done_at ? 'signé' : 'en attente de signature') : null });
+    for (const i of moduleInterviews(e.id)) ev.push({ date: i.done_date, type: 'Entretien', text: i.name, details: i.note || null });
+    try { for (const l of q.all("SELECT start_date, end_date, type, status FROM leave_requests WHERE employee_id = ? AND status = 'approved' ORDER BY start_date DESC LIMIT 50", e.id)) ev.push({ date: l.start_date, type: 'Absence', text: `${l.type} du ${l.start_date.split('-').reverse().join('/')} au ${l.end_date.split('-').reverse().join('/')}` }); } catch { /* */ }
+    try { for (const a of q.all('SELECT start_date, end_date FROM sick_leaves WHERE employee_id = ? ORDER BY start_date DESC LIMIT 50', e.id)) ev.push({ date: a.start_date, type: 'Arrêt', text: `Arrêt de travail jusqu'au ${a.end_date.split('-').reverse().join('/')}` }); } catch { /* */ }
+    return ev.filter((x) => x.date).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 300);
+  }
 
   const SUIVI_FIELDS = ['department', 'pole', 'birth_date', 'personal_contact', 'benefits', 'image_rights', 'exit_date', 'exit_reason', 'exit_notes', 'medical_visit_date'];
   app.put('/api/suivi/:id', auth, role('admin'), (req, res) => {

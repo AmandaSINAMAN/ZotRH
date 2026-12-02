@@ -1,0 +1,83 @@
+'use strict';
+// Fiches salarié en double (ex. la fiche créée à l'inscription de l'administrateur et celle reprise d'un
+// tableau) : détection par nom et prénom, puis fusion. Tout ce qui est rattaché à la fiche retirée
+// (documents, pointages, congés, suivi RH, comptes…) passe sur la fiche conservée ; les champs vides de
+// la fiche conservée sont complétés.
+const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+const nameKey = (e) => `${norm(e.first_name)} ${norm(e.last_name)}`.split(' ').filter(Boolean).sort().join(' ');
+
+/** Un vrai numéro (au moins 6 chiffres) : « OK » ou « Perso » venus d'un tableau ne sont pas des numéros. */
+const isPhone = (v) => (String(v || '').match(/\d/g) || []).length >= 6;
+const isMail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || ''));
+
+function register(app, ctx) {
+  const { q, db, auth, role, audit, bad, HttpError } = ctx;
+
+  /** Tables et colonnes qui désignent un salarié (relu à chaque fusion : les modules ajoutent leurs tables). */
+  function refs() {
+    const out = [];
+    for (const t of q.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")) {
+      for (const c of q.all(`PRAGMA table_info("${t.name}")`)) {
+        if (t.name === 'employees' && c.name === 'manager_id') out.push([t.name, c.name]);
+        else if (t.name !== 'employees' && /(^|_)employee_id$/.test(c.name)) out.push([t.name, c.name]);
+      }
+    }
+    return out;
+  }
+
+  // Nettoyage : « OK » repris d'une colonne de matériel n'est pas un numéro de téléphone
+  for (const e of q.all("SELECT id, phone_pro, email_pro FROM employees WHERE (phone_pro IS NOT NULL AND phone_pro <> '') OR (email_pro IS NOT NULL AND email_pro <> '')")) {
+    if (e.phone_pro && !isPhone(e.phone_pro)) q.run('UPDATE employees SET phone_pro = NULL WHERE id = ?', e.id);
+    if (e.email_pro && !isMail(e.email_pro)) q.run('UPDATE employees SET email_pro = NULL WHERE id = ?', e.id);
+  }
+
+  /** Saisie rapide des coordonnées professionnelles (annuaire). */
+  app.post('/api/employees/coordonnees', auth, role('admin'), (req, res) => {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 1000) : [];
+    let updated = 0;
+    for (const r of rows) {
+      const phone = String(r.phone_pro || '').trim().slice(0, 30), mail = String(r.email_pro || '').trim().slice(0, 120);
+      if (phone && !isPhone(phone)) throw bad(`Numéro invalide : « ${phone} »`);
+      if (mail && !isMail(mail)) throw bad(`E-mail invalide : « ${mail} »`);
+      updated += q.run('UPDATE employees SET phone_pro = ?, email_pro = ? WHERE id = ? AND company_id = ?', phone || null, mail || null, Number(r.id), req.user.company_id).changes;
+    }
+    audit(req, 'employee.coordonnees', { updated });
+    res.json({ updated });
+  });
+
+  app.get('/api/employees/doublons', auth, role('admin'), (req, res) => {
+    const emps = q.all('SELECT id, first_name, last_name, job_title, start_date, active, hors_effectif FROM employees WHERE company_id = ?', req.user.company_id);
+    const groups = new Map();
+    for (const e of emps) { const k = nameKey(e); if (!k) continue; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    const count = (id) => ['documents', 'punches', 'leave_requests', 'employee_records'].reduce((s, t) => { try { return s + q.get(`SELECT COUNT(*) AS n FROM ${t} WHERE employee_id = ?`, id).n; } catch { return s; } }, 0);
+    const linked = (id) => Boolean(q.get('SELECT 1 FROM users WHERE employee_id = ?', id) || q.get('SELECT 1 FROM memberships WHERE employee_id = ?', id));
+    res.json([...groups.values()].filter((g) => g.length > 1).map((g) => g.map((e) => ({ ...e, items: count(e.id), account: linked(e.id) }))));
+  });
+
+  app.post('/api/employees/fusion', auth, role('admin'), (req, res) => {
+    const keep = Number(req.body?.keep_id), drop = Number(req.body?.drop_id);
+    if (!keep || !drop || keep === drop) throw bad('Choisissez la fiche à garder et celle à retirer');
+    const K = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', keep, req.user.company_id);
+    const D = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', drop, req.user.company_id);
+    if (!K || !D) throw new HttpError(404, 'Fiche introuvable');
+    db.exec('BEGIN');
+    try {
+      // Champs vides de la fiche conservée complétés par l'autre fiche
+      const cols = q.all('PRAGMA table_info(employees)').map((c) => c.name).filter((c) => !['id', 'company_id'].includes(c));
+      const fill = cols.filter((c) => (K[c] === null || K[c] === '') && D[c] !== null && D[c] !== '');
+      if (fill.length) q.run(`UPDATE employees SET ${fill.map((c) => `"${c}" = ?`).join(', ')} WHERE id = ?`, ...fill.map((c) => D[c]), keep);
+      for (const [t, c] of refs()) {
+        // Les lignes en conflit (même mois, même date…) restent sur la fiche retirée et partent avec elle
+        q.run(`UPDATE OR IGNORE "${t}" SET "${c}" = ? WHERE "${c}" = ?`, keep, drop);
+        if (t !== 'employees') q.run(`DELETE FROM "${t}" WHERE "${c}" = ?`, drop);
+      }
+      if (!D.hors_effectif) q.run('UPDATE employees SET hors_effectif = 0 WHERE id = ?', keep); // une vraie fiche salarié reste dans l'effectif
+      q.run('DELETE FROM employees WHERE id = ?', drop);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    audit(req, 'employee.merge', { keep_id: keep, drop_id: drop });
+    res.json({ ok: true });
+  });
+}
+
+module.exports = { register, nameKey, isPhone };

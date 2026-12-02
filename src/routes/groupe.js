@@ -8,8 +8,26 @@
 const { hashPassword } = require('../lib/secret');
 const R = require('../lib/reunion');
 
+/** Texte de l'invitation envoyée au gérant (e-mail, ou message à copier si les e-mails ne sont pas activés). */
+function gerantMail(company, url) {
+  return {
+    subject: `Votre accès de pilotage ${company} sur ZotRH`,
+    title: 'Bonjour,',
+    lines: [
+      `Le service RH de ${company} vous ouvre un accès gérant à ZotRH, le logiciel RH de la structure.`,
+      "Vous y verrez, en lecture seule : l'effectif, les entrées et sorties, les fins de contrat à venir, les demandes en attente, les visites médicales à faire, le coût de la dernière paie, ainsi que l'annuaire, l'organigramme et les annonces.",
+      'Pour créer votre accès, cliquez sur le bouton ci-dessous et choisissez votre mot de passe (10 caractères minimum). Le lien est valable 7 jours.',
+      "Votre mot de passe n'est connu que de vous.",
+    ],
+    text: (u) => `Bonjour,\n\nLe service RH de ${company} vous ouvre un accès gérant à ZotRH, le logiciel RH de la structure.\n\nVous y verrez, en lecture seule : l'effectif, les entrées et sorties, les fins de contrat à venir, les demandes en attente, les visites médicales à faire, le coût de la dernière paie, ainsi que l'annuaire, l'organigramme et les annonces.\n\nPour créer votre accès, ouvrez ce lien et choisissez votre mot de passe (10 caractères minimum) ; il est valable 7 jours :\n${u}\n\nVotre mot de passe n'est connu que de vous.`,
+  };
+}
+
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin, mail, token, sha256 } = ctx;
+  db.exec(`CREATE TABLE IF NOT EXISTS group_invites (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
   const today = () => R.localDate(clock());
 
   const memberships = (userId) => q.all(`SELECT m.company_id, m.role, c.name, c.siret, c.region, c.group_id FROM memberships m
@@ -89,7 +107,7 @@ function register(app, ctx) {
     res.json({ rows, viewers, companies: q.all(`SELECT id, name, region FROM companies WHERE id IN (${mine.map(() => '?').join(',') || 'NULL'})`, ...mine) });
   });
 
-  app.post('/api/group/access', auth, role('admin'), (req, res) => {
+  app.post('/api/group/access', auth, role('admin'), async (req, res, next) => { try {
     const { email, password, company_id, role: r } = req.body || {};
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('E-mail invalide');
     if (!['admin', 'manager', 'gerant'].includes(r)) throw bad('Rôle inconnu');
@@ -100,6 +118,22 @@ function register(app, ctx) {
     if (r === 'gerant') { /* aucun droit de gestion donné */ } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
     if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
+    // Gérant sans compte et sans mot de passe provisoire : invitation par lien, il choisit lui-même son mot de passe
+    if (r === 'gerant' && !u && !password) {
+      if (!token) throw bad('Indiquez un mot de passe provisoire');
+      const t = token();
+      q.run('DELETE FROM group_invites WHERE email = ? AND group_id = ? AND used_at IS NULL', email.toLowerCase(), g.id);
+      q.run('INSERT INTO group_invites (company_id, group_id, email, token_hash, expires_at, created_by) VALUES (?,?,?,?,?,?)', req.user.company_id, g.id, email.toLowerCase(),
+        sha256(Buffer.from(t)), new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id);
+      const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+      const url = `${origin}/?invitation=${t}`;
+      const co = q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id)?.name || '';
+      const { text, ...invite } = gerantMail(co, url);
+      let sent = null;
+      if (mail && mail.cfgOf(req.user.company_id).enabled) sent = await mail.send(req.user.company_id, { to: email, ...invite, url, button: 'Créer mon accès', category: 'invitation' });
+      audit(req, 'group.invite_gerant', { emailed: Boolean(sent?.ok) });
+      return res.status(201).json({ ok: true, invited: true, url, emailed: Boolean(sent?.ok), email_error: sent && !sent.ok ? sent.error : null, preview: { ...invite, text: text(url) } });
+    }
     db.exec('BEGIN');
     try {
       if (!u) {
@@ -119,7 +153,7 @@ function register(app, ctx) {
     } catch (err) { db.exec('ROLLBACK'); throw err; }
     audit(req, 'group.access', { user_id: u.id, company_id: target, role: r });
     res.status(201).json({ ok: true });
-  });
+  } catch (err) { next(err); } });
 
   app.delete('/api/group/access', auth, role('admin'), (req, res) => {
     const { user_id, company_id, role: r } = req.body || {};

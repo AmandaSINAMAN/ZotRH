@@ -24,6 +24,15 @@ test('RGPD : registre pré-rempli, note d\'information ; coffre-fort vidé salar
   // Note d'information dans la galerie, remplie avec la structure
   const pdf = await call('GET', '/api/modeles/preset/info_rgpd/apercu.pdf');
   assert.equal(pdf.status, 200); assert.match(pdf.headers.get('content-type'), /pdf/);
+  // Point de conformité, demandes, violations
+  let st = await (await call('GET', '/api/rgpd')).json();
+  assert.ok(st.checks.find((c) => c.key === 'registre').ok, 'registre téléchargé');
+  assert.ok(!st.checks.find((c) => c.key === 'contact').ok);
+  await call('PUT', '/api/rgpd/reglages', { contact: 'Service RH, rh@d.re' });
+  assert.equal((await call('POST', '/api/rgpd/items', { kind: 'demande', date: '2026-12-01', personne: 'Léa Hoarau', type: 'acces' })).status, 201);
+  assert.equal((await call('POST', '/api/rgpd/items', { kind: 'violation', date: '2026-12-01', nature: 'E-mail mal adressé' })).status, 201);
+  st = await (await call('GET', '/api/rgpd')).json();
+  assert.ok(st.checks.find((c) => c.key === 'contact').ok); assert.equal(st.items.length, 2);
   // Suppression des documents d'un seul salarié
   const L = await (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-01-08' })).json();
   const K = await (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2024-01-08' })).json();
@@ -32,4 +41,11 @@ test('RGPD : registre pré-rempli, note d\'information ; coffre-fort vidé salar
   assert.equal(p.deleted, 2); assert.equal(p.remaining, 0);
   const left = await (await call('GET', '/api/documents?scope=all')).json();
   assert.deepEqual(left.map((d) => d.employee_id), [K.id]);
+  // Export des données d'un salarié (droit d'accès) : archive avec ses données et ses documents
+  const z = await call('GET', `/api/rgpd/export/${K.id}`);
+  assert.equal(z.status, 200);
+  const JSZip = require('jszip'); const zip = await JSZip.loadAsync(Buffer.from(await z.arrayBuffer()));
+  const data = JSON.parse(await zip.file('donnees.json').async('string'));
+  assert.equal(data.fiche.last_name, 'Payet'); assert.equal(data.documents.length, 1);
+  assert.equal(Object.keys(zip.files).filter((n) => n.startsWith('documents/') && !n.endsWith('/')).length, 1);
 });

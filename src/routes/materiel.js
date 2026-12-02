@@ -272,6 +272,34 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // ---------- Tableau « oui / non » par salarié (téléphone, ordinateur, accessoires) ----------
+  const E = require('../lib/equipement');
+  q.run(`CREATE TABLE IF NOT EXISTS equipment_grid (employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, item TEXT NOT NULL,
+    state TEXT NOT NULL, ref TEXT, note TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (employee_id, item))`);
+  app.get('/api/materiel-tableau', auth, role('admin'), (req, res) => {
+    const emps = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.contract_type, s.name AS site FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.last_name, e.first_name`, req.user.company_id);
+    const recs = q.all("SELECT employee_id, title, category, status, ref FROM employee_records WHERE company_id = ? AND kind = 'equipment'", req.user.company_id);
+    const grid = q.all('SELECT g.* FROM equipment_grid g JOIN employees e ON e.id = g.employee_id WHERE e.company_id = ?', req.user.company_id);
+    res.json({ items: E.ITEMS.map(({ key, label }) => ({ key, label })), states: E.STATES,
+      rows: emps.map((e) => {
+        const st = E.fromRecords(recs.filter((r) => r.employee_id === e.id));
+        for (const g of grid.filter((x) => x.employee_id === e.id)) st[g.item] = { state: g.state, ref: g.ref, note: g.note, manual: true };
+        return { ...e, items: Object.fromEntries(E.ITEMS.map((it) => [it.key, st[it.key] || { state: 'non' }])) };
+      }) });
+  });
+  app.put('/api/materiel-tableau', auth, role('admin'), (req, res) => {
+    const { employee_id, item, state, ref, note } = req.body || {};
+    if (!E.ITEMS.some((x) => x.key === item)) throw bad('Matériel inconnu');
+    if (!E.STATES[state]) throw bad('État inconnu');
+    if (!ownEmployee(req, employee_id)) throw new HttpError(404, 'Salarié introuvable');
+    q.run(`INSERT INTO equipment_grid (employee_id, item, state, ref, note) VALUES (?,?,?,?,?)
+      ON CONFLICT(employee_id, item) DO UPDATE SET state = excluded.state, ref = COALESCE(excluded.ref, equipment_grid.ref), note = COALESCE(excluded.note, equipment_grid.note), updated_at = datetime('now')`,
+      Number(employee_id), item, state, str(ref || '', 80) || null, str(note || '', 200) || null);
+    audit(req, 'materiel.tableau', { employee_id, item, state });
+    res.json({ ok: true });
+  });
+
   return { CATEGORIES, STATUS };
 }
 

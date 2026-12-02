@@ -60,6 +60,7 @@ const pushRoutes = require('./routes/push');
 const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
 const rgpdRoutes = require('./routes/rgpd');
+const doublons = require('./routes/doublons');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -673,6 +674,37 @@ function createApp(db, opts = {}) {
     if (!i || i.used_at || i.expires_at < new Date().toISOString()) throw new HttpError(404, "Lien d'invitation invalide ou expiré : demandez-en un nouveau à votre service RH.");
     return i;
   };
+  // Invitation d'un gérant (vue de pilotage en lecture seule, sans fiche salarié)
+  const gerantInvite = (t) => {
+    let g = null;
+    try { g = q.get('SELECT gi.*, c.name AS company FROM group_invites gi JOIN companies c ON c.id = gi.company_id WHERE gi.token_hash = ?', sha256(Buffer.from(String(t || '')))); } catch { /* table absente */ }
+    if (g && (g.used_at || g.expires_at < new Date().toISOString())) throw new HttpError(404, "Lien d'invitation invalide ou expiré : demandez-en un nouveau au service RH.");
+    return g;
+  };
+  app.get('/api/invitations/:token', (req, res, next) => {
+    const g = gerantInvite(req.params.token);
+    if (g) return res.json({ first_name: '', last_name: '', company: g.company, email: g.email, gerant: true });
+    next();
+  });
+  app.post('/api/invitations/:token', (req, res, next) => {
+    const g = gerantInvite(req.params.token);
+    if (!g) return next();
+    const { password } = req.body || {};
+    if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
+    if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', g.email)) throw bad('Un accès existe déjà avec cette adresse : connectez-vous');
+    db.exec('BEGIN');
+    let nu;
+    try {
+      nu = q.run("INSERT INTO users (company_id, email, password_hash, role) VALUES (?,?,?,'employee')", g.company_id, g.email, hashPassword(password));
+      q.run("INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,'employee')", nu.lastInsertRowid, g.company_id);
+      q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', nu.lastInsertRowid, g.group_id);
+      q.run("UPDATE group_invites SET used_at = datetime('now') WHERE id = ?", g.id);
+      q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, 'invitation.gerant_accept', '{}');
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    startSession(res, nu.lastInsertRowid);
+    res.status(201).json({ ok: true });
+  });
   app.get('/api/invitations/:token', (req, res) => {
     const i = invitationOf(req.params.token);
     res.json({ first_name: i.first_name, last_name: i.last_name, company: i.company, email: i.email || null, separate: Boolean(i.separate) });
@@ -1941,12 +1973,16 @@ function createApp(db, opts = {}) {
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
-  groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
+  groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin, mail, token, sha256 });
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   // RGPD : registre des traitements (Excel pré-rempli) et durées de conservation appliquées automatiquement
-  rgpdRoutes.register(app, { q, db, auth, role, audit, noTimer: Boolean(opts.noTimers) });
+  rgpdRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, noTimer: Boolean(opts.noTimers), readDocument: (d) => {
+    const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    return { bytes, ext: (d.mime && MIME_EXT[d.mime]) || fileType(bytes).ext };
+  } });
+  doublons.register(app, { q, db, auth, role, audit, bad, HttpError });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

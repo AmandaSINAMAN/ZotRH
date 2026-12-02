@@ -95,7 +95,7 @@ function onSubmit(form, fn) {
 const ROUTES = {
   '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
-  '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
   '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
@@ -108,12 +108,12 @@ const ROUTES = {
   '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
-  '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v) },
-  '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
+  '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
+  '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
-  '#/arrets': { label: 'Arrêts de travail', section: 'RH', roles: ['admin', 'manager'], view: viewArrets , nav: false, parent: '#/conges' },
+  '#/arrets': { label: 'Arrêts de travail', section: 'Paie', roles: ['admin', 'manager'], view: viewArrets, nav: false, parent: '#/variables' },
   '#/materiel': { label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
@@ -124,12 +124,13 @@ const ROUTES = {
   '#/entretiens': { label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
   '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
-  '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
+  '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/groupe': { label: 'Groupe et gérant', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
+  '#/rgpd': { label: 'RGPD', section: 'Paramètres', roles: ['admin'], view: viewRgpd },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
 const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
@@ -168,7 +169,8 @@ async function router() {
     else if (VIEW === 'perso' && !r.roles.includes('employee')) VIEW = 'admin';
   }
   NAV_ROLE = dual && VIEW === 'perso' ? 'employee' : ME.user.role;
-  const inView = (r) => !dual || (VIEW === 'perso' ? r.roles.includes('employee') && r.section !== 'Groupe' : !r.perso);
+  // Compte d'administration sans fiche salarié : pas d'écrans personnels (badger, mon temps) — on badge avec son compte salarié
+  const inView = (r) => (!dual ? !(r.perso && ['admin', 'manager'].includes(ME.user.role)) : VIEW === 'perso' ? r.roles.includes('employee') && r.section !== 'Groupe' : !r.perso);
   const def = viewerOnly ? '#/groupe' : NAV_ROLE === 'employee' ? '#/badger' : '#/tableau';
   const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
@@ -188,7 +190,9 @@ async function router() {
     cs.innerHTML = ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}${c.region ? ` · ${esc(c.region)}` : ''}</option>`).join('');
     cs.onchange = async () => { try { await api('POST', '/api/session/company', { company_id: Number(cs.value) }); ME = null; location.hash = ''; router(); } catch (e) { toast(e.message); } };
   }
-  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && r.nav !== false && inView(r)), ROUTES[hash].parent || hash);
+  const navOk = (r) => (typeof r.nav === 'function' ? r.nav() : r.nav !== false);
+  const parentOf = (r) => (typeof r.parent === 'function' ? r.parent() : r.parent);
+  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && navOk(r) && inView(r)), parentOf(ROUTES[hash]) || hash);
   refreshCommBadge();
   if (NAV_ROLE !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
@@ -337,7 +341,7 @@ async function viewInvitation() {
   try { inv = await api('GET', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`); }
   catch (e) { v.innerHTML = `<div class="card auth-single"><h1>Lien invalide</h1><p>${esc(e.message)}</p><p><a href="#/connexion" id="tologin">Se connecter</a></p></div>`; $('#tologin').addEventListener('click', () => { INVITE_TOKEN = null; }); return; }
   v.innerHTML = `<div class="card auth-single"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
-    <h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>
+    ${inv.gerant ? `<h1>Bienvenue !</h1><p>${esc(inv.company)} vous ouvre un <strong>accès gérant</strong> : vue de pilotage en lecture seule (effectif, entrées et sorties, fins de contrat, coût de la paie), annuaire et organigramme.</p>` : `<h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>`}
     ${inv.separate ? '<p class="alert info small">Vous créez votre <strong>compte personnel de salarié(e)</strong>. Utilisez votre adresse personnelle : elle ne sera visible de personne. Votre compte actuel restera votre compte professionnel d\'administration.</p>' : ''}
     <form id="ivacc">${inv.email ? `<label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>` : '<label>Votre adresse e-mail de connexion <small class="muted">(personne d\'autre ne la verra)</small><input type="email" name="email" required autocomplete="email"></label>'}
       <label>Choisissez votre mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
@@ -1498,7 +1502,7 @@ async function viewTeamTime(v, period = TT_PERIOD || currentPeriod()) {
   const rcc = d.overtime_mode === 'rcc';
   const abs = (r) => [['cp_days', 'CP'], ['maladie_days', 'maladie'], ['sans_solde_days', 'sans solde'], ['recup_days', 'récup.'], ['autre_days', 'autre']].filter(([k]) => r[k]).map(([k, l]) => `${num(r[k])} j ${l}`).join(', ');
   const total = (k) => Math.round(d.rows.reduce((a, r) => a + (r[k] || 0), 0) * 100) / 100;
-  v.innerHTML = `<h1>Temps des salariés</h1>
+  v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('temps')}
     <div class="card row" style="justify-content:space-between"><label style="margin:0">Mois de paie<input type="month" id="ttper" value="${period}" style="width:auto"></label>
       <span class="small muted">Période du ${fr(d.start)} au ${fr(d.end)}. Votre propre temps reste dans « Mon espace salarié › Mon temps ».</span></div>
     <div class="grid att-kpis">
@@ -1622,7 +1626,7 @@ async function viewAttendance(v) {
   const sum = (k) => data.rows.reduce((a, r) => a + (r[k] || 0), 0);
   const nbState = (st) => data.rows.filter((r) => stateOf(r) === st).length;
   const gap = sum('actual_minutes') - sum('planned_minutes');
-  v.innerHTML = `<h1>Prévu / réalisé</h1>
+  v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('ecarts')}
     <div class="card"><h2>Demandes en attente (${reqs.length})</h2>
       ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong> — ${esc(r.label)}
         ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
@@ -1841,6 +1845,17 @@ function orgDialog(v, n, nodes, move, layout) {
 
 // ---------------- Matériel professionnel ----------------
 let MAT_FILTER = { status: 'held', q: '' };
+async function matGrid(box) {
+  const d = await api('GET', '/api/materiel-tableau');
+  const cls = { oui: 'ok', non: '', demande: 'warn', perso: '', autre: '' };
+  box.innerHTML = `<div class="table-wrap"><table id="mgrid" class="mgrid"><thead><tr><th>Salarié</th>${d.items.map((i) => `<th>${esc(i.label)}</th>`).join('')}</tr></thead><tbody>
+    ${d.rows.map((r) => `<tr data-name="${esc(`${r.last_name} ${r.first_name} ${r.site || ''}`)}"><td>${esc(r.last_name)} ${esc(r.first_name)}<small class="muted" style="display:block">${esc([r.job_title, r.site].filter(Boolean).join(' · '))}</small></td>
+      ${d.items.map((i) => { const c = r.items[i.key]; return `<td><select class="mcell ${cls[c.state] || ''}" data-me="${r.id}" data-mi="${i.key}" title="${esc([c.ref, c.note].filter(Boolean).join(' · '))}">${Object.entries(d.states).map(([k, l]) => `<option value="${k}" ${k === c.state ? 'selected' : ''}>${l}</option>`).join('')}</select>${c.ref ? `<small class="muted" style="display:block">${esc(c.ref)}</small>` : c.note && c.state !== 'oui' ? `<small class="muted" style="display:block">${esc(c.note.slice(0, 40))}</small>` : ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="small muted">${d.rows.length} salarié(s) · Demandé = matériel souhaité, à commander ou remettre.</p>`;
+  box.querySelectorAll('.mcell').forEach((sel) => sel.addEventListener('change', async () => {
+    try { await api('PUT', '/api/materiel-tableau', { employee_id: Number(sel.dataset.me), item: sel.dataset.mi, state: sel.value }); sel.className = `mcell ${cls[sel.value] || ''}`; toast('Enregistré'); } catch (e) { toast(e.message); }
+  }));
+}
 async function viewMateriel(v) {
   const [inv, emps] = await Promise.all([api('GET', '/api/materiel'), api('GET', '/api/employees')]);
   const C = inv.categories, S = inv.statuses;
@@ -1856,6 +1871,7 @@ async function viewMateriel(v) {
       <div class="card"><div class="muted small">Réception non confirmée</div><div class="kpi">${inv.items.filter((m) => held(m) && !m.ack_at).length}</div><div class="small muted">le salarié confirme dans son coffre-fort</div></div>
       <div class="card"><div class="muted small">À récupérer</div><div class="kpi" style="color:${toReturn.length ? 'var(--danger)' : 'var(--ok)'}">${toReturn.length}</div><div class="small muted">départs passés ou dans les 30 jours</div></div>
     </div>
+    <div class="card"><h2>Qui a quoi</h2><p class="small muted">Oui / Non pour chaque matériel, repris de votre tableau de suivi (« OK », « Veut souris », « à tout »…). Modifiez une case directement ; le n° de série s'affiche sous la case.</p><div id="matgrid" class="muted small">Chargement…</div></div>
     <div class="card row" style="justify-content:space-between"><span class="small"><strong>Vous avez déjà un tableau de suivi ?</strong> Importez-le (Excel ou CSV) : colonnes « Salarié », « Matériel », et si possible « Catégorie », « Référence », « Date de remise », « Valeur », « État », « Restitué le ».</span>
       <label class="ghost-file"><input type="file" id="matimp" accept=".xlsx,.csv" hidden><span class="btnlike ghost">Importer un inventaire existant</span></label></div><div id="matimpres"></div>
     <div class="card"><details ${inv.items.length ? '' : 'open'}><summary><strong>Remettre du matériel</strong></summary>
@@ -1885,6 +1901,7 @@ async function viewMateriel(v) {
   tableFilters($('#mhist'), { name: 'materiel', types: C, typeLabel: 'Toutes les catégories' });
   let t; $('#mq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { MAT_FILTER.q = ev.target.value.trim().toLowerCase(); viewMateriel(v).then(() => { const x = $('#mq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 300); });
   onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); d.bon = Boolean(d.bon); const r = await api('POST', '/api/materiel', d); toast(r.document_id ? 'Remise enregistrée : bon de remise envoyé pour signature' : 'Remise enregistrée'); viewMateriel(v); });
+  matGrid($('#matgrid')).catch((e) => { $('#matgrid').textContent = e.message; });
   $('#matimp').addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     const res = await fetch('/api/materiel/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
@@ -1998,7 +2015,8 @@ async function tableFilters(table, opts = {}) {
   apply();
 }
 
-const absTabs = (active) => ((NAV_ROLE || ME.user.role) === 'employee' ? '' : `<div class="tabs">${[['#/conges', 'conges', 'Congés et absences'], ['#/arrets', 'arrets', 'Arrêts de travail']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`);
+const timeTabs = (active) => `<div class="tabs">${[['#/temps-salaries', 'temps', 'Heures et compteurs'], ['#/ecarts', 'ecarts', 'Prévu / réalisé']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`;
+const absTabs = (active) => ((NAV_ROLE || ME.user.role) === 'employee' ? '' : `<div class="tabs">${[['#/variables', 'variables', 'Éléments variables du mois'], ['#/conges', 'conges', 'Congés et absences'], ['#/arrets', 'arrets', 'Arrêts de travail']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`);
 async function viewLeaves(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
   const [leaves, me, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'),
@@ -2008,7 +2026,7 @@ async function viewLeaves(v) {
   // Vue Administration : on valide ; les propres demandes se font depuis « Mon espace salarié »
   const pending = mgr ? leaves.filter((l) => l.status === 'pending') : [];
   const history = mgr ? [...leaves].sort((a, b) => b.start_date.localeCompare(a.start_date)) : [];
-  v.innerHTML = `<h1>Absences</h1>${absTabs('conges')}
+  v.innerHTML = `<h1>${(NAV_ROLE || ME.user.role) === 'employee' ? 'Absences' : 'Absences et variables de paie'}</h1>${absTabs('conges')}
     ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
       <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong>${l.employee_id === ME.employee?.id ? ' <span class="pill">votre demande</span>' : ''} — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
       ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
@@ -2144,7 +2162,7 @@ async function viewArrets(v) {
   const late = r.arrets.reduce((s, a) => s + (a.late || 0), 0);
   const s = r.settings || {};
   const empOpts = emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
-  v.innerHTML = `<h1>Absences</h1>${absTabs('arrets')}
+  v.innerHTML = `<h1>Absences et variables de paie</h1>${absTabs('arrets')}
     <div class="grid">
       <div class="card"><div class="muted small">Salariés en arrêt aujourd'hui</div><div class="kpi">${current.length}</div><div class="small muted">${current.map((a) => esc(a.employee)).join(', ') || '—'}</div></div>
       <div class="card"><div class="muted small">À valider</div><div class="kpi" style="color:${r.arrets.some((a) => a.status === 'pending') ? 'var(--danger)' : 'var(--ok)'}">${r.arrets.filter((a) => a.status === 'pending').length}</div><div class="small muted">déclarés par les salariés</div></div>
@@ -2872,7 +2890,13 @@ async function viewRecrutement(v) {
   const offerName = (id) => d.offers.find((o) => o.id === id)?.title || 'Candidature spontanée';
   const list = d.candidates.filter((c) => !RECRU_OFFER || String(c.offer_id || 'spont') === RECRU_OFFER);
   const stars = (n) => (n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '');
-  v.innerHTML = `<h1>Recrutement</h1>
+  v.innerHTML = `<h1>Recrutement</h1>${modeEmploi('recrutement', [
+      '<strong>Créez une offre</strong> (poste, contrat, lieu, description) : ZotRH rédige le texte de l\'annonce, à copier sur Indeed, France Travail, LinkedIn ou vos réseaux.',
+      '<strong>Publiez-la sur votre page carrières</strong> : un lien public où les candidats déposent leur CV (avec leur consentement RGPD). Les candidatures arrivent ici, rien n\'est à ressaisir.',
+      'Vous pouvez aussi <strong>ajouter un candidat à la main</strong> (CV reçu par e-mail, candidature spontanée).',
+      '<strong>Faites avancer chaque candidat</strong> dans les colonnes : nouvelle candidature, présélection, entretien, proposition, puis embauché(e) ou non retenu(e). Notez vos impressions d\'entretien sur sa carte.',
+      '<strong>Refus</strong> : ZotRH propose un message poli, envoyé par e-mail ou à copier. <strong>Embauche</strong> : un clic crée la fiche salarié et lance le parcours d\'embauche (contrat, DPAE, mutuelle…).',
+      'Les candidatures sont effacées automatiquement 2 ans après le dernier contact (RGPD). Aucun tri automatique ni intelligence artificielle : c\'est vous qui décidez.'])}
     <div class="grid">
       <div class="card"><div class="muted small">Postes ouverts</div><div class="kpi">${d.offers.filter((o) => o.status === 'ouvert').length}</div></div>
       <div class="card"><div class="muted small">Nouvelles candidatures</div><div class="kpi" style="color:${fresh ? 'var(--danger)' : 'var(--ok)'}">${fresh}</div></div>
@@ -2993,7 +3017,11 @@ async function viewFormation(v) {
   FORM_YEAR = d.year;
   const T = d.totals, D = d.dicts;
   const pill = { a_planifier: '', inscrit: 'warn', realise: 'ok', annule: 'bad' };
-  v.innerHTML = `<h1>Plan de formation ${d.year}</h1>
+  v.innerHTML = `<h1>Plan de formation ${d.year}</h1>${modeEmploi('formation', [
+      '<strong>Les besoins arrivent tout seuls</strong> : formations obligatoires à renouveler (SST, habilitations…), souhaits exprimés en entretien professionnel, salariés sans formation depuis 2 ans.',
+      '<strong>Ajoutez une action au plan</strong> : intitulé, organisme, dates, coût, financement (OPCO, plan, CPF) et participants.',
+      '<strong>Quand la formation est faite</strong>, cliquez sur « Réalisée » : elle s\'inscrit dans le Suivi RH de chaque participant (avec la date de renouvellement si besoin) et compte pour l\'entretien professionnel.',
+      '<strong>Exportez le plan</strong> en Excel pour votre OPCO, votre CSE ou un audit Qualiopi.'])}
     <div class="card row" style="justify-content:space-between"><span class="row"><button type="button" class="ghost small" id="fyp">‹ ${d.year - 1}</button><strong>${d.year}</strong><button type="button" class="ghost small" id="fyn">${d.year + 1} ›</button></span>
       <span class="row"><button type="button" id="fnew">Ajouter une formation</button><a class="btnlike ghost" href="/api/formation/export.csv?year=${d.year}">Exporter (Excel)</a></span></div>
     <div class="grid">
@@ -3294,6 +3322,77 @@ async function viewDashboard(v) {
 // ---------------- Salariés ----------------
 const CONTRACTS = { CDI: 'CDI', CDD: 'CDD', APPRENTISSAGE: 'Apprentissage', STAGE: 'Stage' };
 
+// ---------------- RGPD ----------------
+async function viewRgpd(v) {
+  const d = await api('GET', '/api/rgpd');
+  const emps = await api('GET', '/api/employees');
+  const done = d.checks.filter((c) => c.ok).length;
+  const dem = d.items.filter((x) => x.kind === 'demande'), vio = d.items.filter((x) => x.kind === 'violation');
+  const due = (x) => addDaysStr(x.data.date, 30);
+  v.innerHTML = `<h1>RGPD</h1>
+    ${modeEmploi('rgpd', ['Comme employeur, vous êtes <strong>responsable des données de votre personnel</strong>. ZotRH fait le gros du travail (hébergement en France, chiffrement, accès par rôle, durées de conservation) ; il vous reste quelques démarches, listées ci-dessous.',
+      '<strong>Téléchargez le registre des traitements</strong> et complétez les mentions « à compléter ».', "<strong>Envoyez la note d'information</strong> à tous les salariés avec accusé de lecture (galerie de modèles).",
+      "<strong>Notez ici chaque demande</strong> d'un salarié sur ses données (accès, rectification, effacement…) : réponse sous 1 mois. Le bouton « Exporter ses données » prépare la copie demandée.",
+      '<strong>En cas de fuite ou de perte de données</strong> (ordinateur volé, e-mail envoyé à la mauvaise personne…), notez-la dans le registre des violations ; si elle présente un risque pour les personnes, déclarez-la à la CNIL sous 72 heures.'])}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Êtes-vous dans les règles ? ${done}/${d.checks.length}</h2><span class="row"><a class="btnlike ghost small" href="/api/rgpd/registre.xlsx">Registre des traitements (Excel)</a><a class="btnlike ghost small" href="#/modeles">Note d'information (galerie)</a></span></div>
+      ${d.checks.map((c) => `<div class="absent"><span><strong>${esc(c.label)}</strong><small class="muted" style="display:block">${esc(c.help)}</small></span><span class="pill ${c.ok ? 'ok' : c.partial ? 'warn' : 'bad'}">${c.ok ? 'Fait' : c.partial ? 'En cours' : 'À faire'}</span></div>`).join('')}
+      <form id="rgset" class="grid" style="margin-top:12px"><label>Contact RGPD (nom ou service, e-mail)<input name="contact" value="${esc(d.settings.contact || '')}" placeholder="Service RH, rh@…" data-allow-empty="1"></label>
+        <label class="row small"><input type="checkbox" name="geoloc_ok" ${d.settings.geoloc_ok ? 'checked' : ''} style="width:auto"> Badgeage avec position justifié et annoncé</label>
+        <label class="row small"><input type="checkbox" name="ia_ok" ${d.settings.ia_ok ? 'checked' : ''} style="width:auto"> Accord de traitement de l'assistant IA conservé</label>
+        <label class="row small"><input type="checkbox" name="dpa_ok" ${d.settings.dpa_ok ? 'checked' : ''} style="width:auto"> Contrats des sous-traitants conservés</label>
+        <div><button type="submit">Enregistrer</button></div></form></div>
+    <div class="grid2">
+      <div class="card"><h2>Demandes des salariés sur leurs données</h2><p class="small muted">Réponse obligatoire sous 1 mois.</p>
+        ${dem.map((x) => `<div class="absent"><span><strong>${esc(x.data.personne)}</strong> · ${esc(d.demandes[x.data.type] || x.data.type)}<small class="muted" style="display:block">reçue le ${fr(x.data.date)}${x.status === 'clos' ? ` · close le ${fr(String(x.closed_at).slice(0, 10))}` : ` · réponse avant le ${fr(due(x))}`}${x.data.reponse ? ` · ${esc(x.data.reponse)}` : ''}</small></span>${x.status === 'clos' ? '<span class="pill ok">Close</span>' : `<button type="button" class="ghost small" data-rgclose="${x.id}">Clore</button>`}</div>`).join('') || '<p class="muted small">Aucune demande.</p>'}
+        <details><summary class="small"><strong>Noter une demande</strong></summary><form id="rgdem" class="grid"><label>Reçue le<input type="date" name="date" value="${today()}" required></label><label>Personne<input name="personne" required></label>
+          <label>Demande<select name="type">${Object.entries(d.demandes).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label style="grid-column:1/-1">Détail<input name="detail" data-allow-empty="1"></label><div><button type="submit">Ajouter</button></div></form></details>
+        <div class="row" style="margin-top:10px"><select id="rgexp" style="width:auto"><option value="">— Exporter les données d'un salarié —</option>${emps.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select><button type="button" class="ghost small" id="rgexpgo">Exporter (ZIP)</button></div></div>
+      <div class="card"><h2>Registre des violations de données</h2><p class="small muted">Obligatoire, même pour un incident sans gravité. Déclaration CNIL sous 72 h si risque pour les personnes.</p>
+        ${vio.map((x) => `<div class="absent"><span><strong>${fr(x.data.date)}</strong> · ${esc(x.data.nature)}<small class="muted" style="display:block">${esc([x.data.personnes && `personnes : ${x.data.personnes}`, x.data.mesures && `mesures : ${x.data.mesures}`, x.data.cnil ? 'déclarée à la CNIL' : 'non déclarée', x.data.info_personnes ? 'personnes informées' : ''].filter(Boolean).join(' · '))}</small></span></div>`).join('') || '<p class="muted small">Aucune violation enregistrée.</p>'}
+        <details><summary class="small"><strong>Noter une violation</strong></summary><form id="rgvio" class="grid"><label>Date<input type="date" name="date" value="${today()}" required></label><label>Nature<input name="nature" required placeholder="Ordinateur volé, e-mail mal adressé…"></label>
+          <label>Personnes concernées<input name="personnes" data-allow-empty="1"></label><label>Conséquences possibles<input name="consequences" data-allow-empty="1"></label><label style="grid-column:1/-1">Mesures prises<input name="mesures" data-allow-empty="1"></label>
+          <label class="row small"><input type="checkbox" name="cnil" style="width:auto"> Déclarée à la CNIL</label><label class="row small"><input type="checkbox" name="info_personnes" style="width:auto"> Personnes informées</label><div><button type="submit">Ajouter</button></div></form></details></div>
+    </div>`;
+  const reload = () => viewRgpd(v);
+  onSubmit($('#rgset'), async (x) => { await api('PUT', '/api/rgpd/reglages', { contact: x.contact, geoloc_ok: Boolean(x.geoloc_ok), ia_ok: Boolean(x.ia_ok), dpa_ok: Boolean(x.dpa_ok) }); toast('Enregistré'); reload(); });
+  onSubmit($('#rgdem'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'demande', ...x }); reload(); });
+  onSubmit($('#rgvio'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'violation', ...x, cnil: Boolean(x.cnil), info_personnes: Boolean(x.info_personnes) }); reload(); });
+  v.querySelectorAll('[data-rgclose]').forEach((b) => b.addEventListener('click', async () => { const rep = prompt('Réponse apportée (facultatif) :') ?? null; if (rep === null) return; await api('PUT', `/api/rgpd/items/${b.dataset.rgclose}`, { status: 'clos', reponse: rep }); reload(); }));
+  $('#rgexpgo').addEventListener('click', () => { const id = $('#rgexp').value; if (!id) { toast('Choisissez un salarié'); return; } location.href = `/api/rgpd/export/${id}`; });
+}
+/** Encadré « Mode d'emploi » repliable (ouvert à la première visite). */
+function modeEmploi(key, steps) {
+  let seen = false; try { seen = localStorage.getItem(`zotrh-me-${key}`) === '1'; localStorage.setItem(`zotrh-me-${key}`, '1'); } catch { /* */ }
+  return `<details class="card modeemploi" ${seen ? '' : 'open'}><summary><strong>Mode d'emploi</strong> <small class="muted">comment ça marche, en ${steps.length} étapes</small></summary><ol class="small">${steps.map((x) => `<li>${x}</li>`).join('')}</ol></details>`;
+}
+/** Fiches en double (même nom et prénom) : proposition de fusion. */
+async function dupPanel(box, reload) {
+  const groups = await api('GET', '/api/employees/doublons').catch(() => []);
+  if (!box || !groups.length) { if (box) box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="card alertcard"><h2>Fiches en double</h2><p class="small">Ces fiches portent le même nom. Souvent, l'une a été créée à votre inscription (compte administrateur) et l'autre reprise de votre tableau : gardez la plus complète, l'autre est fusionnée dedans (documents, pointages, congés, suivi RH et compte de connexion compris). L'effectif ne compte plus qu'une personne.</p>
+    ${groups.map((g, gi) => `<div class="dupg">${g.map((e, i) => `<label class="row small" style="gap:6px"><input type="radio" name="dupk${gi}" value="${e.id}" ${i === g.reduce((b, x, j) => (x.items > g[b].items ? j : b), 0) ? 'checked' : ''} style="width:auto">
+      <span><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong> · ${esc(e.job_title || 'sans poste')}${e.start_date ? ` · entrée le ${fr(e.start_date)}` : ''} · ${e.items} élément(s)${e.account ? ' · <span class="pill">compte de connexion</span>' : ''}${e.hors_effectif ? ' · <span class="pill">hors effectif</span>' : ''}</span></label>`).join('')}
+      <button type="button" class="small" data-dupgo="${gi}">Garder la fiche cochée et fusionner</button></div>`).join('')}</div>`;
+  box.querySelectorAll('[data-dupgo]').forEach((b) => b.addEventListener('click', async () => {
+    const g = groups[Number(b.dataset.dupgo)], keep = Number(box.querySelector(`[name="dupk${b.dataset.dupgo}"]:checked`).value);
+    if (!confirm('Fusionner ces fiches ? La fiche non cochée disparaît, tout ce qui lui était rattaché passe sur la fiche gardée.')) return;
+    try { for (const e of g.filter((x) => x.id !== keep)) await api('POST', '/api/employees/fusion', { keep_id: keep, drop_id: e.id }); toast('Fiches fusionnées'); DIR = null; ME = null; reload(); } catch (e) { toast(e.message); }
+  }));
+}
+/** Saisie rapide des coordonnées professionnelles de tous les salariés (annuaire). */
+async function coordGrid(box, emps) {
+  const list = emps.filter((e) => e.active).sort((a, b) => a.last_name.localeCompare(b.last_name));
+  box.innerHTML = `<div class="card"><h2>Coordonnées professionnelles</h2><p class="small muted">Ce sont les coordonnées affichées dans l'annuaire. Tabulation pour passer à la case suivante. Chaque salarié peut aussi compléter les siennes depuis son espace.</p>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Téléphone pro</th><th>E-mail pro</th></tr></thead><tbody>
+    ${list.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}</td><td><input data-cp="${e.id}" value="${esc(/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '')}" inputmode="tel" placeholder="0262…"></td><td><input data-ce="${e.id}" type="email" value="${esc(e.email_pro || '')}" placeholder="prenom.nom@…"></td></tr>`).join('')}</tbody></table></div>
+    <div class="row"><button type="button" id="cgsave">Enregistrer</button><button type="button" class="ghost" id="cgx">Fermer</button></div></div>`;
+  box.querySelector('#cgx').addEventListener('click', () => { box.innerHTML = ''; });
+  box.querySelector('#cgsave').addEventListener('click', async () => {
+    const rows = list.map((e) => ({ id: e.id, phone_pro: box.querySelector(`[data-cp="${e.id}"]`).value.trim(), email_pro: box.querySelector(`[data-ce="${e.id}"]`).value.trim() }))
+      .filter((r) => { const e = list.find((x) => x.id === r.id); return r.phone_pro !== (/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '') || r.email_pro !== (e.email_pro || ''); });
+    try { const r = await api('POST', '/api/employees/coordonnees', { rows }); toast(`${r.updated} fiche(s) mise(s) à jour`); DIR = null; box.innerHTML = ''; } catch (e) { toast(e.message); }
+  });
+}
 async function viewEmployees(v) {
   const admin = ME.user.role === 'admin';
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
@@ -3304,8 +3403,9 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
+      <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
-      <div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table>
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
@@ -3326,6 +3426,8 @@ async function viewEmployees(v) {
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
   $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
+  $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
+  if (admin) dupPanel($('#dupbox'), () => router());
   $('#dosbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';
@@ -3861,7 +3963,7 @@ function ppDetail(v, period, d, empId) {
 async function viewVariablesTable(v, period = currentPeriod()) {
   const data = await api('GET', `/api/variables?period=${period}`);
   const rcc = data.overtime_mode === 'rcc';
-  v.innerHTML = `<h1>Éléments variables de paie</h1>
+  v.innerHTML = `<h1>Absences et variables de paie</h1>${absTabs('variables')}
     <div class="card row"><label style="margin:0">Période<input type="month" id="per" value="${period}"></label>
       <span class="muted small">Du ${fr(data.start)} au ${fr(data.end)} — à transmettre au gestionnaire de paie avant le ${data.cutoff_day}.</span>
       <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a>
@@ -3961,7 +4063,7 @@ async function qualiopiRef(box) {
 }
 
 async function viewSuivi(v, openId) {
-  const tabs = [['liste', 'Salariés'], ...(ME.company.qualiopi ? [['qualiopi', 'Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
+  const tabs = [['liste', 'Salariés'], ['tableau', 'Tableau complet'], ...(ME.company.qualiopi ? [['qualiopi', 'Qualiopi']] : []), ['departs', 'Départs'], ['import', 'Importer l\'historique']];
   v.innerHTML = `<h1>Suivi RH</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === SUIVI_TAB ? '' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div><div id="sv"></div>`;
   v.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { SUIVI_TAB = b.dataset.tab; viewSuivi(v); }));
   const box = $('#sv');
@@ -3969,17 +4071,37 @@ async function viewSuivi(v, openId) {
   if (SUIVI_TAB === 'liste') {
     const d = await api('GET', '/api/suivi');
     box.innerHTML = `<div class="card"><div class="table-wrap"><table id="svtab">
-      <thead><tr><th>Salarié</th><th>Site</th><th>Service</th><th>Pôle</th><th>Contrat</th><th class="num">ETP</th><th>Intégration</th><th>Entretien pro.</th><th class="num">Matériel</th><th class="num">Formations</th><th></th></tr></thead>
+      <thead><tr><th>Salarié</th><th>Site</th><th>Service</th><th>Pôle</th><th>Contrat</th><th class="num">ETP</th><th>Intégration</th><th title="Entretien professionnel obligatoire tous les 2 ans (L6315-1) : dernier réalisé et prochaine échéance">Entretien professionnel</th><th class="num">Matériel</th><th class="num">Formations</th><th></th></tr></thead>
       <tbody>${d.rows.map((r) => `<tr data-emp="${r.id}" data-type="${esc(r.contract_type || '')}" data-status="${r.interview.overdue || r.trainings_expired ? 'alerte' : r.checklist.done < r.checklist.total ? 'integration' : 'ok'}" data-name="${esc(`${r.last_name} ${r.first_name} ${r.job_title || ''} ${r.department || ''}`)}"><td><strong>${esc(r.last_name)}</strong> ${esc(r.first_name)}<small class="muted" style="display:block">${esc(r.job_title || '')}</small></td>
         <td>${esc(r.site_name || '—')}</td><td>${esc(r.department || '—')}</td><td>${POLES[r.pole] || '—'}</td><td>${CONTRACTS[r.contract_type]}${r.end_date ? `<small class="muted" style="display:block">fin ${fr(r.end_date)}</small>` : ''}</td>
         <td class="num">${num(r.etp)}</td>
         <td><div class="bar" title="${r.checklist.done}/${r.checklist.total}"><span style="width:${Math.round(r.checklist.done / r.checklist.total * 100)}%"></span></div><small class="muted">${r.checklist.done}/${r.checklist.total}</small></td>
-        <td>${r.interview.overdue ? `<span class="pill bad">en retard</span>` : `<small>${fr(r.interview.next)}</small>`}</td>
+        <td><small style="display:block">dernier : ${r.interview.last ? fr(r.interview.last) : 'aucun'}</small>${r.interview.overdue ? `<span class="pill bad">à faire${r.interview.last ? '' : ' (jamais réalisé)'}</span>` : `<small class="muted">prochain : ${fr(r.interview.next)}</small>`}</td>
         <td class="num">${r.equipment}</td><td class="num">${r.trainings}${r.trainings_expired ? ` <span class="pill bad">${r.trainings_expired} à renouveler</span>` : ''}</td>
         <td><button class="ghost small" data-open="${r.id}">Dossier</button></td></tr>`).join('') || '<tr><td colspan="11" class="muted">Aucun salarié</td></tr>'}</tbody></table></div>
       <p class="notice">Intégration : contrat, visite médicale, mutuelle, droit à l'image, règlement intérieur, fiche de poste, signature du gérant, bulletin électronique. Entretien professionnel tous les 2 ans (art. L6315-1), état des lieux à 6 ans.</p></div>`;
     box.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => viewSuivi(v, b.dataset.open)));
     tableFilters($('#svtab'), { name: 'suivi', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { alerte: 'Entretien en retard ou formation à renouveler', integration: 'Intégration incomplète', ok: 'À jour' }, period: false });
+  } else if (SUIVI_TAB === 'tableau') {
+    const rows = await api('GET', '/api/suivi/tableau');
+    const ST = { ok: ['ok', 'OK'], a_faire: ['bad', 'À faire'], dispense: ['', 'Dispense'], justificatif: ['warn', 'Justificatif'], a_discuter: ['warn', 'À discuter'], refus: ['', 'Refus'], non_concerne: ['', 'Non concerné'], papier: ['', 'Papier'], en_cours: ['warn', 'En cours'] };
+    const st = (k) => { const [c, l] = ST[k] || ['', k || '—']; return `<span class="pill ${c}">${esc(l)}</span>`; };
+    const eq = (x) => (!x ? '—' : `${x.state === 'oui' ? '<span class="pill ok">Oui</span>' : x.state === 'demande' ? '<span class="pill warn">Demandé</span>' : x.state === 'perso' ? '<span class="pill">Perso</span>' : x.state === 'non' ? 'Non' : esc(x.note || x.state)}${x.ref ? `<small class="muted" style="display:block">${esc(x.ref)}</small>` : ''}`);
+    const H = ['Département', 'Intitulé de poste', 'Nom et prénom', 'SIRET affilié', 'Rémunération nette', 'Bon essence / frais km', "Date d'embauche", 'Fin de contrat', 'Date de naissance', 'Téléphone / mail', 'Téléphone', 'Ordinateur', 'Autre matériel pro', 'Heures sup', 'Heures à rattraper', 'Médecine du travail', 'Mutuelle', "Droit à l'image", 'Règlement intérieur', 'Fiche de poste', 'Signature gérant', 'Discipline et suivi', 'Remarque', 'Type de contrat', 'Heures hebdo', 'ETP', 'Pôle', 'Entretien professionnel'];
+    box.innerHTML = `<div class="card"><p class="small muted">Les mêmes colonnes que votre tableau de suivi, à jour en temps réel. Cliquez sur un nom pour ouvrir le dossier du salarié (commentaires, historique, entretiens). Faites défiler vers la droite.</p>
+      <div class="table-wrap sticky1"><table id="svfull" class="svfull"><thead><tr>${H.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>
+      ${rows.map((r) => `<tr data-emp="${r.id}" data-name="${esc(`${r.name} ${r.job_title || ''} ${r.department || ''}`)}"><td>${esc(r.department || '—')}</td><td>${esc(r.job_title || '—')}</td><td><a href="#" data-open="${r.id}"><strong>${esc(r.name)}</strong></a></td>
+        <td>${esc(r.siret || '—')}${r.site ? `<small class="muted" style="display:block">${esc(r.site)}</small>` : ''}</td>
+        <td>${r.net ? (r.net.amount != null ? `${num(r.net.amount)} €<small class="muted" style="display:block">${monthLabel(r.net.period)}</small>` : esc(r.net.text)) : '—'}</td><td>${esc(r.benefits || '—')}</td>
+        <td>${fr(r.start_date) || '—'}</td><td>${fr(r.end_date) || '—'}</td><td>${fr(r.birth_date) || '—'}</td><td style="white-space:normal;min-width:160px">${esc(r.contact || '—')}</td>
+        <td>${eq(r.telephone)}</td><td>${eq(r.ordinateur)}</td><td style="white-space:normal;min-width:160px">${esc(r.autre || '—')}</td><td>${esc(r.overtime || '—')}</td><td>${esc(r.recover || '—')}</td>
+        <td>${st(r.checklist.medecine)}</td><td>${r.mutuelle === 'adherent' ? st('ok') : r.mutuelle === 'dispense' ? st('dispense') : st('a_faire')}</td><td>${st(r.checklist.droit_image)}</td><td>${st(r.checklist.reglement)}</td><td>${st(r.checklist.fiche_poste)}</td><td>${st(r.checklist.signature_gerant)}</td>
+        <td style="white-space:normal;min-width:200px"><small>${esc(r.discipline || '—')}</small></td><td style="white-space:normal;min-width:200px"><small>${esc(r.remark || '—')}</small></td>
+        <td>${esc(CONTRACTS[r.contract_type] || r.contract_type || '—')}</td><td class="num">${r.weekly_hours ?? '—'}</td><td class="num">${num(r.etp)}</td><td>${POLES[r.pole] || '—'}</td>
+        <td><small style="display:block">dernier : ${r.interview.last ? fr(r.interview.last) : 'aucun'}</small><small class="${r.interview.overdue ? 'warn-t' : 'muted'}">${r.interview.overdue ? 'à faire' : `prochain : ${fr(r.interview.next)}`}</small></td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><a class="btnlike ghost small" href="/api/suivi/tableau.xlsx">Exporter en Excel</a></div></div>`;
+    box.querySelectorAll('[data-open]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); viewSuivi(v, a.dataset.open); }));
+    tableFilters($('#svfull'), { name: 'suivi-full', period: false });
   } else if (SUIVI_TAB === 'qualiopi') {
     const d = await api('GET', '/api/qualiopi');
     box.innerHTML = `<div id="qref"><p class="muted small">Chargement du référentiel…</p></div><h2 style="margin-top:22px">Synthèse du personnel (indicateurs 21 et 22)</h2><div class="grid">
@@ -4091,7 +4213,12 @@ async function suiviDossier(v, box, id) {
         <span>${r.due ? `<span class="pill ${r.expired ? 'bad' : r.soon ? 'warn' : 'ok'}">${r.expired ? 'à renouveler' : 'valable'} jusqu'au ${fr(r.due)}</span>` : ''} <button class="ghost small" data-rd="${r.id}">×</button></span></div>`).join('') || '<p class="muted small">Aucune formation enregistrée.</p>'}
       ${recForm('training', `<label>Type<select name="category">${Object.entries(L.trainings).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select></label>
         <label>Intitulé<input name="title" required></label><label>Date<input type="date" name="date"></label><label>Organisme / remarque<input name="details"></label>`)}</div>
+    <div class="card"><h2>Journal du salarié</h2><p class="small muted">Commentaires de suivi et historique complet (embauche, entretiens, formations, matériel, documents, absences, arrêts), du plus récent au plus ancien.</p>
+      ${recForm('note', `<input type="hidden" name="category" value="commentaire"><input type="hidden" name="title" value="Commentaire"><label style="grid-column:1/-1">Ajouter un commentaire<textarea name="details" rows="2" required placeholder="Point fait avec la salariée, à relancer le…"></textarea></label><label>Date<input type="date" name="date" value="${today()}"></label>`)}
+      <div class="journal">${(d.history || []).slice(0, 40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}${h.details && h.details !== h.text ? `<small class="muted" style="display:block;white-space:pre-line">${esc(h.details)}</small>` : ''}</span></div>`).join('') || '<p class="muted small">Rien pour le moment.</p>'}
+      ${(d.history || []).length > 40 ? `<details><summary class="small">Voir tout l'historique (${d.history.length})</summary>${d.history.slice(40).map((h) => `<div class="jline"><small class="muted">${fr(h.date)}</small><span class="pill">${esc(h.type)}</span><span>${esc(h.text)}</span></div>`).join('')}</details>` : ''}</div></div>
     <div class="card"><h2>Entretiens</h2><p class="small ${d.interview.overdue ? 'bad-t' : 'muted'}">Prochain entretien professionnel : ${fr(d.interview.next)}${d.interview.overdue ? ' (en retard)' : ''}${d.interview.bilan6_due ? ` · état des lieux à 6 ans le ${fr(d.interview.bilan6_due)}` : ''}</p>
+      ${(d.module_interviews || []).map((i) => `<div class="absent"><span><strong>${esc(i.name)}</strong> <small class="muted">${fr(i.done_date)} · module Entretiens</small>${i.note ? `<small class="muted" style="display:block;white-space:pre-line">${esc(i.note)}</small>` : ''}</span></div>`).join('')}
       ${rec('interview').map((r) => `<div class="absent"><span><strong>${esc(L.interviews[r.category] || r.title)}</strong> <small class="muted">${fr(r.date)}</small> ${docBadge(r)}${r.details ? `<small class="muted" style="display:block;white-space:pre-line">${esc(r.details)}</small>` : ''}</span><button class="ghost small" data-rd="${r.id}">×</button></div>`).join('') || '<p class="muted small">Aucun entretien enregistré.</p>'}
       ${recForm('interview', `<label>Type<select name="category">${Object.entries(L.interviews).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label>Date<input type="date" name="date" required value="${today()}"></label>
         <label style="grid-column:1/-1">Compte rendu (souhaits d'évolution, formations envisagées…)<textarea name="details" rows="2"></textarea></label><input type="hidden" name="title" value="Entretien">`)}</div>
@@ -4164,12 +4291,25 @@ async function viewGroupe(v) {
     <div class="card"><h2>Accès par société</h2>
       ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill ok">gérant (tout le groupe)</span> <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
       ${acc.rows.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
-      <form id="gaf" class="grid"><label>E-mail<input type="email" name="email" required></label><label>Mot de passe provisoire (nouveau compte)<input name="password" minlength="10" data-allow-empty="1"></label>
+      <form id="gaf" class="grid"><label>E-mail<input type="email" name="email" required></label><label>Mot de passe provisoire <small class="muted">(facultatif pour un gérant : sans mot de passe, il reçoit un lien pour créer son accès)</small><input name="password" minlength="10" data-allow-empty="1"></label>
         <label>Rôle<select name="role"><option value="admin">Administrateur RH de la société</option><option value="manager">Responsable</option><option value="gerant">Gérant (vue de tout le groupe)</option></select></label>
         <label>Société<select name="company_id">${acc.companies.map((c) => `<option value="${c.id}" ${c.id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><div><button type="submit">Donner l'accès</button></div></form>` : ''}</div></div>` : ''}`;
   v.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', async () => { await api('POST', '/api/session/company', { company_id: Number(b.dataset.go) }); ME = null; location.hash = ''; router(); }));
   if ($('#ncf')) onSubmit($('#ncf'), async (d) => { await api('POST', '/api/companies', d); toast('Société ajoutée au groupe'); ME = null; router(); });
-  if ($('#gaf')) onSubmit($('#gaf'), async (d) => { await api('POST', '/api/group/access', { ...d, company_id: Number(d.company_id) }); toast('Accès donné'); viewGroupe(v); });
+  if ($('#gaf')) onSubmit($('#gaf'), async (d) => {
+    const r = await api('POST', '/api/group/access', { ...d, company_id: Number(d.company_id) });
+    if (!r.invited) { toast('Accès donné'); viewGroupe(v); return; }
+    // Invitation du gérant : e-mail envoyé (Brevo) ou message prêt à copier
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Invitation du gérant</h2>
+      <p class="small">${r.emailed ? `L'invitation est partie par e-mail à <strong>${esc(d.email)}</strong>. Voici ce qu'il reçoit :` : `Les e-mails automatiques ne sont pas activés${r.email_error ? ` (${esc(r.email_error)})` : ''} : copiez ce message et envoyez-le-lui (e-mail, WhatsApp…).`}</p>
+      <div class="mailprev"><div class="small muted">Objet : ${esc(r.preview.subject)}</div><p>${esc(r.preview.title)}</p>${r.preview.lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}<p><span class="btnlike small">Créer mon accès</span></p></div>
+      <div class="row"><button type="button" id="gicopy">Copier le message avec le lien</button><button type="button" class="ghost" id="gix">Fermer</button></div>
+      <p class="small muted">Le lien est valable 7 jours. Le gérant choisit lui-même son mot de passe ; il n'a accès qu'à la vue de pilotage, en lecture seule.</p></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#gicopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.preview.text); toast('Message copié'); } catch { prompt('Copiez ce message :', r.preview.text); } });
+    box.querySelector('#gix').addEventListener('click', () => { box.remove(); viewGroupe(v); });
+  });
   v.querySelectorAll('[data-rmv]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rmv), role: 'gerant' }); viewGroupe(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-rma]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rma), company_id: Number(b.dataset.co) }); viewGroupe(v); } catch (e) { toast(e.message); } }));
 }
@@ -4617,10 +4757,7 @@ async function viewSettings(v) {
     <div class="card" id="abocard"></div>
     <div class="card" id="sec2fa"></div>
     <div class="card" id="ctrlcard"></div>
-    <div class="card"><h2>RGPD : vos obligations d'employeur</h2>
-      <p class="small">ZotRH prépare les deux documents attendus, d'après ce que le logiciel fait réellement. Relisez-les et complétez les mentions « [à compléter] » (contact, sous-traitants).</p>
-      <div class="row"><a class="btnlike ghost" href="/api/rgpd/registre.xlsx">Télécharger le registre des traitements (Excel)</a><a class="btnlike ghost" href="#/modeles">Note d'information des salariés : galerie de modèles</a></div>
-      <p class="small muted">Dans la galerie, choisissez « Information des salariés sur leurs données (RGPD) », complétez-la puis envoyez-la à tous avec accusé de lecture. Les journaux techniques (connexions, e-mails, imports) sont effacés automatiquement après 1 an ; les candidatures après 2 ans.</p></div>
+    <div class="card"><h2>RGPD</h2><p class="small">Registre des traitements, note d'information des salariés, demandes et violations : tout est dans le menu <a href="#/rgpd">RGPD</a>.</p></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
       <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
       <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>
