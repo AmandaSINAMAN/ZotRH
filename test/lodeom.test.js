@@ -77,3 +77,11 @@ test('LODEOM : contrôle du mois, questionnaire et deuxième avis du simulateur 
   assert.ok(r.rows[0].online && typeof r.rows[0].online.diff === 'number');
   assert.ok(calls.some((u) => u.includes('mon-entreprise.urssaf.fr')));
 });
+
+test('sans barème LODEOM choisi : réduction générale, quel que soit l\'effectif', async () => {
+  for (const headcount of [5, 15]) {
+    const s = await computePayslip({ period: '2026-11', company: { headcount, at_rate: 1.2 }, employee: emp(200000), vars: {} });
+    assert.equal(s.totals.lodeom, 0, `${headcount} salariés : pas de LODEOM sans barème`);
+    assert.ok(s.lines.some((l) => l.label === 'Réduction générale des cotisations' && l.employer < 0), `${headcount} salariés : réduction générale appliquée`);
+  }
+});

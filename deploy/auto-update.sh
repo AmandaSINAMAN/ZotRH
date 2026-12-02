@@ -63,13 +63,30 @@ if [[ -n "$LATEST" && -n "$CUR" && "$LATEST" != "$CUR" ]]; then
   fi
 fi
 
+# OpenFisca (facultatif) : nouvelle version testée contre la paie, sinon retour à la précédente
+OF_PREV=""
+if [[ -x /opt/openfisca/bin/pip ]]; then
+  OF_PREV=$(/opt/openfisca/bin/pip show openfisca-france 2>/dev/null | awk '/^Version/ {print $2}')
+  /opt/openfisca/bin/pip install -q --upgrade openfisca-france >/dev/null 2>&1 || true
+  OF_NEW=$(/opt/openfisca/bin/pip show openfisca-france 2>/dev/null | awk '/^Version/ {print $2}')
+  if [[ -n "$OF_NEW" && "$OF_NEW" != "$OF_PREV" ]]; then
+    systemctl restart zotrh-openfisca.service
+    for i in $(seq 1 60); do curl -fsS -m 5 http://127.0.0.1:5055/spec >/dev/null 2>&1 && break; sleep 3; done
+    changed="${changed:+$changed et }OpenFisca $OF_NEW"
+  fi
+fi
+
 if [[ -z "$changed" ]]; then status "a_jour" "Aucune nouveauté.${MAJOR_NOTE:-}"; exit 0; fi
 
 # Tous les tests de paie doivent passer avant la mise en service
 # (dans un dossier temporaire : les tests n'écrivent jamais dans les vraies données)
 TESTDIR=$(mktemp -d /tmp/zotrh-tests.XXXXXX)
-if ! env -u ZOTRH_DB -u ZOTRH_DATA_KEY -u ZOTRH_BACKUP_KEY ZOTRH_VAULT="$TESTDIR/vault" TMPDIR="$TESTDIR" npm test >/var/lib/zotrh/maj-auto-tests.log 2>&1; then
+OFURL=""; curl -fsS -m 5 http://127.0.0.1:5055/spec >/dev/null 2>&1 && OFURL="http://127.0.0.1:5055"
+if ! env -u ZOTRH_DB -u ZOTRH_DATA_KEY -u ZOTRH_BACKUP_KEY ZOTRH_VAULT="$TESTDIR/vault" TMPDIR="$TESTDIR" ZOTRH_OPENFISCA_URL="$OFURL" npm test >/var/lib/zotrh/maj-auto-tests.log 2>&1; then
   rm -rf -- "$TESTDIR"
+  if [[ -n "$OF_PREV" && -n "${OF_NEW:-}" && "$OF_NEW" != "$OF_PREV" ]]; then
+    /opt/openfisca/bin/pip install -q "openfisca-france==$OF_PREV" >/dev/null 2>&1 || true; systemctl restart zotrh-openfisca.service
+  fi
   rollback "Mise à jour ($changed) refusée : des tests de paie échouent."
 fi
 rm -rf -- "$TESTDIR"

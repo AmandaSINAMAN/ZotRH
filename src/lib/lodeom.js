@@ -33,7 +33,7 @@ function coefficient({ brut, smic, T, inflexion, intermediaire, sortie, bareme }
 function eligibility(c) {
   let info = {}; try { info = JSON.parse(c.lodeom_info || '{}'); } catch { info = {}; }
   const n = Number(c.headcount || 0), issues = [], ok = [];
-  const bareme = c.lodeom_bareme || 'compétitivité';
+  const bareme = c.lodeom_bareme || 'aucun (réduction générale)';
   let eligible = null, recommended = null;
   if (!info.secteur) issues.push({ level: 'medium', text: "Répondez au questionnaire LODEOM (secteur, chiffre d'affaires, obligations) pour confirmer le droit à l'exonération." });
   else {
@@ -48,7 +48,7 @@ function eligibility(c) {
       if (bareme === 'compétitivité renforcée' && (info.secteur !== 'renforce' || big)) issues.push({ level: 'high', text: 'Barème de compétitivité renforcée choisi sans en remplir les conditions (secteur listé, moins de 250 salariés, chiffre d\'affaires inférieur à 50 M€).' });
       if (bareme === 'innovation et croissance' && (info.secteur !== 'innovation' || big)) issues.push({ level: 'high', text: "Barème innovation et croissance choisi sans en remplir les conditions." });
       if (recommended !== bareme && !issues.some((i) => i.level === 'high')) issues.push({ level: 'medium', text: `D'après vos réponses, le barème « ${recommended} » semble applicable (barème actuel : « ${bareme} »). Faites-le confirmer par l'Urssaf avant de changer.` });
-      if (!c.lodeom_bareme) issues.push({ level: 'medium', text: 'Aucun barème choisi dans les paramètres de paie : le barème de compétitivité est appliqué par défaut.' });
+      if (!c.lodeom_bareme) issues.push({ level: 'high', text: `Aucun barème LODEOM choisi dans les paramètres de paie : c'est la réduction générale qui est appliquée. Choisissez le barème « ${recommended} » si l'entreprise a droit à la LODEOM.` });
     }
     if (info.a_jour === false) issues.push({ level: 'high', text: "L'exonération suppose d'être à jour de ses déclarations et paiements Urssaf (ou d'avoir un plan d'apurement respecté) : risque de remise en cause." });
   }

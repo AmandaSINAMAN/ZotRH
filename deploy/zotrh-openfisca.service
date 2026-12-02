@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenFisca France pour ZotRH (double calcul de la paie, service local)
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=HOME=/tmp
+ExecStart=/opt/openfisca/bin/openfisca serve -c openfisca_france -f /opt/zotrh/deploy/openfisca.conf.py
+Restart=on-failure
+RestartSec=5
+MemoryMax=900M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

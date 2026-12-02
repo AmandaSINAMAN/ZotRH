@@ -180,6 +180,9 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     if (employee.end_date && employee.end_date.slice(0, 7) === period) warnings.push("Dernier mois du CDD : ajoutez l'indemnité de fin de contrat (10 % des salaires bruts du contrat) et l'indemnité compensatrice de congés payés non pris (champ « Prime »).");
   }
   if (company.lodeom_bareme) situation['salarié . cotisations . exonérations . lodeom . zone un . barèmes'] = `'${company.lodeom_bareme}'`;
+  // Aucun barème LODEOM choisi : réduction générale (sans ce réglage, le moteur appliquait la LODEOM sous 11 salariés
+  // et aucune réduction au-delà)
+  if (!company.lodeom_bareme) situation['salarié . cotisations . exonérations . lodeom'] = 'non';
   // Entreprise sans droit à la LODEOM (11 salariés ou plus, hors secteurs éligibles) : réduction générale
   if (company.lodeom_info) {
     try {

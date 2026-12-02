@@ -749,6 +749,7 @@ function migrate(db) {
   add('users', 'totp_last_step', 'INTEGER');
   add('users', 'totp_recovery', 'TEXT'); // empreintes des codes de secours (JSON)
   add('companies', 'require_2fa', 'INTEGER NOT NULL DEFAULT 0'); // double authentification obligatoire pour les administrateurs
+  add('companies', 'controls', 'TEXT'); // moteurs et contrôles choisis par l'entreprise (JSON)
   add('companies', 'tva_regime', 'TEXT'); // TVA : assujetti / non (taxe sur les salaires) / partiel
   add('companies', 'tva_ratio', 'REAL'); // rapport d'assujettissement à la TVA (%) si partiel
   add('companies', 'lodeom_info', 'TEXT'); // questionnaire LODEOM : secteur, chiffre d'affaires, obligations à jour (JSON)

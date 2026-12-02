@@ -2813,6 +2813,36 @@ async function lodeomCheck(box, period, online) {
     <p class="small muted">« Recalculée » : formule officielle (seuils et paramètre T du moteur Urssaf) appliquée au brut et au SMIC du mois. « À régulariser » : réduction due sur le cumul de l'année moins les réductions déjà appliquées (régularisation progressive) ; elle se reporte en DSN avec le code de régularisation. ${r.note ? esc(r.note) : ''}</p>`;
 }
 
+/** Moteurs et contrôles de la paie : au choix de l'entreprise. */
+async function controlsCard(box) {
+  const c = await api('GET', '/api/controles');
+  box.innerHTML = `<h2>Moteurs et contrôles de la paie</h2>
+    <p class="small">Moteur principal : <strong>moteur officiel de l'Urssaf</strong> (« modèle social »), toujours actif et mis à jour chaque nuit. Ajoutez les contrôles que vous souhaitez :</p>
+    <form id="ctrlf">
+      <label class="row small" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" name="urssaf_online" ${c.urssaf_online ? 'checked' : ''} style="width:auto;margin-top:3px"> <span><strong>Deuxième avis du simulateur public de l'Urssaf</strong> pour la LODEOM (en ligne : seuls le salaire brut et l'effectif sont envoyés, sans nom).</span></label>
+      <label class="row small" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" name="vm_ref" ${c.vm_ref ? 'checked' : ''} style="width:auto;margin-top:3px"> <span><strong>Taux de versement mobilité de référence</strong> quand aucun taux n'est saisi pour un site (source : ${esc(c.vm_ref_source)}). Un avertissement rappelle de le confirmer.</span></label>
+      <label class="small" style="display:block;margin-top:8px"><strong>Double calcul avec OpenFisca</strong> (moteur libre de l'administration, indépendant de l'Urssaf) : adresse du service installé sur votre serveur
+        <span class="row" style="flex-wrap:nowrap;margin-top:4px"><input name="openfisca_url" value="${esc(c.openfisca_url)}" placeholder="http://127.0.0.1:5055 (vide = désactivé)" data-allow-empty="1" style="flex:1"><button type="button" class="ghost" id="oftest">Tester</button></span></label>
+      <p class="small muted">Installation sur le serveur (une fois, environ 500 Mo de mémoire) : <code>bash /opt/zotrh/deploy/openfisca-install.sh</code>. OpenFisca compare les cotisations salariales, le net et le taux de versement mobilité ; il ne couvre ni la LODEOM ni la taxe sur les salaires des Outre-mer.</p>
+      <button type="submit">Enregistrer</button></form><div id="ofres"></div>`;
+  onSubmit(box.querySelector('#ctrlf'), async (d) => { await api('PUT', '/api/controles', { urssaf_online: d.urssaf_online, vm_ref: d.vm_ref, openfisca_url: d.openfisca_url || '' }); toast('Contrôles enregistrés'); controlsCard(box); });
+  box.querySelector('#oftest').addEventListener('click', async () => {
+    const r = await api('POST', '/api/controles/openfisca/test').catch((e) => ({ ok: false, error: e.message }));
+    box.querySelector('#ofres').innerHTML = r.ok ? `<div class="alert info">OpenFisca répond${r.version ? ` (version ${esc(r.version)})` : ''}.</div>` : `<div class="alert medium">OpenFisca injoignable : ${esc(r.error || '')}. Enregistrez d'abord l'adresse, puis testez.</div>`;
+  });
+}
+async function openfiscaCheck(box, period) {
+  box.innerHTML = '<p class="muted small">Double calcul en cours…</p>';
+  const r = await api('GET', `/api/openfisca/${period}`);
+  const eur = (x) => (x == null ? '—' : euros(Math.round(x * 100)));
+  const st = { ok: '<span class="pill ok">concordant</span>', gap: '<span class="pill bad">écart</span>', skip: '<span class="pill">non comparé</span>', error: '<span class="pill warn">erreur</span>' };
+  box.innerHTML = `<p class="small">${r.gaps ? `<strong class="warn-t">${r.gaps} bulletin(s) avec un écart entre les deux moteurs</strong>` : '<strong>Les deux moteurs concordent sur tous les bulletins comparés.</strong>'}</p>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Résultat</th><th class="num">Cotisations salariales ZotRH / OpenFisca</th><th class="num">Net avant impôt ZotRH / OpenFisca</th><th>Versement mobilité</th></tr></thead><tbody>
+    ${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${st[x.status] || ''}${x.note ? ` <small class="muted">${esc(x.note)}</small>` : ''}${(x.gaps || []).map((g) => `<small class="warn-t" style="display:block">${esc(g)}</small>`).join('')}</td>
+      <td class="num">${x.legal ? `${eur(x.legal.zotrh)} / ${eur(x.legal.openfisca)}` : '—'}</td><td class="num">${x.net ? `${eur(x.net.zotrh)} / ${eur(x.net.openfisca)}` : '<small class="muted">mutuelle ou prévoyance : non comparé</small>'}</td>
+      <td>${x.vm ? `${x.vm.site != null ? `${num(x.vm.site)} %` : '—'} / ${num(x.vm.openfisca)} %` : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
 /** Numéros de comptes du journal de paie, modifiables. */
 async function comptaAccounts(box) {
   const a = await api('GET', '/api/compta/comptes');
@@ -2858,6 +2888,8 @@ async function viewPaie(v) {
     <div class="card" id="lodcard"><h2>Contrôle de la LODEOM</h2><div id="lodelig"><p class="muted small">Chargement…</p></div>
       <div class="row"><button type="button" class="ghost" id="lodrun" ${done.length ? '' : 'disabled'}>Contrôler ${monthLabel(period)}</button><button type="button" class="ghost" id="lodrun2" ${done.length ? '' : 'disabled'}>Contrôler et comparer au simulateur Urssaf</button></div>
       <div id="lodres"></div></div>
+    <div class="card" id="ofcard" hidden><h2>Double calcul OpenFisca</h2><p class="small muted">Second moteur indépendant, installé sur votre serveur.</p>
+      <button type="button" class="ghost" id="ofrun" ${done.length ? '' : 'disabled'}>Comparer ${monthLabel(period)} avec OpenFisca</button><div id="ofres2"></div></div>
     <div id="pdsn"></div>
     <div class="card"><h2>Veille réglementaire</h2>${veille.error ? `<p class="muted">${esc(veille.error)}</p>` : `
       <div class="grid">
@@ -2896,6 +2928,8 @@ async function viewPaie(v) {
   dsnCard($('#pdsn'), period, data.payroll_live);
   lodeomEligibility($('#lodelig')).catch((e) => { $('#lodelig').innerHTML = `<p class="muted small">${esc(e.message)}</p>`; });
   $('#lodrun').addEventListener('click', () => lodeomCheck($('#lodres'), period, false).catch((e) => toast(e.message)));
+  api('GET', '/api/controles').then((c) => { $('#ofcard').hidden = !c.openfisca_url; if (!c.urssaf_online) $('#lodrun2').hidden = true; }).catch(() => {});
+  $('#ofrun').addEventListener('click', () => openfiscaCheck($('#ofres2'), period).catch((e) => toast(e.message)));
   $('#lodrun2').addEventListener('click', () => lodeomCheck($('#lodres'), period, true).catch((e) => toast(e.message)));
   v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
   $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });
@@ -3128,6 +3162,7 @@ async function viewSettings(v) {
     <div class="card" id="exc"></div>
     <div class="card" id="admins"></div>
     <div class="card" id="sec2fa"></div>
+    <div class="card" id="ctrlcard"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
       <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
       <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>
@@ -3161,7 +3196,7 @@ async function viewSettings(v) {
       <div id="vmbox">${sites.map((s) => `<div class="row vmrow" data-vm="${s.id}"><strong style="min-width:140px">${esc(s.name)}</strong>
         <select data-vmc style="width:auto;flex:1"><option value="">— Commune —</option>${(COMMUNES_RE || []).map((c) => `<option value="${c.insee}" ${c.insee === (s.commune_insee || s.commune_suggest) ? 'selected' : ''}>${esc(c.name)} · ${esc(c.aom_label)}</option>`).join('')}</select>
         <label class="row small" style="margin:0">taux<input data-vmr inputmode="decimal" value="${s.vm_rate ?? ''}" placeholder="%" style="width:80px"> %</label>
-        <button type="button" class="ghost small" data-vmsave>Enregistrer</button>${!s.commune_insee && s.commune_suggest ? '<small class="muted" style="flex-basis:100%">commune trouvée dans l\'adresse : vérifiez et enregistrez</small>' : ''}</div>`).join('') || '<p class="muted small">Ajoutez d\'abord vos sites.</p>'}</div>
+        <button type="button" class="ghost small" data-vmsave>Enregistrer</button>${(() => { const ref = (COMMUNES_RE || []).find((c) => c.insee === (s.commune_insee || s.commune_suggest)); return ref && ref.vm_ref != null ? `<small class="muted" style="flex-basis:100%">taux de référence ${esc(ref.aom_label)} : <button type="button" class="linkbtn small" data-vmref="${ref.vm_ref}">${num(ref.vm_ref)} %</button> (depuis le ${fr(ref.vm_ref_since)}, à confirmer sur urssaf.fr)</small>` : ''; })()}${!s.commune_insee && s.commune_suggest ? '<small class="muted" style="flex-basis:100%">commune trouvée dans l\'adresse : vérifiez et enregistrez</small>' : ''}</div>`).join('') || '<p class="muted small">Ajoutez d\'abord vos sites.</p>'}</div>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
         <label style="grid-column:1/-1">Adresse<span class="row" style="flex-wrap:nowrap"><input name="address" id="saddr" placeholder="ex. 12 rue Juliette Dodu, Saint-Denis" style="flex:1"><button type="button" class="ghost" id="sfind">Trouver</button></span></label>
@@ -3233,6 +3268,7 @@ async function viewSettings(v) {
     try { await api('POST', '/api/me/detach', { employee_id: id }); toast('C\'est fait : ce compte est désormais uniquement administratif'); ME = null; VIEW = 'admin'; router(); } catch (e) { toast(e.message); }
   });
   twoFaCard($('#sec2fa')).catch(() => {});
+  controlsCard($('#ctrlcard')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;
     $('#admins').innerHTML = `<h2>Administrateurs (${named}/${a.max} nommés)</h2>
@@ -3283,6 +3319,7 @@ async function viewSettings(v) {
       try { await api('PUT', `/api/sites/${b.dataset.semp}/employees`, { employee_ids: ids }); toast('Rattachements enregistrés'); box.innerHTML = ''; } catch (e) { toast(e.message); }
     });
   }));
+  v.querySelectorAll('[data-vmref]').forEach((b) => b.addEventListener('click', () => { b.closest('[data-vm]').querySelector('[data-vmr]').value = b.dataset.vmref; }));
   v.querySelectorAll('[data-vmsave]').forEach((b) => b.addEventListener('click', async () => {
     const row = b.closest('[data-vm]');
     try { await api('PUT', `/api/sites/${row.dataset.vm}/vm`, { commune_insee: row.querySelector('[data-vmc]').value, vm_rate: row.querySelector('[data-vmr]').value }); toast('Versement mobilité enregistré : recalculez la paie du mois'); } catch (e) { toast(e.message); }

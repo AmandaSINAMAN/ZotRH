@@ -11,6 +11,8 @@ const PI = require('../lib/payitems');
 const CP = require('../lib/conges');
 const LOD = require('../lib/lodeom');
 const TS = require('../lib/taxesalaires');
+const OF = require('../lib/openfisca');
+const Communes = require('../lib/communes');
 const arrets = require('./arrets');
 const { IJ_NET_RATE } = require('../lib/arrets');
 
@@ -92,12 +94,19 @@ function register(app, ctx) {
     AND COALESCE(hors_effectif, 0) = 0 AND contract_type NOT IN ('APPRENTISSAGE', 'STAGE')`, companyId).n;
   const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
 
-  /** Établissement du salarié pour le versement mobilité : son site, sinon le seul site de l'entreprise. */
+  /** Moteurs et contrôles choisis par l'entreprise. */
+  const controlsOf = (c) => { let x = {}; try { x = JSON.parse(c.controls || '{}'); } catch { x = {}; } return { urssaf_online: x.urssaf_online !== false, openfisca_url: x.openfisca_url || '', vm_ref: Boolean(x.vm_ref) }; };
+
+  /** Établissement du salarié pour le versement mobilité : son site, sinon le seul site de l'entreprise.
+   *  Taux non saisi : taux de référence de la commune si l'entreprise l'a choisi. */
   function vmSite(c, e) {
-    const s = e.site_id && q.get('SELECT commune_insee, vm_rate FROM sites WHERE id = ?', e.site_id);
-    if (s) return s;
-    const all = q.all('SELECT commune_insee, vm_rate FROM sites WHERE company_id = ?', c.id);
-    return all.length === 1 ? all[0] : null;
+    let s = e.site_id && q.get('SELECT commune_insee, vm_rate FROM sites WHERE id = ?', e.site_id);
+    if (!s) { const all = q.all('SELECT commune_insee, vm_rate FROM sites WHERE company_id = ?', c.id); s = all.length === 1 ? all[0] : null; }
+    if (s && s.vm_rate == null && s.commune_insee && controlsOf(c).vm_ref) {
+      const ref = Communes.byInsee[s.commune_insee];
+      if (ref?.vm_ref != null) return { ...s, vm_rate: ref.vm_ref, vm_from_ref: true };
+    }
+    return s;
   }
 
   async function compute(c, e, period, vars) {
@@ -110,6 +119,7 @@ function register(app, ctx) {
     const ts = TS.monthly(c, slip, e);
     if (ts) { slip.totals.taxe_salaires = ts.amount; slip.totals.employer_cost = Math.round((slip.totals.employer_cost + ts.amount) * 100) / 100; slip.taxe_salaires = ts; }
     if (!c.tva_regime) slip.warnings.push("Taxe sur les salaires : indiquez si l'entreprise facture de la TVA (Bulletins de paie › Paramètres de paie). Un organisme de formation exonéré de TVA y est en principe soumis.");
+    if (headcount >= 11 && site?.vm_from_ref) slip.warnings.push(`Versement mobilité : taux de référence de la commune (${site.vm_rate} %) utilisé faute de taux saisi : confirmez-le sur urssaf.fr et enregistrez-le dans Paramètres › Sites.`);
     if (headcount >= 11 && (site?.vm_rate == null)) slip.warnings.push("Versement mobilité : 11 salariés ou plus, taux de l'établissement non renseigné (Paramètres › Sites). Presque toute La Réunion est concernée.");
     return slip;
   }
@@ -364,6 +374,55 @@ function register(app, ctx) {
     res.json({ year: y, regime: c.tva_regime || null, ratio: TS.ratioOf(c), rate: TS.RATE_DOM, months, ...TS.annual(total), rhythm: TS.rhythm(prev), prev_year: Math.round(prev * 100) / 100 });
   });
 
+  // ---------- Moteurs et contrôles (au choix de l'entreprise) ----------
+  app.get('/api/controles', auth, role('admin'), (req, res) => res.json({ ...controlsOf(company(req.user.company_id)), vm_ref_source: Communes.VM_REF_SOURCE }));
+  app.put('/api/controles', auth, role('admin'), (req, res) => {
+    const b = req.body || {}, c = company(req.user.company_id), cur = controlsOf(c);
+    const url = b.openfisca_url === undefined ? cur.openfisca_url : String(b.openfisca_url || '').trim().replace(/\/+$/, '');
+    if (url && !/^https?:\/\/[^\s]+$/.test(url)) throw bad("Adresse du service OpenFisca invalide (ex. http://127.0.0.1:5055)");
+    if (url && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(url) && !/^https:\/\//.test(url)) throw bad('Service OpenFisca distant : adresse https:// obligatoire (les salaires ne doivent pas circuler en clair)');
+    const next = { urssaf_online: b.urssaf_online === undefined ? cur.urssaf_online : Boolean(b.urssaf_online), openfisca_url: url, vm_ref: b.vm_ref === undefined ? cur.vm_ref : Boolean(b.vm_ref) };
+    q.run('UPDATE companies SET controls = ? WHERE id = ?', JSON.stringify(next), c.id);
+    audit(req, 'controles.update', next);
+    res.json(next);
+  });
+  async function openfiscaCall(url, path, body, ms = 60000) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+    try {
+      const r = await fetchImpl(`${url}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal } : { signal: ctl.signal });
+      if (!r.ok) throw new Error(`OpenFisca a répondu ${r.status}`);
+      return await r.json();
+    } finally { clearTimeout(t); }
+  }
+  app.post('/api/controles/openfisca/test', auth, role('admin'), async (req, res) => {
+    const url = controlsOf(company(req.user.company_id)).openfisca_url;
+    if (!url) throw bad("Indiquez d'abord l'adresse du service OpenFisca");
+    try { const spec = await openfiscaCall(url, '/spec', null, 20000); res.json({ ok: true, version: spec?.info?.version || null }); } catch (err) { res.json({ ok: false, error: err.name === 'AbortError' ? 'pas de réponse' : err.message || 'injoignable' }); }
+  });
+  /** Double calcul OpenFisca des bulletins d'un mois. */
+  app.get('/api/openfisca/:period', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      const url = controlsOf(c).openfisca_url;
+      if (!url) throw bad('Double calcul OpenFisca non activé (Paramètres › Moteurs et contrôles)');
+      const headcount = headcountOf(c.id);
+      const rows = [];
+      for (const p of q.all('SELECT p.data, e.* FROM payslips p JOIN employees e ON e.id = p.employee_id WHERE p.company_id = ? AND p.period = ? ORDER BY e.last_name', c.id, period)) {
+        const slip = JSON.parse(p.data), name = `${p.last_name} ${p.first_name}`;
+        const why = OF.comparable(slip, p);
+        if (why) { rows.push({ name, status: 'skip', note: why }); continue; }
+        const site = vmSite(c, p);
+        try {
+          const result = await openfiscaCall(url, '/calculate', OF.buildCase(slip, p, { period, headcount, insee: site?.commune_insee }));
+          rows.push({ name, ...OF.compare(slip, result, { period, vmRate: headcount >= 11 ? site?.vm_rate ?? null : null }) });
+        } catch (err) { rows.push({ name, status: 'error', note: err.name === 'AbortError' ? 'OpenFisca ne répond pas' : err.message }); }
+      }
+      audit(req, 'openfisca.check', { period, rows: rows.length, gaps: rows.filter((r) => r.status === 'gap').length });
+      res.json({ period, rows, gaps: rows.filter((r) => r.status === 'gap').length });
+    } catch (err) { next(err); }
+  });
+
   // ---------- Contrôle LODEOM ----------
   const URSSAF_API = 'https://mon-entreprise.urssaf.fr/api/v1/evaluate';
   app.get('/api/lodeom', auth, role('admin'), (req, res) => res.json(LOD.eligibility(withHeadcount(company(req.user.company_id)))));
@@ -395,6 +454,7 @@ function register(app, ctx) {
       const slips = q.all(`SELECT p.employee_id, p.period, p.data, p.status, e.first_name, e.last_name FROM payslips p JOIN employees e ON e.id = p.employee_id
         WHERE p.company_id = ? AND p.period = ? ORDER BY e.last_name`, c.id, period);
       const online = req.query.online === '1';
+      if (online && !controlsOf(c).urssaf_online) throw bad("Deuxième avis du simulateur Urssaf désactivé (Paramètres › Moteurs et contrôles)");
       const rows = [];
       for (const p of slips) {
         const slip = JSON.parse(p.data);

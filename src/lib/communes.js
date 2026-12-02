@@ -16,6 +16,12 @@ const COMMUNES = [
   ['97421', 'Salazie', 'CIREST'], ['97422', 'Le Tampon', 'CASUD'], ['97423', 'Les Trois-Bassins', 'TCO'], ['97424', 'Cilaos', 'CIVIS'],
 ].map(([insee, name, aom]) => ({ insee, name, aom, aom_label: AOM[aom] }));
 
+// Taux de référence du versement mobilité (%) et date d'effet, d'après la table Urssaf reprise par OpenFisca France
+// (openfisca-france 177, fichier versement_transport/taux.json). Proposés seulement : à confirmer sur urssaf.fr.
+const VM_REF = {"97401": [2.0, "2015-01-01"], "97402": [1.8, "2006-07-01"], "97403": [1.8, "2015-07-01"], "97404": [2.0, "2012-02-01"], "97405": [2.0, "2012-02-01"], "97406": [1.8, "2006-07-01"], "97407": [2.0, "2012-03-01"], "97408": [2.0, "2012-03-01"], "97409": [1.8, "2006-07-01"], "97410": [1.8, "2006-07-01"], "97411": [2.0, "2012-04-01"], "97412": [1.8, "2015-07-01"], "97413": [2.0, "2012-03-01"], "97414": [2.0, "2012-02-01"], "97415": [2.0, "2012-03-01"], "97416": [2.0, "2012-02-01"], "97417": [1.8, "2015-07-01"], "97418": [2.0, "2012-04-01"], "97419": [1.8, "2006-07-01"], "97420": [2.0, "2012-04-01"], "97421": [1.8, "2006-07-01"], "97422": [1.8, "2015-07-01"], "97423": [2.0, "2012-03-01"], "97424": [2.0, "2012-02-01"]};
+for (const c of COMMUNES) { const r = VM_REF[c.insee]; if (r) { c.vm_ref = r[0]; c.vm_ref_since = r[1]; } }
+const VM_REF_SOURCE = 'Urssaf, repris par OpenFisca France (version 177)';
+
 const byInsee = Object.fromEntries(COMMUNES.map((c) => [c.insee, c]));
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
 
@@ -27,4 +33,4 @@ function fromAddress(address) {
   return found || null;
 }
 
-module.exports = { COMMUNES, AOM, byInsee, fromAddress };
+module.exports = { COMMUNES, AOM, byInsee, fromAddress, VM_REF_SOURCE };

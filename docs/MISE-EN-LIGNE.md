@@ -153,3 +153,13 @@ systemctl disable --now zotrh-update.timer
 ## Application installable
 
 ZotRH s'installe sur téléphone et ordinateur depuis le navigateur (menu « Installer l'application », ou sur iPhone : Partager › « Sur l'écran d'accueil »). L'application installée se met à jour toute seule à chaque nouvelle version du serveur. Les notifications s'activent dans « Application et notifications ».
+
+## Double calcul avec OpenFisca (facultatif)
+
+OpenFisca France est le moteur libre de l'administration, indépendant de celui de l'Urssaf. Installé sur le même serveur (environ 500 Mo de mémoire), il recalcule chaque bulletin : cotisations salariales, net, taux de versement mobilité. Les salaires ne quittent pas le serveur.
+
+```bash
+bash /opt/zotrh/deploy/openfisca-install.sh
+```
+
+Puis dans ZotRH : Paramètres › Moteurs et contrôles › adresse `http://127.0.0.1:5055` › Tester › Enregistrer. La mise à jour automatique de la nuit met aussi OpenFisca à jour, testé contre la paie avant d'être gardé.
