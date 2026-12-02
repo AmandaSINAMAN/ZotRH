@@ -921,3 +921,5 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .pdfpages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px; width: 100%; }
 .pdfpages canvas { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.12); max-width: 100%; height: auto; }
 .viewer-body:has(.pdfpages) { align-items: flex-start; }
+details.danger-zone { border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); border-radius: 10px; padding: 8px 12px; margin: 10px 0; }
+details.danger-zone > summary { cursor: pointer; }

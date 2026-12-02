@@ -57,7 +57,9 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   assert.equal(r.stored, false); assert.match(r.reason, /non reconnu/);
   r = (await up(await pdf(['Document divers']), 'divers.pdf', 'Vrac/divers.pdf', `&employee_id=${L.id}`)).data;
   assert.equal(r.stored, true);
-  assert.match((await up(Buffer.from('bonjour'), 'notes.txt', 'Dossiers/HOARAU Léa/notes.txt')).data.reason, /Format/);
+  // Tout document est conservé (texte compris) ; seuls les programmes sont refusés
+  assert.equal((await up(Buffer.from('bonjour'), 'notes.txt', 'Dossiers/HOARAU Léa/notes.txt')).data.stored, true);
+  assert.match((await up(Buffer.from('MZ...'), 'setup.exe', 'Dossiers/HOARAU Léa/setup.exe')).data.reason, /refusé/);
   // Fiches et Suivi RH à jour
   const emps = (await call('GET', '/api/employees')).data;
   assert.equal(emps.find((e) => e.id === L.id).classification, 'B1');
@@ -84,6 +86,33 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   const b = j.batches.find((x) => x.batch === 'test1');
   assert.equal(b.n, 4); assert.equal(b.ranges, 3); assert.equal(b.a_rattacher, 1);
   assert.ok(j.rows.some((x) => x.result === 'doublon'), 'doublon du début journalisé');
+
+  // Nom d'origine conservé tel quel (tirets bas, accents) et rendu au téléchargement
+  r = (await up(await pdf(['Avenant']), 'Avenant_n°2-2024 été.pdf', 'Dossiers/HOARAU Léa/Avenant_n°2-2024 été.pdf')).data;
+  const doc = (await call('GET', `/api/suivi/${L.id}`)).data.documents.find((d) => d.id === r.document_id);
+  assert.equal(doc.title, 'Avenant_n°2-2024 été');
+  const dl2 = await fetch(`${base}/api/documents/${r.document_id}/file`, { headers: { Cookie: cookie } });
+  assert.match(dl2.headers.get('content-disposition'), new RegExp(`filename\\*=UTF-8''${encodeURIComponent('Avenant_n°2-2024 été.pdf').replace(/[()*]/g, '\\$&')}`));
+  // ZIP créé sous Windows (noms en page de code DOS) : accents rétablis ; dossier au prénom seul
+  const zw = new JSZip();
+  zw.file('Kévin/Visite médicale.pdf', await pdf(['Visite']), { createFolders: false });
+  const zwb = await zw.generateAsync({ type: 'nodebuffer', encodeFileName: (n) => Buffer.from(n.replace(/é/g, '\x82'), 'latin1') });
+  const zwr = (await up(zwb, 'win.zip', 'win.zip')).data;
+  assert.equal(zwr.results[0].stored, true, JSON.stringify(zwr.results)); assert.equal(zwr.results[0].employee_id, K.id);
+  assert.equal(zwr.results[0].filename, 'Visite médicale.pdf');
+
+  // Remise à zéro : documents importés retirés (fichiers chiffrés compris), journal vidé, confirmation exigée
+  const before = (await call('GET', '/api/import/documents')).data;
+  assert.ok(before.imported >= 8, JSON.stringify(before));
+  assert.equal((await call('POST', '/api/import/documents/supprimer', { scope: 'importes', confirm: 'oui' })).status, 400);
+  const purged = (await call('POST', '/api/import/documents/supprimer', { scope: 'importes', confirm: 'supprimer' })).data;
+  assert.equal(purged.deleted, before.imported);
+  const after = (await call('GET', '/api/import/documents')).data;
+  assert.equal(after.imported, 0); assert.equal(after.all, before.all - before.imported);
+  assert.equal((await call('GET', '/api/import/journal')).data.rows.length, 0);
+  assert.ok(!(await call('GET', `/api/suivi/${K.id}`)).data.records.some((x) => x.category === 'sst'), 'SST repris du document retiré');
+  // Réimport possible (plus de doublon)
+  assert.equal((await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data.stored, true);
 
   // Inventaire du matériel existant (Excel)
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Matériel');

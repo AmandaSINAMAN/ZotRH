@@ -1499,8 +1499,11 @@ function createApp(db, opts = {}) {
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
     audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
     const t = d.mime ? { mime: d.mime, ext: MIME_EXT[d.mime] || 'bin' } : fileType(bytes);
-    res.set('Content-Type', t.mime).set('Cache-Control', 'no-store')
-      .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.${t.ext}"`).send(bytes);
+    // Nom d'origine conservé (accents compris) ; à défaut, intitulé + extension
+    const name = d.original_name || `${d.title}.${t.ext}`;
+    const ascii = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w .()-]/g, '_');
+    res.set('Content-Type', t.mime).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff')
+      .set('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`).send(bytes);
   });
 
   // Relance d'un salarié pour un document à signer ou à lire (une fois par jour au plus)
@@ -1888,7 +1891,9 @@ function createApp(db, opts = {}) {
   /** Type réel d'un document du coffre-fort (PDF, ou photo d'un justificatif). */
   const MIME_EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'application/msword': 'doc',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-    'application/vnd.ms-excel': 'xls', 'text/csv': 'csv' };
+    'application/vnd.ms-excel': 'xls', 'text/csv': 'csv', 'application/vnd.oasis.opendocument.text': 'odt', 'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx', 'application/rtf': 'rtf', 'image/heic': 'heic', 'image/webp': 'webp',
+    'image/gif': 'gif', 'image/tiff': 'tif', 'text/plain': 'txt', 'application/vnd.ms-outlook': 'msg', 'message/rfc822': 'eml', 'application/octet-stream': 'bin' };
   function fileType(bytes) {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mime: 'image/jpeg', ext: 'jpg' };
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return { mime: 'image/png', ext: 'png' };
@@ -1935,7 +1940,7 @@ function createApp(db, opts = {}) {
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin });
-  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock });
+  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });

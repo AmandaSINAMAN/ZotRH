@@ -1035,6 +1035,12 @@ async function renderPdfInto(container, blob, title = 'Document') {
   }
 }
 /** Aperçu d'un document dans ZotRH (PDF, image), sans le télécharger ; bouton de téléchargement disponible. */
+/** Nom de fichier annoncé par le serveur (version UTF-8 en priorité, accents compris). */
+function dispName(h) {
+  const u = /filename\*=UTF-8''([^;]+)/i.exec(h || '')?.[1];
+  if (u) { try { return decodeURIComponent(u); } catch { /* mal encodé */ } }
+  return /filename="([^"]+)"/.exec(h || '')?.[1] || null;
+}
 async function previewDoc(url, title = 'Document') {
   const box = document.createElement('div'); box.className = 'overlay viewer';
   box.innerHTML = `<div class="card dialog viewer-d"><div class="row" style="justify-content:space-between"><strong>${esc(title)}</strong>
@@ -1047,7 +1053,7 @@ async function previewDoc(url, title = 'Document') {
   try {
     const r = await fetch(url);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Aperçu impossible');
-    name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || title;
+    name = dispName(r.headers.get('Content-Disposition')) || title;
     const blob = await r.blob(); objUrl = URL.createObjectURL(blob);
     const body = box.querySelector('.viewer-body');
     if (/pdf/.test(blob.type)) await renderPdfInto(body, blob, title);
@@ -1060,7 +1066,7 @@ async function previewDoc(url, title = 'Document') {
 function download(url, fallbackName) {
   return fetch(url).then(async (res) => {
     if (!res.ok) throw new Error((await res.json()).error);
-    const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+    const name = dispName(res.headers.get('Content-Disposition')) || fallbackName;
     const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
   });
 }
@@ -3129,8 +3135,9 @@ async function bulkImportPanel(box, onDone) {
   box.innerHTML = `<div class="dropzone" id="bdz"><strong>Déposez ici les dossiers de vos salariés</strong>
       <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
-      <label class="ghost-file"><input type="file" id="bfiles" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.odt,.ods,.pptx,.rtf,.jpg,.jpeg,.png,.heic,.webp,.gif,.tif,.tiff,.zip" hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
+      <label class="ghost-file"><input type="file" id="bfiles" multiple hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
     <div id="bprog"></div><div id="bres"></div>
+    <details class="small danger-zone" id="breset"><summary><strong>Recommencer l'import</strong> <small class="muted">retirer les documents déjà importés</small></summary><div id="brbox"><p class="muted">Chargement…</p></div></details>
     <details class="small" id="bjour"><summary><strong>Journal des imports</strong> <small class="muted">ce qui a été rangé, ignoré ou refusé, fichier par fichier</small></summary><div id="bjbox"><p class="muted">Chargement…</p></div></details>
     <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
   const results = [];
@@ -3151,9 +3158,17 @@ async function bulkImportPanel(box, onDone) {
   const send = async (f, path, empId) => {
     const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId);
     try {
-      const res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
-      const j = await res.json(); if (!res.ok) throw new Error(j.error);
-      return j;
+      // Coupure réseau ou serveur occupé : jusqu'à 3 nouvelles tentatives avant de signaler le fichier
+      for (let attempt = 0; ; attempt++) {
+        let res = null;
+        try { res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f }); } catch (err) { if (attempt >= 3) throw new Error(`Envoi interrompu (connexion) : ${err.message}`); }
+        if (res && res.status < 500 && res.status !== 429 && res.status !== 408) {
+          const j = await res.json().catch(() => ({ error: `Réponse illisible du serveur (${res.status})` })); if (!res.ok) throw new Error(j.error);
+          return j;
+        }
+        if (attempt >= 3) throw new Error(res ? `Serveur indisponible (${res.status}) : réessayez ce fichier` : 'Envoi interrompu');
+        await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1)));
+      }
     } catch (e) { return { stored: false, filename: f.name, path, reason: e.message }; }
   };
   const run = async (files) => {
@@ -3196,6 +3211,29 @@ async function bulkImportPanel(box, onDone) {
     if ($('#bjtab')) tableFilters($('#bjtab'), { name: 'import-journal', statuses: RES });
   };
   box.querySelector('#bjour').addEventListener('toggle', (ev) => { if (ev.target.open) journal(); });
+  // Remise à zéro : retire les documents importés (ou tous) pour recommencer proprement
+  const reset = async () => {
+    const rb = box.querySelector('#brbox'); if (!rb) return;
+    const c = await api('GET', '/api/import/documents').catch(() => null);
+    if (!c) { rb.innerHTML = '<p class="muted">Indisponible.</p>'; return; }
+    rb.innerHTML = `<p>Le coffre-fort contient <strong>${c.all}</strong> document(s), dont <strong>${c.imported}</strong> repris par l'import${c.signed ? ` et <strong>${c.signed}</strong> signé(s) électroniquement (preuves conservées dans tous les cas)` : ''}.</p>
+      <label class="row" style="gap:6px"><input type="radio" name="brscope" value="importes" checked style="width:auto"> Les documents importés seulement (${c.imported})</label>
+      <label class="row" style="gap:6px"><input type="radio" name="brscope" value="tous" style="width:auto"> Tous les documents du coffre-fort (${c.all - c.signed}), y compris ceux importés avant le journal des imports</label>
+      <p class="muted">Les fiches salariés, le Suivi RH saisi à la main et les paramètres ne sont pas touchés. Le journal des imports est remis à zéro. Cette suppression est définitive.</p>
+      <div class="row"><input id="brconf" placeholder="Tapez SUPPRIMER" style="max-width:220px" autocomplete="off"><button type="button" class="danger" id="brgo" disabled>Supprimer les documents</button></div>`;
+    const conf = rb.querySelector('#brconf'), go = rb.querySelector('#brgo');
+    conf.addEventListener('input', () => { go.disabled = conf.value.trim().toUpperCase() !== 'SUPPRIMER'; });
+    go.addEventListener('click', async () => {
+      const scope = rb.querySelector('[name="brscope"]:checked').value;
+      go.disabled = true;
+      try {
+        const r = await api('POST', '/api/import/documents/supprimer', { scope, confirm: conf.value });
+        toast(`${r.deleted} document(s) supprimé(s)${r.kept_signed ? ` ; ${r.kept_signed} document(s) signé(s) conservé(s)` : ''}. Vous pouvez relancer l'import.`);
+        results.length = 0; render(); reset(); journal();
+      } catch (e) { toast(e.message); go.disabled = false; }
+    });
+  };
+  box.querySelector('#breset').addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
   box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
   box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));
   // Glisser-déposer de dossiers : parcours des sous-dossiers

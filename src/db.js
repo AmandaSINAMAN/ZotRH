@@ -811,6 +811,9 @@ function migrate(db) {
   if (!dcols.has('action')) db.exec("ALTER TABLE documents ADD COLUMN action TEXT CHECK (action IN ('ack','sign'))");
   if (!dcols.has('action_done_at')) db.exec('ALTER TABLE documents ADD COLUMN action_done_at TEXT');
   if (!dcols.has('action_proof')) db.exec('ALTER TABLE documents ADD COLUMN action_proof TEXT');
+  // Nom d'origine du fichier (conservé tel quel, accents compris) et marque des documents repris par import
+  if (!dcols.has('original_name')) db.exec('ALTER TABLE documents ADD COLUMN original_name TEXT');
+  if (!dcols.has('imported')) db.exec('ALTER TABLE documents ADD COLUMN imported INTEGER NOT NULL DEFAULT 0');
 }
 
 module.exports = { openDb };

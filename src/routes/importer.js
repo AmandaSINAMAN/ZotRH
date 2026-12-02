@@ -6,6 +6,7 @@
 const express = require('express');
 const JSZip = require('jszip');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const ExcelJS = require('exceljs');
 const { norm, extractPages } = require('../lib/payslips');
 
@@ -94,7 +95,7 @@ const pick = (row, field) => {
 };
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord, tools, clock } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord, tools, clock, vaultPath } = ctx;
   const plans = new Map();
   const purge = () => { const now = Date.now(); for (const [k, p] of plans) if (now - p.at > PLAN_TTL_MS) plans.delete(k); };
 
@@ -317,6 +318,7 @@ function register(app, ctx) {
     const period = pm ? `${pm[1]}-${pm[2]}` : null;
     const title = filename.replace(/\.pdf$/i, '').slice(0, 120) || 'Document importé';
     const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false });
+    q.run('UPDATE documents SET original_name = ?, imported = 1 WHERE id = ?', filename.normalize('NFC'), id);
     const filled = await fillFromDocument(emp, kind, buf, low);
     audit(req, 'import.document', { employee_id: emp.id, kind, method, filled: filled.length });
     res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method, filled });
@@ -329,10 +331,12 @@ function register(app, ctx) {
     doc: 'application/msword', xls: 'application/vnd.ms-excel', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', csv: 'text/csv',
     odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     rtf: 'application/rtf', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', tif: 'image/tiff', tiff: 'image/tiff' };
+  const BLOCKED = ['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'js', 'vbs', 'ps1', 'sh', 'lnk', 'jar', 'app', 'dll', 'url', 'webloc'];
   /** Type réel d'un fichier (contenu d'abord, extension ensuite pour les formats Office). */
   function detectType(buf, filename) {
     const ext = (/\.([a-z0-9]{2,5})$/i.exec(filename) || [])[1]?.toLowerCase();
-    if (buf.subarray(0, 5).toString() === '%PDF-') return 'application/pdf';
+    // PDF : l'en-tête peut être précédé de quelques octets (certains scanners)
+    if (buf.subarray(0, 1024).includes('%PDF-')) return 'application/pdf';
     if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
     if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
     if (buf[0] === 0x50 && buf[1] === 0x4b && ['docx', 'xlsx', 'odt', 'ods', 'pptx'].includes(ext)) return TYPES[ext];
@@ -343,7 +347,12 @@ function register(app, ctx) {
     if (buf.subarray(0, 5).toString() === '{\\rtf') return TYPES.rtf;
     if (buf[0] === 0xd0 && buf[1] === 0xcf && ['doc', 'xls'].includes(ext)) return TYPES[ext];
     if (ext === 'csv') return TYPES.csv;
-    return null;
+    if (ext === 'txt') return 'text/plain';
+    if (ext === 'msg') return 'application/vnd.ms-outlook';
+    if (ext === 'eml') return 'message/rfc822';
+    // Programmes et raccourcis : refusés. Tout autre fichier est conservé tel quel (téléchargeable).
+    if (ext && BLOCKED.includes(ext)) return null;
+    return 'application/octet-stream';
   }
   /** Salarié reconnu dans un texte (nom de dossier ou de fichier). */
   function matchEmployee(emps, text) {
@@ -357,6 +366,9 @@ function register(app, ctx) {
     if (byName.length === 1) return { emp: byName[0], method: 'nom et prénom' };
     const byLast = emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name));
     if (byLast.length === 1) return { emp: byLast[0], method: 'nom' };
+    // Prénom seul (dossier « Amanda ») : seulement s'il n'appartient qu'à un salarié
+    const byFirst = emps.filter((e) => norm(e.first_name).length > 2 && has(e.first_name));
+    if (byFirst.length === 1 && emps.filter((e) => norm(e.first_name) === norm(byFirst[0].first_name)).length === 1) return { emp: byFirst[0], method: 'prénom' };
     return null;
   }
   async function textOf(buf, mime) {
@@ -389,7 +401,7 @@ function register(app, ctx) {
   /** Traite un fichier (rangement, doublons, informations lues). Renvoie le résultat sans lever d'erreur métier. */
   async function processFile(req, buf, filename, relPath, opts = {}) {
       const mime = detectType(buf, filename);
-      if (!mime) return ({ stored: false, filename, reason: 'Format non pris en charge (PDF, Word, Excel, photo JPEG ou PNG)' });
+      if (!mime) return ({ stored: false, filename, path: relPath, reason: 'Format refusé : programme ou raccourci (les documents de tout format sont acceptés)' });
       const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
       // Dossiers du chemin, du plus profond au plus haut, puis nom du fichier
       const dirs = relPath.split('/').slice(0, -1);
@@ -409,8 +421,11 @@ function register(app, ctx) {
       const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
       // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
       const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
-      const id = storeDocument(req, emp.id, kind, pm ? `${pm[1]}-${pm[2]}` : null, clean.slice(0, 120) || 'Document importé', buf, { notify: false }); // reprise d'historique : pas de notification
-      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder) WHERE id = ?', mime, sub, id);
+      // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
+      const original = filename.normalize('NFC');
+      const title = original.replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 200) || 'Document importé';
+      const id = storeDocument(req, emp.id, kind, pm ? `${pm[1]}-${pm[2]}` : null, title, buf, { notify: false }); // reprise d'historique : pas de notification
+      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, original.slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
       // Informations lues dans le contenu : classification, formation SST, entretien professionnel
       const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
@@ -440,23 +455,58 @@ function register(app, ctx) {
     req.user.company_id, batch, String(r.filename || '').slice(0, 200), String(r.path || '').slice(0, 500), size || null,
     r.stored ? 'range' : r.duplicate ? 'doublon' : /non reconnu/.test(r.reason || '') ? 'a_rattacher' : /Format/.test(r.reason || '') ? 'refuse' : 'erreur', r.reason || null, r.employee_id || null, r.document_id || null, req.user.id);
 
+  /**
+   * Remise à zéro des documents importés (pour recommencer une reprise) : retire du coffre-fort
+   * les documents repris par import, ou tous les documents si demandé. Les documents signés
+   * électroniquement sont des preuves et restent en place. Confirmation écrite obligatoire.
+   */
+  app.get('/api/import/documents', auth, role('admin'), (req, res) => {
+    const c = req.user.company_id;
+    res.json({
+      imported: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))', c, c).n,
+      all: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', c).n,
+      signed: q.get("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL", c).n,
+    });
+  });
+  app.post('/api/import/documents/supprimer', auth, role('admin'), express.json(), (req, res) => {
+    const c = req.user.company_id;
+    if (String(req.body?.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') throw bad('Tapez SUPPRIMER pour confirmer');
+    const scope = req.body?.scope === 'tous' ? 'tous' : 'importes';
+    const docs = q.all(`SELECT id, storage_key, employee_id FROM documents WHERE company_id = ? AND NOT (action = 'sign' AND action_done_at IS NOT NULL)
+      ${scope === 'tous' ? '' : 'AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))'}`, ...(scope === 'tous' ? [c] : [c, c]));
+    const kept = q.get("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL", c).n;
+    db.exec('BEGIN');
+    try {
+      for (const d of docs) {
+        // Lignes du Suivi RH créées par l'import à partir de ce document (SST, entretien) : retirées avec lui
+        q.run("DELETE FROM employee_records WHERE document_id = ? AND ((kind = 'training' AND category = 'sst') OR (kind = 'interview' AND category = 'professionnel'))", d.id);
+        q.run('DELETE FROM documents WHERE id = ?', d.id);
+      }
+      if (req.body?.journal !== false) q.run('DELETE FROM import_log WHERE company_id = ?', c);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    for (const d of docs) { try { fs.rmSync(vaultPath(d.storage_key), { force: true }); } catch { /* fichier déjà absent */ } }
+    audit(req, 'import.purge', { scope, deleted: docs.length, kept_signed: kept });
+    res.json({ deleted: docs.length, kept_signed: scope === 'tous' ? kept : 0 });
+  });
+
   app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {
     try {
       const buf = req.body;
       if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
-      const filename = String(req.query.filename || '').slice(0, 200) || 'document';
-      const relPath = String(req.query.path || '').replace(/\\/g, '/').slice(0, 500);
+      const filename = String(req.query.filename || '').normalize('NFC').slice(0, 250) || 'document';
+      const relPath = String(req.query.path || '').normalize('NFC').replace(/\\/g, '/').slice(0, 1000);
       const batch = String(req.query.batch || '').slice(0, 40) || new Date().toISOString().slice(0, 16);
       const opts = { employee_id: req.query.employee_id, kind: req.query.kind };
       // Archive ZIP : chaque fichier est traité comme s'il était dans un dossier
       if (buf[0] === 0x50 && buf[1] === 0x4b && /\.zip$/i.test(filename)) {
-        let zip; try { zip = await JSZip.loadAsync(buf); } catch { throw bad('Archive ZIP illisible'); }
+        let zip; try { zip = await JSZip.loadAsync(buf, { decodeFileName: zipName }); } catch { throw bad('Archive ZIP illisible'); }
         const base = relPath.split('/').slice(0, -1).concat(filename.replace(/\.zip$/i, '')).filter(Boolean).join('/');
         const results = [];
         for (const entry of Object.values(zip.files).slice(0, 2000)) {
           if (entry.dir || /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)/i.test(entry.name)) continue;
           const b = await entry.async('nodebuffer');
-          const name = entry.name.split('/').pop();
+          const name = entry.name.split('/').pop().normalize('NFC');
           const r = b.length > 20 * 1024 * 1024 ? { stored: false, filename: name, path: `${base}/${entry.name}`, reason: 'Fichier trop volumineux (20 Mo maximum)' } : await processFile(req, b, name, `${base}/${entry.name}`, opts);
           logResult(req, batch, r, b.length); results.push(r);
         }
@@ -470,4 +520,14 @@ function register(app, ctx) {
   });
 }
 
-module.exports = { register, splitName, toDate };
+/** Nom d'un fichier dans un ZIP : UTF-8 si valide, sinon page de code DOS (CP850, archives Windows). */
+const CP850 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u00ad±‗¾¶§÷¸°¨·¹³²■\u00a0';
+function zipName(bytes) {
+  const b = Buffer.from(bytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { /* pas de l'UTF-8 */ }
+  let out = '';
+  for (const x of b) out += x < 128 ? String.fromCharCode(x) : CP850[x - 128];
+  return out;
+}
+
+module.exports = { register, splitName, toDate, zipName };
