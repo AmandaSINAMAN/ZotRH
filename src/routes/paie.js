@@ -10,6 +10,7 @@ const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
 const CP = require('../lib/conges');
 const LOD = require('../lib/lodeom');
+const TS = require('../lib/taxesalaires');
 const arrets = require('./arrets');
 const { IJ_NET_RATE } = require('../lib/arrets');
 
@@ -91,10 +92,26 @@ function register(app, ctx) {
     AND COALESCE(hors_effectif, 0) = 0 AND contract_type NOT IN ('APPRENTISSAGE', 'STAGE')`, companyId).n;
   const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
 
+  /** Établissement du salarié pour le versement mobilité : son site, sinon le seul site de l'entreprise. */
+  function vmSite(c, e) {
+    const s = e.site_id && q.get('SELECT commune_insee, vm_rate FROM sites WHERE id = ?', e.site_id);
+    if (s) return s;
+    const all = q.all('SELECT commune_insee, vm_rate FROM sites WHERE company_id = ?', c.id);
+    return all.length === 1 ? all[0] : null;
+  }
+
   async function compute(c, e, period, vars) {
     const headcount = headcountOf(c.id);
-    const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate };
-    return computePayslip({ period, company: { ...c, headcount }, employee, vars });
+    const site = vmSite(c, e);
+    const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate, vm_rate: site?.vm_rate ?? null, vm_insee: site?.commune_insee ?? null };
+    const slip = await computePayslip({ period, company: { ...c, headcount }, employee, vars });
+    // 11 salariés ou plus : le versement mobilité est dû ; taux non renseigné = oubli probable
+    // Taxe sur les salaires (employeur sans TVA ou partiellement) : provision du mois, comptée dans le coût employeur
+    const ts = TS.monthly(c, slip, e);
+    if (ts) { slip.totals.taxe_salaires = ts.amount; slip.totals.employer_cost = Math.round((slip.totals.employer_cost + ts.amount) * 100) / 100; slip.taxe_salaires = ts; }
+    if (!c.tva_regime) slip.warnings.push("Taxe sur les salaires : indiquez si l'entreprise facture de la TVA (Bulletins de paie › Paramètres de paie). Un organisme de formation exonéré de TVA y est en principe soumis.");
+    if (headcount >= 11 && (site?.vm_rate == null)) slip.warnings.push("Versement mobilité : 11 salariés ou plus, taux de l'établissement non renseigné (Paramètres › Sites). Presque toute La Réunion est concernée.");
+    return slip;
   }
 
   async function upsert(c, e, period, vars) {
@@ -137,6 +154,10 @@ function register(app, ctx) {
     const trv = b.tr_value_euros !== undefined ? (b.tr_value_euros === '' || b.tr_value_euros === null ? null : Math.round(Number(String(b.tr_value_euros).replace(',', '.')) * 100)) : c.tr_value_cents;
     if (trv != null && !(trv > 0 && trv <= 5000)) throw bad('Valeur du titre-restaurant invalide');
     q.run('UPDATE companies SET tr_value_cents = ?, tr_employer_pct = ?, km_rate = ? WHERE id = ?', trv, num('tr_employer_pct', 50, 60), num('km_rate', 0, 5), c.id);
+    if (b.tva_regime !== undefined) {
+      if (b.tva_regime && !['assujetti', 'non', 'partiel'].includes(b.tva_regime)) throw bad('Régime de TVA inconnu');
+      q.run('UPDATE companies SET tva_regime = ?, tva_ratio = ? WHERE id = ?', b.tva_regime || null, b.tva_regime === 'partiel' ? num('tva_ratio', 0, 100) : null, c.id);
+    }
     audit(req, 'paie.settings', { payroll_live: b.payroll_live });
     res.json(settingsOut(company(c.id)));
   });
@@ -145,6 +166,7 @@ function register(app, ctx) {
     mutuelle_employer_pct: c.mutuelle_employer_pct, prev_employer_pct: c.prev_employer_pct, prev_employee_pct: c.prev_employee_pct,
     prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
     tr_value_euros: c.tr_value_cents != null ? c.tr_value_cents / 100 : null, tr_employer_pct: c.tr_employer_pct, km_rate: c.km_rate,
+    tva_regime: c.tva_regime || null, tva_ratio: c.tva_ratio ?? null,
   });
   app.get('/api/paie/settings', auth, role('admin'), (req, res) => res.json(settingsOut(company(req.user.company_id))));
 
@@ -328,6 +350,19 @@ function register(app, ctx) {
   function autoUpdateStatus() {
     try { return JSON.parse(require('node:fs').readFileSync(process.env.ZOTRH_UPDATE_STATUS || '/var/lib/zotrh/maj-auto.json', 'utf8')); } catch { return null; }
   }
+
+  /** Taxe sur les salaires de l'année : provisions mois par mois, franchise et décote. */
+  app.get('/api/taxe-salaires/:year', auth, role('admin'), (req, res) => {
+    const y = String(req.params.year);
+    if (!/^\d{4}$/.test(y)) throw bad('Année invalide');
+    const c = company(req.user.company_id);
+    const months = q.all("SELECT period, data FROM payslips WHERE company_id = ? AND period BETWEEN ? AND ? ORDER BY period", c.id, `${y}-01`, `${y}-12`)
+      .reduce((acc, p) => { const d = JSON.parse(p.data); acc[p.period] = Math.round(((acc[p.period] || 0) + (d.totals?.taxe_salaires || 0)) * 100) / 100; return acc; }, {});
+    const total = Object.values(months).reduce((a, b) => a + b, 0);
+    const prev = q.all("SELECT data FROM payslips WHERE company_id = ? AND period BETWEEN ? AND ?", c.id, `${Number(y) - 1}-01`, `${Number(y) - 1}-12`)
+      .reduce((a, p) => a + (JSON.parse(p.data).totals?.taxe_salaires || 0), 0);
+    res.json({ year: y, regime: c.tva_regime || null, ratio: TS.ratioOf(c), rate: TS.RATE_DOM, months, ...TS.annual(total), rhythm: TS.rhythm(prev), prev_year: Math.round(prev * 100) / 100 });
+  });
 
   // ---------- Contrôle LODEOM ----------
   const URSSAF_API = 'https://mon-entreprise.urssaf.fr/api/v1/evaluate';

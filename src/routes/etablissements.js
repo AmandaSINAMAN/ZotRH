@@ -1,4 +1,5 @@
 'use strict';
+const Communes = require('../lib/communes');
 // Établissements de l'entreprise retrouvés automatiquement à partir du SIREN, dans l'annuaire officiel
 // des entreprises de l'État (recherche-entreprises.api.gouv.fr : données INSEE / Sirene, gratuites, sans clé).
 // Seuls les établissements ouverts du même SIREN sont proposés ; l'administrateur choisit ceux à ajouter.
@@ -90,8 +91,8 @@ function register(app, ctx) {
         if (q.get('SELECT 1 FROM sites WHERE company_id = ? AND siret = ?', req.user.company_id, e.siret)) { skipped.push(e.siret); continue; }
         const pos = e.lat != null && e.lng != null ? { lat: e.lat, lng: e.lng } : await geocode(e.address);
         if (!pos) { skipped.push(e.siret); continue; }
-        q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m, siret) VALUES (?,?,?,?,?,?,?)',
-          req.user.company_id, e.name.slice(0, 80), e.address || null, pos.lat, pos.lng, 150, e.siret);
+        q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m, siret, commune_insee) VALUES (?,?,?,?,?,?,?,?)',
+          req.user.company_id, e.name.slice(0, 80), e.address || null, pos.lat, pos.lng, 150, e.siret, Communes.fromAddress(e.address)?.insee || null);
         created.push(e.siret);
       }
       audit(req, 'sites.import', { siren: found.siren, created: created.length });

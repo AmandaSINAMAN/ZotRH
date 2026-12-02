@@ -2879,6 +2879,8 @@ async function viewPaie(v) {
       <label>Part patronale des titres-restaurant (%)<input type="number" name="tr_employer_pct" min="50" max="60" step="0.1" value="${st.tr_employer_pct ?? ''}" data-allow-empty="1" placeholder="50 à 60"></label>
       <label>Indemnité kilométrique (€ par km)<input name="km_rate" inputmode="decimal" value="${st.km_rate ?? ''}" data-allow-empty="1" placeholder="selon le barème fiscal, ex. 0,636"></label>
       <label>Taux accidents du travail (%)<input type="number" step="0.01" name="at_rate" value="${st.at_rate ?? ''}" data-allow-empty="1"></label>
+      <label>L'entreprise facture-t-elle de la TVA ?<select name="tva_regime" id="tvareg"><option value="">— À préciser —</option>${[['assujetti', 'Oui, sur toute son activité'], ['non', 'Non (ex. formation exonérée, association) : taxe sur les salaires'], ['partiel', 'En partie : taxe sur les salaires au prorata']].map(([k, l]) => `<option value="${k}" ${st.tva_regime === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label id="tvarat" ${st.tva_regime === 'partiel' ? '' : 'hidden'}>Part du chiffre d'affaires soumise à la TVA (%)<input type="number" step="0.1" min="0" max="100" name="tva_ratio" value="${st.tva_ratio ?? ''}" data-allow-empty="1" placeholder="rapport d'assujettissement"></label>
       <label>Barème LODEOM<select name="lodeom_bareme">${[['', 'Aucun (réduction générale)'], ['compétitivité', 'Compétitivité'], ['compétitivité renforcée', 'Compétitivité renforcée'], ['innovation et croissance', 'Innovation et croissance']].map(([k, l]) => `<option value="${k}" ${k === (st.lodeom_bareme || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Complémentaire santé : cotisation totale (€/mois)<input name="mutuelle_euros" inputmode="decimal" value="${st.mutuelle_euros ?? ''}" data-allow-empty="1"></label>
       <label>Part employeur de la mutuelle (%)<input type="number" step="1" min="50" max="100" name="mutuelle_employer_pct" value="${st.mutuelle_employer_pct}"></label>
@@ -2931,6 +2933,14 @@ async function viewPaie(v) {
       $('#pasgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/pas/import/${p.token}/apply`); toast(`${x.updated} taux mis à jour`); $('#pasres').innerHTML = ''; } catch (e) { toast(e.message); } });
     } catch (e) { toast(e.message); } finally { ev.target.value = ''; }
   });
+  $('#tvareg').addEventListener('change', (e) => { $('#tvarat').hidden = e.target.value !== 'partiel'; });
+  if (st.tva_regime && st.tva_regime !== 'assujetti') api('GET', `/api/taxe-salaires/${period.slice(0, 4)}`).then((t) => {
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = `<h2>Taxe sur les salaires ${t.year}</h2>
+      <p class="small">Taux La Réunion : <strong>${num(t.rate)} %</strong>${t.ratio < 1 ? ` sur ${num(Math.round(t.ratio * 1000) / 10)} % des rémunérations` : ''}. Cumul des mois calculés : <strong>${euros(Math.round(t.gross * 100))}</strong> · à payer sur l'année : <strong>${euros(Math.round(t.due * 100))}</strong>${t.note ? ` <small class="muted">(${esc(t.note)})</small>` : ''}.</p>
+      <p class="small muted">Déclarée et payée aux impôts (espace professionnel impots.gouv, formulaires 2501 et 2502), pas à l'Urssaf. Rythme selon la taxe de l'année précédente : ${t.rhythm}. Les apprentis sont exonérés. Faites confirmer votre situation par votre centre des impôts.</p>`;
+    $('#lodcard').after(card);
+  }).catch(() => {});
   onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.');
     if (d.km_rate) d.km_rate = String(d.km_rate).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
 }
@@ -3056,7 +3066,9 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
 }
 
 // ---------------- Paramètres ----------------
+let COMMUNES_RE = null;
 async function viewSettings(v) {
+  if (!COMMUNES_RE) COMMUNES_RE = await api('GET', '/api/communes').catch(() => []);
   const sites = await api('GET', '/api/sites');
   const c = ME.company;
   v.innerHTML = `<h1>Paramètres</h1>
@@ -3144,6 +3156,12 @@ async function viewSettings(v) {
         <p class="small muted" style="margin:0 0 8px">Exemple : Léa travaille au site Nord. Un jour, elle badge au site Sud (réunion, remplacement…). Que fait ZotRH ? Choisissez ici la règle donnée aux nouveaux salariés ; pour chaque personne, ajustez-la dans « Règles par salarié » (colonne « Badgeage sur un autre site »).</p>
         ${[['own', 'Le badgeage est bloqué : chacun badge uniquement sur son ou ses sites'], ['validate', 'Le badgeage passe, et le responsable est prévenu pour vérifier'], ['all', 'Le badgeage passe librement, quel que soit le site']].map(([k, l]) => `<label class="mcase"><input type="radio" name="posite" value="${k}" ${(c.punch_other_site || 'own') === k ? 'checked' : ''}><span><strong>${l}</strong></span></label>`).join('')}</fieldset>
       <p class="small muted">Un salarié peut être rattaché à plusieurs sites (bouton « Salariés rattachés »). Sans aucun rattachement, il peut badger sur tous les sites. Un rendez-vous planifié hors site reste toujours accepté.</p>
+      <h3>Versement mobilité</h3>
+      <p class="small muted" style="margin-top:0">Dû à partir de 11 salariés, selon l'intercommunalité de chaque établissement (presque toute La Réunion). Le taux en vigueur se trouve sur urssaf.fr › « Versement mobilité » (recherche par commune) : ZotRH ne l'invente pas.</p>
+      <div id="vmbox">${sites.map((s) => `<div class="row vmrow" data-vm="${s.id}"><strong style="min-width:140px">${esc(s.name)}</strong>
+        <select data-vmc style="width:auto;flex:1"><option value="">— Commune —</option>${(COMMUNES_RE || []).map((c) => `<option value="${c.insee}" ${c.insee === (s.commune_insee || s.commune_suggest) ? 'selected' : ''}>${esc(c.name)} · ${esc(c.aom_label)}</option>`).join('')}</select>
+        <label class="row small" style="margin:0">taux<input data-vmr inputmode="decimal" value="${s.vm_rate ?? ''}" placeholder="%" style="width:80px"> %</label>
+        <button type="button" class="ghost small" data-vmsave>Enregistrer</button>${!s.commune_insee && s.commune_suggest ? '<small class="muted" style="flex-basis:100%">commune trouvée dans l\'adresse : vérifiez et enregistrez</small>' : ''}</div>`).join('') || '<p class="muted small">Ajoutez d\'abord vos sites.</p>'}</div>
       <h2>Ajouter un site</h2><form id="sf"><div class="grid">
         <label>Nom<input name="name" required placeholder="Site Nord"></label>
         <label style="grid-column:1/-1">Adresse<span class="row" style="flex-wrap:nowrap"><input name="address" id="saddr" placeholder="ex. 12 rue Juliette Dodu, Saint-Denis" style="flex:1"><button type="button" class="ghost" id="sfind">Trouver</button></span></label>
@@ -3264,6 +3282,10 @@ async function viewSettings(v) {
       const ids = [...box.querySelectorAll('input[type=checkbox]:checked')].map((x) => Number(x.value));
       try { await api('PUT', `/api/sites/${b.dataset.semp}/employees`, { employee_ids: ids }); toast('Rattachements enregistrés'); box.innerHTML = ''; } catch (e) { toast(e.message); }
     });
+  }));
+  v.querySelectorAll('[data-vmsave]').forEach((b) => b.addEventListener('click', async () => {
+    const row = b.closest('[data-vm]');
+    try { await api('PUT', `/api/sites/${row.dataset.vm}/vm`, { commune_insee: row.querySelector('[data-vmc]').value, vm_rate: row.querySelector('[data-vmr]').value }); toast('Versement mobilité enregistré : recalculez la paie du mois'); } catch (e) { toast(e.message); }
   }));
   onSubmit($('#sf'), async (d) => { await api('POST', '/api/sites', { ...d, lat: Number(d.lat), lng: Number(d.lng) }); toast('Site ajouté'); router(); });
   const findAddr = async () => {

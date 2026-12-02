@@ -161,7 +161,8 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
   // ---------- Individus ----------
   const indiv = [];
   const agg = { plaf_sal: 0, deplaf_sal: 0, app_exempt: 0, csg: 0, fnal: 0, dialogue: 0, reduction: 0, complement: 0, chomage: 0, ags: 0, formation: 0, stage: 0,
-    urssaf: 0, retraite: 0, mutuelle: 0, prevoyance: 0, pas: 0, people: 0 };
+    urssaf: 0, retraite: 0, mutuelle: 0, prevoyance: 0, pas: 0, people: 0, vm: {} };
+  let warnedVm = false;
   let warnedArret = false;
   for (const { employee: e, slip, siret, identity, arrets } of items) {
     const who = `${e.first_name} ${e.last_name}`;
@@ -270,6 +271,13 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
     // Contribution solidarité autonomie : pour un apprenti, calculée sur la part exonérée (pratique constatée)
     cot('068', brut, (d.apprentice ? ex : brut) * 0.003, 0.30);
     cot('074', brut, brut * (d.af_rate || 3.45) / 100, d.af_rate || 3.45);
+    // Versement mobilité (11 salariés ou plus, établissement situé dans une intercommunalité qui l'a instauré)
+    if (d.vm > 0) {
+      cot('081', brut, d.vm, d.vm_rate);
+      const k = d.vm_insee || '';
+      agg.vm[k] = agg.vm[k] || { base: 0, rate: d.vm_rate }; agg.vm[k].base += brut;
+      if (!warnedVm) { warnings.push('Versement mobilité déclaré (cotisation 081 et bordereau CTP 900 par commune) : contrôlez la DSN avec DSN-VAL avant le dépôt.'); warnedVm = true; }
+    }
     cot('075', brut, brut * 0.07, 7.00);
     if (ex) cot('076', ex, ex * 0.0211, 2.11);
     if (rest > 0) cot('076', rest, rest * 0.0251, 2.51);
@@ -341,6 +349,10 @@ function buildDsn({ ref, company, period, items, test = true, contact = {}, numb
   ctp('260', '920', agg.csg, null, null); ctp('332', '921', agg.fnal, null, null); ctp('027', '920', agg.dialogue, null, null);
   if (agg.reduction) ctp('462', '921', null, null, r2(agg.reduction));
   ctp('635', '920', agg.complement, null, null); ctp('423', '920', agg.app_exempt, null, null);
+  for (const [insee, x] of Object.entries(agg.vm)) {
+    add('S21.G00.23.001', '900'); add('S21.G00.23.002', '920'); add('S21.G00.23.003', amt(x.rate)); add('S21.G00.23.004', amt(Math.round(x.base)));
+    if (insee) add('S21.G00.23.006', insee);
+  }
   ctp('430', '920', agg.stage, null, null); ctp('772', '920', agg.chomage, null, null); ctp('937', '920', agg.ags, null, null); ctp('971', '920', agg.formation, null, null);
 
   for (const L of indiv) out.push(...L);

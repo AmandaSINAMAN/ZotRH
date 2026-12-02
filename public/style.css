@@ -701,3 +701,4 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .frais-list { display: flex; flex-direction: column; gap: 8px; } .frais-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 .updbar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 60; display: flex; gap: 12px; align-items: center; padding: 10px 12px 10px 16px; border-radius: 12px; background: var(--bordeaux, #6e1b2c); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.2); max-width: calc(100% - 32px); }
 .updbar button { background: #fff; color: var(--bordeaux, #6e1b2c); border: 0; }
+.vmrow { gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }

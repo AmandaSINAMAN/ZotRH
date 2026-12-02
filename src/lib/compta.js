@@ -7,7 +7,7 @@
 
 const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 
-const ORGS = { urssaf: 'Urssaf', retraite: 'Retraite complémentaire (Agirc-Arrco)', mutuelle: 'Mutuelle (complémentaire santé)', prevoyance: 'Prévoyance', pas: 'Impôt : prélèvement à la source (DGFiP)' };
+const ORGS = { urssaf: 'Urssaf', retraite: 'Retraite complémentaire (Agirc-Arrco)', mutuelle: 'Mutuelle (complémentaire santé)', prevoyance: 'Prévoyance', pas: 'Impôt : prélèvement à la source (DGFiP)', ts: 'Taxe sur les salaires (impôts, formulaire 2501)' };
 
 const DEFAULT_ACCOUNTS = {
   salaires: { account: '641100', label: 'Salaires, appointements' },
@@ -16,6 +16,8 @@ const DEFAULT_ACCOUNTS = {
   charges_mutuelle: { account: '645200', label: 'Cotisations aux mutuelles' },
   charges_prevoyance: { account: '645800', label: 'Cotisations aux autres organismes sociaux (prévoyance)' },
   frais: { account: '625100', label: 'Frais remboursés aux salariés' },
+  charges_ts: { account: '631100', label: 'Taxe sur les salaires' },
+  ts: { account: '447000', label: 'Autres impôts, taxes : taxe sur les salaires' },
   ijss: { account: '438700', label: 'Organismes sociaux : IJSS à recevoir (subrogation)' },
   urssaf: { account: '431000', label: 'Sécurité sociale (Urssaf)' },
   retraite: { account: '437100', label: 'Caisses de retraite' },
@@ -60,6 +62,7 @@ function slipByOrg(slip) {
     out[o].employee += l.employee || 0; out[o].employer += l.employer || 0;
   }
   out.pas.employee = slip.totals?.pas || 0;
+  out.ts.employer = slip.totals?.taxe_salaires || 0;
   for (const k of Object.keys(out)) { out[k].employee = r2(out[k].employee); out[k].employer = r2(out[k].employer); }
   return out;
 }
@@ -107,6 +110,8 @@ function entries(slips, accounts, period) {
   push('charges_mutuelle', `Charges patronales mutuelle ${m}`, org.mutuelle.employer, 0);
   push('charges_prevoyance', `Charges patronales prévoyance ${m}`, org.prevoyance.employer, 0);
   push('frais', `Frais remboursés ${m}`, sums.frais, 0);
+  push('charges_ts', `Taxe sur les salaires ${m}`, org.ts.employer, 0);
+  push('ts', `Taxe sur les salaires ${m}`, 0, org.ts.employer);
   push('ijss', `IJSS reçues par subrogation ${m}`, sums.ijss, 0);
   push('urssaf', `Cotisations Urssaf ${m}`, 0, org.urssaf.employee + org.urssaf.employer);
   push('retraite', `Cotisations retraite complémentaire ${m}`, 0, org.retraite.employee + org.retraite.employer);

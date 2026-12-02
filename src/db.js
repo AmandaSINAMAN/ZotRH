@@ -687,6 +687,8 @@ function migrate(db) {
   add('employees', 'exit_notes', 'TEXT');
   add('companies', 'tools', 'TEXT'); // outils dont on suit les accès (JSON)
   add('sites', 'siret', 'TEXT');
+  add('sites', 'commune_insee', 'TEXT'); // commune de l'établissement (code INSEE) : versement mobilité
+  add('sites', 'vm_rate', 'REAL'); // taux du versement mobilité en vigueur (%)
   // Multi-sociétés : groupe de sociétés, société active de la session
   add('companies', 'group_id', 'INTEGER REFERENCES groups(id) ON DELETE SET NULL');
   add('companies', 'region', 'TEXT'); // secteur de gestion (ex. Réunion, France)
@@ -747,6 +749,8 @@ function migrate(db) {
   add('users', 'totp_last_step', 'INTEGER');
   add('users', 'totp_recovery', 'TEXT'); // empreintes des codes de secours (JSON)
   add('companies', 'require_2fa', 'INTEGER NOT NULL DEFAULT 0'); // double authentification obligatoire pour les administrateurs
+  add('companies', 'tva_regime', 'TEXT'); // TVA : assujetti / non (taxe sur les salaires) / partiel
+  add('companies', 'tva_ratio', 'REAL'); // rapport d'assujettissement à la TVA (%) si partiel
   add('companies', 'lodeom_info', 'TEXT'); // questionnaire LODEOM : secteur, chiffre d'affaires, obligations à jour (JSON)
   add('companies', 'accounting_map', 'TEXT'); // numéros de comptes du journal de paie propres à l'entreprise (JSON)
   add('companies', 'contacts_info', 'TEXT'); // contacts utiles : services masqués et contacts de l'entreprise (JSON, chiffré)

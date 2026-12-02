@@ -42,6 +42,7 @@ const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
 const securite = require('./routes/securite');
+const Communes = require('./lib/communes');
 const frais = require('./routes/frais');
 const pushRoutes = require('./routes/push');
 const { distanceMeters } = require('./lib/geo');
@@ -338,7 +339,23 @@ function createApp(db, opts = {}) {
   // ---------- Sites ----------
   app.get('/api/sites', auth, (req, res) => {
     // La clé de signature des QR codes ne quitte jamais le serveur (sinon on pourrait fabriquer un faux QR de pointeuse)
-    res.json(q.all('SELECT * FROM sites WHERE company_id = ? ORDER BY name', req.user.company_id).map(({ qr_secret, ...x }) => ({ ...x, qr_enabled: Boolean(qr_secret) })));
+    res.json(q.all('SELECT * FROM sites WHERE company_id = ? ORDER BY name', req.user.company_id).map(({ qr_secret, ...x }) => ({ ...x, qr_enabled: Boolean(qr_secret),
+      commune: x.commune_insee ? Communes.byInsee[x.commune_insee]?.name : null, aom: x.commune_insee ? Communes.byInsee[x.commune_insee]?.aom_label : null,
+      commune_suggest: x.commune_insee ? null : (Communes.fromAddress(x.address) || Communes.fromAddress(x.name))?.insee || null })));
+  });
+  app.get('/api/communes', auth, (req, res) => res.json(Communes.COMMUNES));
+  /** Commune de l'établissement et taux du versement mobilité en vigueur. */
+  app.put('/api/sites/:id/vm', auth, role('admin'), (req, res) => {
+    const site = q.get('SELECT * FROM sites WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!site) throw new HttpError(404, 'Site introuvable');
+    const b = req.body || {};
+    const insee = b.commune_insee ? String(b.commune_insee) : null;
+    if (insee && !Communes.byInsee[insee]) throw bad('Commune inconnue');
+    const vm = b.vm_rate === undefined || b.vm_rate === '' || b.vm_rate === null ? null : Number(String(b.vm_rate).replace(',', '.'));
+    if (vm != null && !(vm >= 0 && vm <= 3.2)) throw bad('Taux du versement mobilité : entre 0 et 3,2 %');
+    q.run('UPDATE sites SET commune_insee = ?, vm_rate = ? WHERE id = ?', insee, vm, site.id);
+    audit(req, 'site.vm', { id: site.id, insee, vm });
+    res.json({ ok: true });
   });
 
   function validateSite(b) {
@@ -348,20 +365,24 @@ function createApp(db, opts = {}) {
     if (!(r >= 30 && r <= 2000)) throw bad('Rayon entre 30 et 2000 m');
     const siret = b.siret ? String(b.siret).replace(/\s/g, '') : null;
     if (siret && !/^\d{14}$/.test(siret)) throw bad('SIRET de l\'établissement : 14 chiffres');
-    return { name: b.name, address: b.address || null, lat, lng, r, siret };
+    const insee = b.commune_insee ? String(b.commune_insee) : (Communes.fromAddress(b.address)?.insee || null);
+    if (insee && !Communes.byInsee[insee]) throw bad('Commune inconnue');
+    let vm = b.vm_rate === undefined || b.vm_rate === '' || b.vm_rate === null ? null : Number(String(b.vm_rate).replace(',', '.'));
+    if (vm != null && !(vm >= 0 && vm <= 3.2)) throw bad('Taux du versement mobilité : entre 0 et 3,2 %');
+    return { name: b.name, address: b.address || null, lat, lng, r, siret, insee, vm };
   }
 
   app.post('/api/sites', auth, role('admin'), (req, res) => {
     const s = validateSite(req.body || {});
-    const r = q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m, siret) VALUES (?,?,?,?,?,?,?)',
-      req.user.company_id, s.name, s.address, s.lat, s.lng, s.r, s.siret);
+    const r = q.run('INSERT INTO sites (company_id, name, address, lat, lng, radius_m, siret, commune_insee, vm_rate) VALUES (?,?,?,?,?,?,?,?,?)',
+      req.user.company_id, s.name, s.address, s.lat, s.lng, s.r, s.siret, s.insee, s.vm);
     res.status(201).json(q.get('SELECT * FROM sites WHERE id = ?', r.lastInsertRowid));
   });
 
   app.put('/api/sites/:id', auth, role('admin'), (req, res) => {
     const s = validateSite(req.body || {});
-    const r = q.run('UPDATE sites SET name=?, address=?, lat=?, lng=?, radius_m=?, siret=? WHERE id=? AND company_id=?',
-      s.name, s.address, s.lat, s.lng, s.r, s.siret, req.params.id, req.user.company_id);
+    const r = q.run('UPDATE sites SET name=?, address=?, lat=?, lng=?, radius_m=?, siret=?, commune_insee=?, vm_rate=? WHERE id=? AND company_id=?',
+      s.name, s.address, s.lat, s.lng, s.r, s.siret, s.insee, s.vm, req.params.id, req.user.company_id);
     if (!r.changes) throw new HttpError(404, 'Site introuvable');
     res.json(q.get('SELECT * FROM sites WHERE id = ?', req.params.id));
   });

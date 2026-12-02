@@ -171,6 +171,8 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     'établissement . commune . département': "'La Réunion'",
     'entreprise . salariés . effectif': String(company.headcount || 1),
   };
+  // Versement mobilité : taux de l'intercommunalité où se trouve l'établissement du salarié (dû à partir de 11 salariés)
+  if (employee.vm_rate != null && Number(employee.vm_rate) > 0) situation['établissement . commune . taux versement mobilité'] = `${Number(employee.vm_rate)}%`;
   // CDD : le moteur officiel répartit les indemnités de fin de contrat sur chaque mois ; en paie réelle, elles
   // sont versées à la fin du contrat. ZotRH les neutralise et prévient le dernier mois.
   if (employee.contract_type === 'CDD') {
@@ -257,6 +259,13 @@ async function computePayslip({ period, company, employee, vars = {} }) {
 
   const extraEmployee = r2(prevS + csgPrev);
   const totalEmployee = r2(lines.reduce((s, l) => s + l.employee, 0));
+  // Versement mobilité : sorti des « autres contributions » pour figurer sur sa propre ligne
+  const vmAmount = v('salarié . cotisations . versement mobilité');
+  if (vmAmount) {
+    const other = lines.find((l) => l.label === "Autres contributions dues par l'employeur");
+    if (other) other.employer = r2(other.employer - vmAmount);
+    lines.splice(other ? lines.indexOf(other) + 1 : lines.length, 0, { group: "Autres contributions dues par l'employeur", label: `Versement mobilité (${String(Number(employee.vm_rate)).replace('.', ',')} %)`, employee: 0, employer: vmAmount });
+  }
   const totalEmployer = r2(lines.reduce((s, l) => s + l.employer, 0));
   const netBefore = r2(v('salarié . rémunération . net . à payer avant impôt') - extraEmployee);
   // Net imposable = net à payer + CSG/CRDS non déductible + part patronale de la complémentaire santé
@@ -333,6 +342,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
           T: raw('salarié . cotisations . exonérations . T'), bareme: company.lodeom_bareme || null, seuil_inflexion: raw('salarié . cotisations . exonérations . lodeom . montant . seuil inflexion'),
           seuil_intermediaire: raw('salarié . cotisations . exonérations . lodeom . montant . seuil intermédiaire'), seuil_sortie: raw('salarié . cotisations . exonérations . lodeom . montant . seuil sortie'),
           brut_reduction: r2(raw('salarié . rémunération . brut')) },
+        vm: vmAmount, vm_rate: employee.vm_rate ?? null, vm_insee: employee.vm_insee ?? null,
         prev_employer: prevE, prev_employee: prevS, mutuelle_employer: v('salarié . cotisations . prévoyances . santé . employeur'),
         mutuelle_employee: v('salarié . cotisations . prévoyances . santé . salarié'), at_rate: company.at_rate ?? null,
         hours: r2(monthlyHours - entryExit - unpaid - sick), absence_hours: r2(unpaid + sick), entry_exit_hours: entryExit,
