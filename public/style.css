@@ -707,3 +707,5 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .mebody { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; line-height: 1.5; }
 .chip { padding: 3px 8px; font-size: .75rem; border-radius: 999px; margin: 2px 2px 0 0; background: var(--bordeaux-soft); color: var(--bordeaux); border: 0; }
 .mspick { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; margin: 8px 0; columns: 2; }
+.obl-list { display: flex; flex-direction: column; gap: 8px; } .obl { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.obl.a_faire { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); } .obl.non_concerne { opacity: .7; }

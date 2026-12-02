@@ -36,18 +36,19 @@ test('application installable et notifications : service worker versionné, abon
   assert.equal((await admin('GET', '/api/push/key')).data.publicKey, key, 'clés conservées');
   assert.equal((await admin('POST', '/api/push/subscribe', { subscription: { endpoint: 'http://x' } })).status, 400);
   const keys = { p256dh: 'BKey', auth: 'Auth' };
+  const until = async (fn) => { for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 20)); };
   await admin('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/admin', keys } });
   await lea('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/lea', keys } });
 
   // Demande de congé : le service RH est prévenu, pas la salariée
   const d = (await lea('POST', '/api/leaves', { type: 'CP', start_date: '2027-03-01', end_date: '2027-03-05' })).data;
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => sent.length >= 1); await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(sent.map((x) => x.endpoint), ['https://push.exemple/admin']);
   assert.equal(sent[0].title, 'Demande de congé');
   // Décision : la salariée est prévenue
   sent.length = 0;
   await admin('POST', `/api/leaves/${d.id}/decide`, { status: 'approved' });
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => sent.length >= 1); await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(sent.map((x) => [x.endpoint, x.title]), [['https://push.exemple/lea', 'Congé accepté']]);
   // Essai, puis abonnement expiré : il est oublié
   assert.equal((await lea('POST', '/api/push/test')).data.sent, 1);

@@ -90,6 +90,7 @@ const ROUTES = {
   '#/modeles': { label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
   '#/registre': { label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
+  '#/obligations': { label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
   '#/contacts': { label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Préparation de la paie', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
@@ -241,6 +242,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/obligations': '<path d="M9 11l2 2 4-4"/><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
   '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   '#/appli': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   '#/frais': '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
@@ -2128,6 +2130,49 @@ async function viewModeles(v) {
     document.body.appendChild(box);
     box.querySelector('#mux').addEventListener('click', () => box.remove());
   }));
+}
+
+// ---------------- Obligations de l'employeur et grille de salaires ----------------
+async function viewObligations(v) {
+  const [o, g] = await Promise.all([api('GET', '/api/obligations'), api('GET', '/api/grille')]);
+  const ST = { a_faire: '<span class="pill bad">à faire</span>', a_surveiller: '<span class="pill warn">à surveiller</span>', a_jour: '<span class="pill ok">à jour</span>', non_concerne: '<span class="pill">non concerné</span>' };
+  const order = { a_faire: 0, a_surveiller: 1, a_jour: 2, non_concerne: 3 };
+  const items = [...o.items].sort((a, b) => order[a.status] - order[b.status]);
+  const dates = [...new Set(g.rows.map((r) => r.effective_date || ''))];
+  v.innerHTML = `<h1>Obligations et conformité</h1>
+    <div class="card"><p>Effectif retenu : <strong>${o.headcount} salarié(s)</strong> <small class="muted">(hors apprentis, stagiaires et fiches hors effectif). Pour les cotisations, un seuil n'est franchi qu'après 5 années civiles consécutives ; pour le CSE, après 12 mois consécutifs.</small></p></div>
+    <div class="card"><h2>Calendrier des obligations</h2><div class="obl-list">
+      ${items.map((x) => `<div class="obl ${x.status}"><div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+          <span><strong>${esc(x.title)}</strong> ${ST[x.status]}<small class="muted" style="display:block">${x.from > 1 ? `à partir de ${x.from} salariés` : 'dès le premier salarié'}${x.last ? ` · fait le ${fr(x.last)}` : ''}${x.due ? ` · prochaine échéance ${fr(x.due)}` : ''}${x.note ? ` · ${esc(x.note)}` : ''}</small></span>
+          <span class="row" style="flex-shrink:0;gap:6px">${x.internal ? `<a class="btnlike ghost small" href="${x.internal}">Ouvrir</a>` : ''}${x.link ? `<a class="btnlike ghost small" href="${esc(x.link)}" target="_blank" rel="noopener">Site officiel</a>` : ''}${x.concerned && !x.auto && !x.perEmployee ? `<button type="button" class="ghost small" data-odone="${x.key}">${x.last ? 'Mettre à jour' : 'Marquer comme fait'}</button>` : ''}</span></div>
+        <p class="small" style="margin:6px 0 0">${esc(x.text)}</p>
+        ${x.detail && x.detail.overdue.length ? `<p class="small warn-t" style="margin:6px 0 0">Entretiens en retard : ${x.detail.overdue.map((r) => `${esc(r.name)} (${r.last ? `dernier le ${fr(r.last)}` : `depuis l'entrée`})`).join(', ')}. Déposez le compte rendu dans le coffre-fort du salarié (type « Entretien professionnel ») pour le marquer comme fait.</p>` : ''}
+        ${x.detail && x.detail.soon.length ? `<p class="small muted" style="margin:4px 0 0">Dans les 3 mois : ${x.detail.soon.map((r) => `${esc(r.name)} (${fr(r.due)})`).join(', ')}.</p>` : ''}</div>`).join('')}</div></div>
+    <div class="card"><h2>Grille des salaires minima ${g.idcc ? `(convention ${esc(g.idcc)})` : ''}</h2>
+      <p class="small">Recopiez la grille de votre convention collective (texte en vigueur sur Légifrance ou sur le site de votre branche) : une ligne par niveau, au format <code>Niveau ; montant</code> ou <code>Niveau ; libellé ; montant</code>. Le niveau doit être écrit comme la « classification » des fiches salariés. ZotRH ne fournit pas ces montants : ils changent à chaque avenant.</p>
+      <form id="grf"><div class="grid">
+        <label>Montants<select name="unit"><option value="mensuel" ${g.unit === 'mensuel' ? 'selected' : ''}>mensuels (temps plein)</option><option value="annuel" ${g.unit === 'annuel' ? 'selected' : ''}>annuels (temps plein)</option></select></label>
+        <label>En vigueur depuis le<input type="date" name="effective_date" data-allow-empty="1"></label></div>
+        <label>Grille<textarea name="text" rows="6" class="mebody" placeholder="A1 ; Employé débutant ; 1 850,00&#10;A2 ; 1 900,00&#10;B1 ; 2 050,00"></textarea></label>
+        <button type="submit">Enregistrer la grille</button></form>
+      ${g.rows.length ? `<div class="table-wrap"><table><thead><tr><th>Niveau</th><th>Libellé</th><th class="num">Minimum ${g.unit}</th><th>En vigueur depuis</th></tr></thead><tbody>
+        ${g.rows.map((r) => `<tr><td>${esc(r.level)}</td><td>${esc(r.label || '')}</td><td class="num">${euros(r.amount_cents)}</td><td>${r.effective_date ? fr(r.effective_date) : '—'}</td></tr>`).join('')}</tbody></table></div>
+        <p class="small muted">${dates.length > 1 ? 'Plusieurs grilles enregistrées : la plus récente en vigueur à la date du bulletin s\'applique.' : ''}</p>` : '<p class="muted small">Aucune grille enregistrée : seul le SMIC est contrôlé.</p>'}
+      <h3>Contrôle des salaires</h3><div id="grctl"><p class="muted small">Chargement…</p></div></div>`;
+  v.querySelectorAll('[data-odone]').forEach((b) => b.addEventListener('click', async () => {
+    const date = prompt('Date de réalisation (JJ/MM/AAAA) :', fr(today())); if (!date) return;
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date.trim()); if (!m) { toast('Date au format JJ/MM/AAAA'); return; }
+    const note = prompt('Précision (facultatif) : document, prestataire, procès-verbal de carence…', '') || '';
+    try { await api('PUT', `/api/obligations/${b.dataset.odone}`, { date: `${m[3]}-${m[2]}-${m[1]}`, note }); toast('Enregistré'); viewObligations(v); } catch (e) { toast(e.message); }
+  }));
+  onSubmit($('#grf'), async (d) => { const r = await api('PUT', '/api/grille', d); toast(`${r.rows} niveau(x) enregistré(s)`); viewObligations(v); });
+  api('GET', '/api/grille/controle').then((rows) => {
+    const bad = rows.filter((r) => r.issues.length);
+    $('#grctl').innerHTML = `<p class="small">${bad.length ? `<strong class="warn-t">${bad.length} salarié(s) à vérifier</strong>` : '<strong>Tous les salaires de base respectent les minima connus.</strong>'} <span class="muted">Salaire de base ramené au temps plein, comparé au SMIC et au minimum du niveau.</span></p>
+      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Classification</th><th class="num">Base temps plein</th><th class="num">Minimum applicable</th><th>Contrôle</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.classification || '—')}</td><td class="num">${euros(Math.round(r.full_time * 100))}</td><td class="num">${euros(Math.round(r.floor * 100))}<small class="muted" style="display:block">${r.minimum && r.minimum.monthly >= (r.smic || 0) ? `niveau ${esc(r.minimum.level)}` : 'SMIC'}</small></td>
+        <td>${r.issues.length ? r.issues.map((i) => `<small class="warn-t" style="display:block">${esc(i)}</small>`).join('') : '<span class="pill ok">conforme</span>'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun salaire de base renseigné.</td></tr>'}</tbody></table></div>`;
+  }).catch((e) => { $('#grctl').innerHTML = `<p class="muted small">${esc(e.message)}</p>`; });
 }
 
 // ---------------- Tableau de bord RH ----------------

@@ -13,6 +13,7 @@ const CP = require('../lib/conges');
 const LOD = require('../lib/lodeom');
 const TS = require('../lib/taxesalaires');
 const OF = require('../lib/openfisca');
+const Obl = require('../lib/obligations');
 const Communes = require('../lib/communes');
 const arrets = require('./arrets');
 const { IJ_NET_RATE } = require('../lib/arrets');
@@ -116,6 +117,13 @@ function register(app, ctx) {
     const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate, vm_rate: site?.vm_rate ?? null, vm_insee: site?.commune_insee ?? null };
     const slip = await computePayslip({ period, company: { ...c, headcount }, employee, vars });
     // 11 salariés ou plus : le versement mobilité est dû ; taux non renseigné = oubli probable
+    // Salaire de base face au minimum conventionnel (grille de l'entreprise) et au SMIC, ramené au temps plein
+    try {
+      const grid = q.all('SELECT * FROM salary_grid WHERE company_id = ?', c.id);
+      const [py, pm] = period.split('-').map(Number);
+      const chk = Obl.checkSalary({ employee: e, grid, unit: c.grid_unit || 'mensuel', date: new Date(Date.UTC(py, pm, 0)).toISOString().slice(0, 10), smicMonthly: (slip.parameters?.smic_hourly || 0) * 151.67 });
+      for (const i of chk?.issues || []) slip.warnings.push(`Salaire minimum : ${i}.`);
+    } catch { /* grille indisponible : pas de contrôle */ }
     // Taxe sur les salaires (employeur sans TVA ou partiellement) : provision du mois, comptée dans le coût employeur
     const ts = TS.monthly(c, slip, e);
     if (ts) { slip.totals.taxe_salaires = ts.amount; slip.totals.employer_cost = Math.round((slip.totals.employer_cost + ts.amount) * 100) / 100; slip.taxe_salaires = ts; }

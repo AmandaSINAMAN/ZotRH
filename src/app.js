@@ -46,6 +46,7 @@ const Communes = require('./lib/communes');
 const Logo = require('./lib/logo');
 const frais = require('./routes/frais');
 const modeles = require('./routes/modeles');
+const obligations = require('./routes/obligations');
 const pushRoutes = require('./routes/push');
 const { distanceMeters } = require('./lib/geo');
 
@@ -1832,6 +1833,7 @@ function createApp(db, opts = {}) {
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
+  const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock });
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
@@ -1880,6 +1882,9 @@ function createApp(db, opts = {}) {
     if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
     const cut = vs.cutoffAlert(c);
     if (cut) push('high', cut, 'Paie › Préparation de la paie');
+    for (const o of obl.calendarOf(c.id).items.filter((x) => x.status === 'a_faire')) {
+      push(o.key === 'entretiens' ? 'medium' : 'high', `Obligation : ${o.title}`, o.key === 'entretiens' ? `${o.detail.overdue.length} entretien(s) professionnel(s) en retard` : (o.last ? `dernière fois le ${fr(o.last)}, à renouveler` : 'à réaliser') + ' — RH › Obligations');
+    }
     const pendingFrais = fr8.pendingCount(c.id);
     if (pendingFrais) push('medium', `${pendingFrais} note(s) de frais à valider`, 'RH › Notes de frais');
     const pendingArrets = arr.pendingCount(c.id);
