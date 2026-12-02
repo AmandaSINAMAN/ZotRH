@@ -424,7 +424,7 @@ function createApp(db, opts = {}) {
     const want = new Set((Array.isArray((req.body || {}).employee_ids) ? req.body.employee_ids : []).map(Number));
     db.exec('BEGIN');
     try {
-      for (const e of q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', req.user.company_id)) {
+      for (const e of q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', req.user.company_id)) {
         const has = e.site_id === site.id || Boolean(q.get('SELECT 1 FROM employee_sites WHERE employee_id = ? AND site_id = ?', e.id, site.id));
         if (want.has(e.id) && !has) {
           if (!e.site_id) q.run('UPDATE employees SET site_id = ? WHERE id = ?', site.id, e.id);
@@ -741,7 +741,7 @@ function createApp(db, opts = {}) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id), id = c.id;
     const n = (sql) => q.get(sql, id).n;
     let mut = {}, aff = {}; try { mut = JSON.parse(c.mutuelle_info || '{}'); aff = JSON.parse(c.affichage_info || '{}'); } catch { /* fiche absente */ }
-    const emps = n('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1');
+    const emps = n('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0');
     res.json({ steps: [
       { key: 'entreprise', label: 'Entreprise et sites (adresse, position, SIRET)', done: n('SELECT COUNT(*) AS n FROM sites WHERE company_id = ?') > 0, href: '#/parametres' },
       { key: 'regles', label: 'Règles de temps de travail et convention collective', done: Boolean(c.idcc), href: '#/parametres' },
@@ -971,7 +971,7 @@ function createApp(db, opts = {}) {
   function variablesFor(companyId, period) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
     const { start, end } = R.payPeriodBounds(period, c.period_end_day);
-    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 ORDER BY last_name', companyId);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 ORDER BY last_name', companyId);
     return {
       period, start, end, cutoff_day: c.variables_cutoff_day,
       rows: emps.map((e) => {
@@ -1471,7 +1471,7 @@ function createApp(db, opts = {}) {
     if (action && !['ack', 'sign'].includes(action)) throw bad('Action inconnue');
     const docTitle = String(title || DOC_KINDS[kind]).slice(0, 120);
     const targets = employee_id === 'all'
-      ? q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', req.user.company_id)
+      ? q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', req.user.company_id)
       : [ownEmployee(req, employee_id)];
     const hash = sha256(buf);
     for (const e of targets) {
@@ -2000,7 +2000,7 @@ function createApp(db, opts = {}) {
     const alerts = [];
     const push = (level, title, detail, employee_id) => alerts.push({ level, title, detail, employee_id });
     if (c.cyclone_level !== 'none') push('high', `Alerte cyclonique : ${c.cyclone_level}`, 'Organisation du travail à adapter ; badgeage suspendu en alerte rouge.');
-    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
     const sites = q.all('SELECT id FROM sites WHERE company_id = ?', c.id);
     const otherPunches = q.all(`SELECT DISTINCT e.first_name, e.last_name FROM punches p JOIN employees e ON e.id = p.employee_id
       WHERE p.company_id = ? AND p.other_site = 1 AND p.ts >= ?`, c.id, new Date(Date.now() - 7 * 86400000).toISOString());

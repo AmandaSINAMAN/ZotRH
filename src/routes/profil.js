@@ -282,6 +282,46 @@ function register(app, ctx) {
       .set('Content-Disposition', `inline; filename="organigramme.${c.orgchart_mime === 'application/pdf' ? 'pdf' : c.orgchart_mime.split('/')[1]}"`)
       .send(decryptBuffer(fs.readFileSync(vaultPath(c.orgchart_key))));
   });
+  /** Propositions de rattachement lues dans l'organigramme officiel (PDF). Rien n'est modifié ici. */
+  app.post('/api/orgchart/lire', auth, role('admin'), async (req, res, next) => {
+    try {
+      const c = q.get('SELECT orgchart_key, orgchart_mime FROM companies WHERE id = ?', req.user.company_id);
+      if (!c.orgchart_key) throw bad("Déposez d'abord votre organigramme officiel (PDF)");
+      if (c.orgchart_mime !== 'application/pdf') throw bad("Seul un organigramme en PDF peut être lu (une image ne contient pas de texte) : déposez la version PDF, ou utilisez l'import par tableau");
+      const emps = q.all("SELECT id, first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND (hors_effectif = 0 OR org_level = 'direction')", req.user.company_id);
+      const r = await require('../lib/orgread').readOrgchart(decryptBuffer(fs.readFileSync(vaultPath(c.orgchart_key))), emps);
+      res.json(r);
+    } catch (err) { next(err); }
+  });
+  /** Application en une fois (proposition relue, ou éditeur) : responsable et niveau de plusieurs personnes. */
+  app.post('/api/orgchart/batch', auth, role('admin'), (req, res) => {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 2000) : [];
+    let updated = 0; const errors = [];
+    // Niveaux d'abord, puis rattachements (le contrôle des boucles se fait sur l'état en cours)
+    for (const r of rows) {
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(r.id), req.user.company_id); if (!e) continue;
+      if (r.org_level !== undefined && ['direction', 'responsable', 'referent', 'salarie'].includes(r.org_level)) q.run('UPDATE employees SET org_level = ? WHERE id = ?', r.org_level, e.id);
+    }
+    for (const r of rows) {
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(r.id), req.user.company_id); if (!e || r.manager_id === undefined) continue;
+      try { q.run('UPDATE employees SET manager_id = ? WHERE id = ?', checkManager(req, r.manager_id ? Number(r.manager_id) : null, e.id), e.id); updated++; } catch (err) { errors.push(`${e.first_name} ${e.last_name} : ${err.message}`); }
+    }
+    audit(req, 'orgchart.batch', { updated });
+    res.json({ updated, errors });
+  });
+  /** Gérant ou autre personne de la direction qui n'est pas salariée : fiche hors effectif, visible dans l'organigramme. */
+  app.post('/api/orgchart/direction', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const first = String(b.first_name || '').trim().slice(0, 60), last = String(b.last_name || '').trim().slice(0, 60);
+    if (!first || !last) throw bad('Nom et prénom obligatoires');
+    const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, start_date, active, hors_effectif, org_level, phone_pro, email_pro)
+      VALUES (?,?,?,?,?,1,1,'direction',?,?)`, req.user.company_id, first, last, String(b.job_title || 'Gérant').slice(0, 80), new Date().toISOString().slice(0, 10),
+      String(b.phone_pro || '').slice(0, 30) || null, /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email_pro || '') ? b.email_pro : null);
+    // Les responsables sans supérieur passent sous la direction
+    if (b.attach) q.run("UPDATE employees SET manager_id = ? WHERE company_id = ? AND active = 1 AND manager_id IS NULL AND org_level = 'responsable' AND id <> ?", r.lastInsertRowid, req.user.company_id, r.lastInsertRowid);
+    audit(req, 'orgchart.direction', { id: Number(r.lastInsertRowid) });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
   app.delete('/api/orgchart/file', auth, role('admin'), (req, res) => {
     const c = q.get('SELECT orgchart_key FROM companies WHERE id = ?', req.user.company_id);
     if (c.orgchart_key) fs.rmSync(vaultPath(c.orgchart_key), { force: true });

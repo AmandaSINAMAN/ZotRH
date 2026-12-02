@@ -19,7 +19,7 @@ function register(app, ctx) {
     const ref = loadRef(c);
     if (!ref) return { present: false };
     const info = JSON.parse(c.dsn_reference_info || '{}');
-    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
     const missing = emps.filter((e) => !findPerson(ref, e) && !identityOf(e)).map((e) => `${e.first_name} ${e.last_name}`);
     return { present: true, ...info, matched: emps.length - missing.length, missing };
   }

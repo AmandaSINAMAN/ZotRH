@@ -933,3 +933,24 @@ button.danger-t, .btnlike.danger-t { color: var(--danger); border-color: color-m
 .table-wrap.sticky1 table.svfull td, .table-wrap.sticky1 table.svfull th { white-space: nowrap; }
 .modeemploi summary { cursor: pointer; } .modeemploi ol { margin: 10px 0 0; padding-left: 20px; } .modeemploi li { margin: 4px 0; }
 .mailprev { border: 1px solid var(--line, #e5dcdc); border-radius: 10px; padding: 12px 16px; margin: 10px 0; background: var(--card, #fff); }
+/* Mêmes couleurs de niveau dans toutes les vues de l'organigramme (légende) */
+.org-h .org-card, .oe-card, .org-leaves .org-card { border-left-width: 5px; }
+.org-card.ol-direction, .oe-card.ol-direction { border-left-color: var(--foret) !important; }
+.org-card.ol-responsable, .oe-card.ol-responsable { border-left-color: var(--bordeaux) !important; }
+.org-card.ol-referent, .oe-card.ol-referent { border-left-color: var(--noir) !important; }
+.org-card.ol-salarie, .oe-card.ol-salarie { border-left-color: var(--bleu) !important; }
+.org-h .org-card.ol-direction { background: color-mix(in srgb, var(--foret) 10%, var(--surface, #fff)); }
+.org-h .org-card.ol-responsable { background: color-mix(in srgb, var(--bordeaux) 8%, var(--surface, #fff)); }
+.org-editor { display: grid; grid-template-columns: 320px 1fr; gap: 14px; align-items: start; }
+.org-todo { max-height: 75vh; overflow: auto; position: sticky; top: 12px; }
+.org-todo-item { padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 8px; cursor: grab; background: var(--surface, #fff); }
+.org-todo-item strong, .org-todo-item small { display: block; }
+.org-todo-item .row { margin-top: 6px; gap: 6px; }
+.org-todo-item select { font-size: 13px; padding: 4px 6px; }
+.org-unplaced { margin-top: 16px; }
+.oe-svcs { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.oe-svc { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; }
+.oe-svc h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--bordeaux); }
+.oe-svc .oe-row { flex-direction: column; }
+@media (max-width: 900px) { .org-editor { grid-template-columns: 1fr; } .org-todo { position: static; max-height: none; } }
+.absent > .pill { white-space: nowrap; flex-shrink: 0; align-self: center; }

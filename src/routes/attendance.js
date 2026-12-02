@@ -476,7 +476,7 @@ function register(app, ctx) {
     const admin = req.user.role === 'admin';
     const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
       e.contact_visibility, e.site_id, e.org_level, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
-      WHERE e.company_id = ? AND e.active = 1 AND e.hors_effectif = 0 ORDER BY e.last_name`, req.user.company_id);
+      WHERE e.company_id = ? AND e.active = 1 AND (e.hors_effectif = 0 OR e.org_level = 'direction') ORDER BY e.last_name`, req.user.company_id);
     const ids = new Set(rows.map((r) => r.id));
     return rows.map((r) => {
       const self = r.id === req.user.employee_id;

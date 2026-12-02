@@ -205,7 +205,7 @@ function register(app, ctx) {
     try {
       const c = company(req.user.company_id);
       const period = R.localDate(clock()).slice(0, 7);
-      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1', c.id);
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
       const out = [];
       for (const e of emps) {
         const last = q.get('SELECT period, data, net_paid_cents FROM payslips WHERE employee_id = ? ORDER BY period DESC LIMIT 1', e.id);

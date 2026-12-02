@@ -1710,25 +1710,34 @@ function orgGrid(nodes, layout, edit) {
 }
 
 /** Vue « par établissement » : un bloc par site (avec son SIRET), les personnes rangées par niveau, côte à côte. */
-function orgEtab(nodes, layout, edit) {
+function orgEtab(all, layout, edit) {
+  // Direction sans site (gérant) : en tête, au-dessus des établissements
+  const top = all.filter((n) => n.org_level === 'direction' && !n.site_id), nodes = all.filter((n) => !top.includes(n));
   const fmt = (x) => String(x || '').replace(/(\d{3})(\d{3})(\d{3})(\d{5})/, '$1 $2 $3 $4');
   const sites = [...layout.sites.filter((s) => nodes.some((n) => n.site_id === s.id)), ...(nodes.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site', siret: null }] : [])];
-  const mgr = (n) => nodes.find((x) => x.id === n.manager_id);
+  const mgr = (n) => all.find((x) => x.id === n.manager_id);
   const card = (n) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
     <span><strong>${esc(n.first_name)} ${esc(n.last_name)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${esc(mgr(n).first_name)} ${esc(mgr(n).last_name)}</small>` : ''}</span></div>`;
-  return sites.map((st) => {
+  return (top.length ? `<section class="oe-site"><h3>Direction</h3><div class="oe-row">${top.map((n) => card(n)).join('')}</div></section>` : '') + sites.map((st) => {
     const here = nodes.filter((n) => (n.site_id || null) === st.id);
     return `<section class="oe-site"><h3>${ICO.pin} ${esc(st.name)} <small class="muted">${here.length} personne(s)${st.siret ? ` · SIRET ${esc(fmt(st.siret))}` : ''}</small></h3>
-      ${Object.entries(ORG_LEVELS).map(([lv, label]) => { const list = here.filter((n) => n.org_level === lv); return list.length ? `<div class="oe-level"><div class="oe-lab">${esc(label)}</div><div class="oe-row">${list.map(card).join('')}</div></div>` : ''; }).join('')}</section>`;
+      ${(() => { const dir = here.filter((n) => n.org_level === 'direction'); const rest = here.filter((n) => n.org_level !== 'direction');
+        const svcs = [...new Set(rest.map((n) => n.department || 'Autres'))].sort((a, b) => (a === 'Autres') - (b === 'Autres') || a.localeCompare(b, 'fr'));
+        return `${dir.length ? `<div class="oe-level"><div class="oe-lab">Direction</div><div class="oe-row">${dir.map(card).join('')}</div></div>` : ''}
+        <div class="oe-svcs">${svcs.map((sv) => `<div class="oe-svc"><h4>${esc(sv)}</h4><div class="oe-row">${rest.filter((n) => (n.department || 'Autres') === sv).sort((a, b) => LV_ORDER[a.org_level] - LV_ORDER[b.org_level] || a.last_name.localeCompare(b.last_name, 'fr')).map(card).join('')}</div></div>`).join('')}</div>`; })()}</section>`;
   }).join('') || '<p class="muted">Aucun salarié</p>';
 }
 
+const LV_ORDER = { direction: 0, responsable: 1, referent: 2, salarie: 3 };
 async function viewOrg(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [nodes, layout] = await Promise.all([api('GET', '/api/orgchart'), api('GET', '/api/orgchart-layout')]);
   const me = nodes.find((n) => n.id === ME.employee?.id);
   const kids = (id) => nodes.filter((n) => n.manager_id === id);
   const edit = admin && ORG_EDIT;
+  // Haut de l'arbre : la direction et les personnes qui ont une équipe ; les autres sans responsable sont « à placer »
+  const roots = nodes.filter((n) => !n.manager_id && (n.org_level === 'direction' || kids(n.id).length)).sort((a, b) => LV_ORDER[a.org_level] - LV_ORDER[b.org_level]);
+  const unplaced = nodes.filter((n) => !n.manager_id && !roots.includes(n));
   // Hiérarchie de haut en bas : les personnes de même niveau côte à côte ; une équipe nombreuse sans sous-équipe est présentée en bloc
   const box = (n) => `<div class="org-card ${n.id === me?.id ? 'me' : ''} ${edit ? 'editable' : ''} ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'draggable="true"' : ''} title="${esc([n.phone, n.email].filter(Boolean).join(' · '))}">
     ${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}<strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
@@ -1746,8 +1755,16 @@ async function viewOrg(v) {
       ${edit ? `<div class="card"><details><summary><strong>Regrouper les services par structure</strong> <small class="muted">ex. Service commercial → Centre de formation d'apprentis</small></summary>
         <form id="ostf" class="grid">${[...new Set(nodes.map((n) => n.department).filter(Boolean))].sort().map((s) => `<label>${esc(s)}<input name="${esc(s)}" value="${esc(layout.structures[s] || '')}" placeholder="Structure (facultatif)" data-allow-empty="1"></label>`).join('') || '<p class="muted small">Renseignez d\'abord le service de chaque personne.</p>'}
         <div><button type="submit">Enregistrer</button></div></form></details></div>` : ''}`
-    : `${edit ? '<div class="alert info">Glissez une carte sur la personne dont elle dépend, ou sur la zone « Sans responsable » pour la placer tout en haut. Cliquez sur une carte pour changer son poste ou son service.</div>' : ''}
-    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org org-h">${kids(null).map(branch).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>`}
+    : `${edit ? `<div class="alert info"><strong>Construire l'organigramme</strong> : 1. ajoutez le gérant s'il n'a pas de fiche ; 2. pour chaque personne de la liste « À placer », choisissez son niveau et la personne dont elle dépend (ou glissez sa carte sur cette personne) ; elle rejoint aussitôt sa branche. ${ME.company.orgchart_file ? 'Vous pouvez aussi partir de votre organigramme officiel : « Lire mon organigramme officiel ».' : ''}
+        <div class="row" style="margin-top:8px"><button type="button" class="small" id="oaddir">Ajouter le gérant (hors effectif)</button>${ME.company.orgchart_file ? '<button type="button" class="small ghost" id="oread">Lire mon organigramme officiel</button>' : ''}</div><div id="oreadres"></div></div>` : ''}
+    <div class="${edit ? 'org-editor' : ''}">
+      ${edit ? `<aside class="card org-todo"><h3>À placer (${unplaced.length})</h3>${unplaced.map((n) => `<div class="org-todo-item" data-oid="${n.id}" draggable="true"><strong>${esc(n.last_name)} ${esc(n.first_name)}</strong><small class="muted">${esc([n.job_title, n.department, n.site_name].filter(Boolean).join(' · '))}</small>
+          <div class="row"><select data-olvl="${n.id}" style="width:auto">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === n.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select data-omgr="${n.id}" style="width:auto;flex:1"><option value="">dépend de…</option>${nodes.filter((x) => x.id !== n.id).sort((a, b) => (LV_ORDER[a.org_level] - LV_ORDER[b.org_level]) || a.last_name.localeCompare(b.last_name, 'fr')).map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></div></div>`).join('') || '<p class="muted small">Tout le monde est placé.</p>'}</aside>` : ''}
+      <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Haut de l\'organigramme (direction) : déposez ici</div>' : ''}<ul class="org org-h">${roots.map(branch).join('') || `<li class="muted">${edit ? 'Commencez par ajouter le gérant ou placer la direction.' : 'Organigramme pas encore construit.'}</li>`}</ul>
+        ${!edit && unplaced.length ? `<div class="org-unplaced"><small class="muted">Pas encore rattaché(e)s (${unplaced.length})</small><div class="org-leaves">${unplaced.map(box).join('')}</div></div>` : ''}
+        <div class="og-legend"><span><i class="lvl-direction"></i>Direction</span><span><i class="lvl-responsable"></i>Responsable</span><span><i class="lvl-referent"></i>Référent(e)</span><span><i class="lvl-salarie"></i>Salarié(e)</span></div></div>
+    </div>`}
     ${edit ? `<div class="card"><h2>Règles de rattachement</h2>
       <p class="small">ZotRH peut rattacher chacun automatiquement d'après son <strong>niveau</strong>, son <strong>service</strong> et son <strong>site</strong> :</p>
       <ul class="small"><li>un salarié dépend du référent de son service sur son site, sinon du responsable de son service (celui de son site d'abord) ;</li>
@@ -1788,8 +1805,39 @@ async function viewOrg(v) {
     if ($('#ostf')) onSubmit($('#ostf'), async (d) => { await api('PUT', '/api/orgchart-layout', { structures: d }); toast('Structures enregistrées'); viewOrg(v); });
   }
   const move = async (id, managerId) => { try { await api('PUT', `/api/orgchart/${id}`, { manager_id: managerId }); toast('Rattachement mis à jour'); viewOrg(v); } catch (e) { toast(e.message); } };
+  v.querySelectorAll('[data-olvl]').forEach((sel) => sel.addEventListener('change', async () => { try { await api('PUT', `/api/orgchart/${sel.dataset.olvl}`, { org_level: sel.value }); toast('Niveau enregistré'); if (sel.value === 'direction') viewOrg(v); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-omgr]').forEach((sel) => sel.addEventListener('change', () => { if (sel.value) move(Number(sel.dataset.omgr), Number(sel.value)); }));
+  $('#oaddir')?.addEventListener('click', () => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Ajouter le gérant</h2><p class="small muted">Pour une personne de la direction qui n'est pas salariée (gérant, président…). Elle apparaît en haut de l'organigramme et dans l'annuaire, mais n'est comptée ni dans l'effectif ni dans la paie.</p>
+      <form id="odirf" class="grid"><label>Prénom<input name="first_name" required></label><label>Nom<input name="last_name" required></label><label>Fonction<input name="job_title" value="Gérant"></label>
+      <label>Téléphone pro<input name="phone_pro" data-allow-empty="1"></label><label>E-mail pro<input type="email" name="email_pro" data-allow-empty="1"></label>
+      <label class="row small" style="grid-column:1/-1"><input type="checkbox" name="attach" checked style="width:auto"> Placer sous lui les responsables qui n'ont pas encore de supérieur</label>
+      <div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="odirx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#odirx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#odirf'), async (d) => { await api('POST', '/api/orgchart/direction', { ...d, attach: Boolean(d.attach) }); box.remove(); toast('Gérant ajouté'); DIR = null; viewOrg(v); });
+  });
+  $('#oread')?.addEventListener('click', async () => {
+    const out = $('#oreadres'); out.innerHTML = '<p class="small muted">Lecture de votre organigramme…</p>';
+    try {
+      const r = await api('POST', '/api/orgchart/lire', {});
+      if (!r.proposals.length) { out.innerHTML = '<p class="small">Aucun nom de salarié trouvé dans le document. Vérifiez que les noms sont écrits comme dans les fiches, ou utilisez l\'import par tableau.</p>'; return; }
+      const opts = (sel) => `<option value="">— personne (en haut) —</option>${nodes.map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.last_name)} ${esc(x.first_name)}</option>`).join('')}`;
+      out.innerHTML = `<p class="small"><strong>${r.proposals.length} personne(s) retrouvée(s)</strong> dans votre organigramme. Voici les rattachements déduits de la mise en page : corrigez si besoin, puis appliquez.${r.not_found.length ? ` Non trouvées dans le document : ${esc(r.not_found.join(', '))}.` : ''}</p>
+        <div class="table-wrap"><table><thead><tr><th>Personne</th><th>Niveau</th><th>Dépend de</th></tr></thead><tbody>${r.proposals.map((p) => `<tr><td>${esc(p.name)}</td>
+          <td><select data-prl="${p.id}" style="width:auto">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === p.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+          <td><select data-prm="${p.id}">${opts(p.manager_id)}</select></td></tr>`).join('')}</tbody></table></div>
+        <button type="button" id="oreadgo">Appliquer ces rattachements</button>`;
+      $('#oreadgo').addEventListener('click', async () => {
+        const rows = r.proposals.map((p) => ({ id: p.id, org_level: out.querySelector(`[data-prl="${p.id}"]`).value, manager_id: out.querySelector(`[data-prm="${p.id}"]`).value ? Number(out.querySelector(`[data-prm="${p.id}"]`).value) : null }));
+        const x = await api('POST', '/api/orgchart/batch', { rows }); toast(`${x.updated} rattachement(s) appliqué(s)${x.errors.length ? ` ; ${x.errors.length} ignoré(s)` : ''}`); viewOrg(v);
+      });
+    } catch (e) { out.innerHTML = `<p class="small bad-t">${esc(e.message)}</p>`; }
+  });
   if (edit) {
     let dragged = null;
+    v.querySelectorAll('.org-todo-item[draggable]').forEach((c) => c.addEventListener('dragstart', (ev) => { dragged = Number(c.dataset.oid); ev.dataTransfer.effectAllowed = 'move'; }));
     v.querySelectorAll('.org-card[draggable]').forEach((c) => {
       c.addEventListener('dragstart', (ev) => { dragged = Number(c.dataset.oid); ev.dataTransfer.effectAllowed = 'move'; c.classList.add('dragging'); });
       c.addEventListener('dragend', () => c.classList.remove('dragging'));
