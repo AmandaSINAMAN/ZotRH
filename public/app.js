@@ -4555,7 +4555,8 @@ async function viewPaie(v) {
   const [data, st, veille] = await Promise.all([api('GET', `/api/paie/${period}`), api('GET', '/api/paie/settings'), api('GET', '/api/veille').catch((e) => ({ error: e.message }))]);
   const done = data.rows.filter((r) => r.totals);
   const sum = (k) => done.reduce((s, r) => s + (r.totals[k] || 0), 0);
-  v.innerHTML = `<h1>Paie</h1>
+  setTimeout(() => api('GET', '/api/effectif').then((e) => { const x = $('#cfpline'); if (x && e.cfp) x.innerHTML = `<p class="small muted">Effectif retenu ${e.year} : <strong>${e.retained}</strong> · formation professionnelle <strong>${String(e.cfp.rate).replace('.', ',')} %</strong> (${esc(e.cfp.reason)})${e.cfp.estimated ? ' · <a href="#/parametres">à vérifier avec l\'effectif officiel Urssaf</a>' : ''}</p>`; }).catch(() => {}), 0);
+  v.innerHTML = `<h1>Paie</h1><div id="cfpline"></div>
     ${data.payroll_live ? '' : `<div class="alert medium">Mode <strong>paie à blanc</strong> : ZotRH calcule les bulletins en parallèle de votre paie actuelle. Comparez-les avec vos bulletins (bouton « Comparer »), puis passez en production dans les paramètres ci-dessous quand les écarts sont nuls.</div>`}
     <div class="card row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="pper" value="${period}"></label>
@@ -4687,7 +4688,10 @@ async function effCard(box) {
   const e = await api('GET', '/api/effectif');
   const yrs = Object.keys(e.years).map(Number).sort();
   const TXT = { 11: 'CFP à 1 % (au lieu de 0,55 %), versement mobilité, forfait social sur la prévoyance, LODEOM selon le secteur', 20: 'Obligation d\'emploi de travailleurs handicapés (6 %)', 50: 'FNAL à 0,50 %, participation à l\'effort de construction, réduction générale (coefficient)', 250: 'Contribution supplémentaire à l\'apprentissage' };
-  box.innerHTML = `<h2>Effectif et seuils (Sécurité sociale)</h2>
+  const cfp = e.cfp ? `<div class="alert ${e.cfp.estimated ? 'medium' : 'info'}"><strong>Formation professionnelle (CFP) ${e.year} : ${String(e.cfp.rate).replace('.', ',')} %</strong> — ${esc(e.cfp.reason)}.
+    ${e.cfp.estimated ? '<small>Calcul fait à partir des fiches enregistrées dans ZotRH : si des salariés partis n\'y figurent pas, l\'historique peut être faux. <strong>Saisissez les effectifs officiels de l\'Urssaf</strong> (espace en ligne Urssaf ou compte rendu de DSN) dans « Effectifs des années précédentes » ci-dessous : le bon taux s\'applique alors automatiquement aux prochains bulletins.</small>' : '<small>Calcul basé sur vos effectifs officiels saisis.</small>'}
+    <small>${esc(e.cfp.apprentices)} Des bulletins déjà faits avec un mauvais taux se régularisent sur une DSN suivante (cotisation recouvrée par l'Urssaf).</small></div>` : '';
+  box.innerHTML = `<h2>Effectif et seuils (Sécurité sociale)</h2>${cfp}
     <p class="small">Pour les cotisations, la LODEOM, la CFP et le versement mobilité, la loi retient l'<strong>effectif moyen de l'année précédente</strong> (moyenne mensuelle, temps partiels au prorata ; apprentis, contrats de professionnalisation, contrats aidés et stagiaires exclus). Un seuil franchi à la hausse ne s'applique qu'après avoir été atteint <strong>5 années civiles de suite</strong> (loi PACTE, art. L130-1 du Code de la sécurité sociale).</p>
     <div class="grid"><div><div class="muted small">Effectif ${e.year - 1}${e.first_year ? ' (première année : effectif du mois)' : ''}</div><div class="kpi">${num(e.base)}</div></div>
       <div><div class="muted small">Effectif retenu pour la paie ${e.year}</div><div class="kpi">${e.retained}</div><div class="small muted">${e.retained < Math.floor(e.base) ? 'seuil atteint mais pas encore applicable (règle des 5 ans)' : 'transmis au moteur de calcul'}</div></div></div>

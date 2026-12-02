@@ -101,7 +101,8 @@ function register(app, ctx) {
     const emps = q.all('SELECT start_date, end_date, exit_date, contract_type, cdd_reason, weekly_hours, hors_effectif, active FROM employees WHERE company_id = ?', companyId);
     return Eff.compute(emps, year, ov);
   };
-  const headcountOf = (companyId) => effectifOf(companyId).retained;
+  // Effectif retenu pour l'année du bulletin (et non l'année en cours : un bulletin de décembre refait en janvier garde son effectif)
+  const headcountOf = (companyId, year) => effectifOf(companyId, year || undefined).retained;
   const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
 
   /** Moteurs et contrôles choisis par l'entreprise. */
@@ -120,7 +121,7 @@ function register(app, ctx) {
   }
 
   async function compute(c, e, period, vars) {
-    const headcount = headcountOf(c.id);
+    const headcount = headcountOf(c.id, Number(String(period).slice(0, 4)));
     const site = vmSite(c, e);
     const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate, vm_rate: site?.vm_rate ?? null, vm_insee: site?.commune_insee ?? null };
     const slip = await computePayslip({ period, company: { ...c, headcount }, employee, vars });
@@ -376,7 +377,19 @@ function register(app, ctx) {
   // ---------- Effectif (Sécurité sociale, loi PACTE) ----------
   app.get('/api/effectif', auth, role('admin'), (req, res) => {
     const year = Number(req.query.year) || Number(R.localDate(clock()).slice(0, 4));
-    res.json(effectifOf(req.user.company_id, year));
+    const eff = effectifOf(req.user.company_id, year);
+    // Contribution à la formation professionnelle : taux appliqué et raison, en clair
+    const s11 = eff.seuils.find((x) => x.seuil === 11);
+    const official = Object.values(eff.years).filter((y) => y.source === 'officiel').length;
+    eff.cfp = {
+      rate: eff.retained >= 11 ? 1 : 0.55,
+      reason: !s11.reached ? `effectif ${eff.year - 1} inférieur à 11 : taux réduit de 0,55 %`
+        : s11.applies ? `11 salariés ou plus pendant 5 années civiles consécutives (${eff.year - 5} à ${eff.year - 1}) : taux de 1 %`
+          : `seuil de 11 atteint, mais depuis ${s11.years_reached} année(s) seulement : la loi PACTE garde le taux de 0,55 % jusqu'à fin ${s11.from_year - 1} (1 % à partir de ${s11.from_year})`,
+      estimated: official === 0,
+      apprentices: 'Sous 11 salariés, les salaires des apprentis sont exonérés de CFP.',
+    };
+    res.json(eff);
   });
   app.put('/api/effectif', auth, role('admin'), (req, res) => {
     const b = (req.body || {}).years || {}, out = {};
