@@ -27,6 +27,7 @@ const qualiopiRoutes = require('./routes/qualiopi');
 const prepa = require('./routes/prepa');
 const recrutement = require('./routes/recrutement');
 const formation = require('./routes/formation');
+const fournisseur = require('./routes/fournisseur');
 const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
@@ -219,6 +220,7 @@ function createApp(db, opts = {}) {
       company: publicCompany(c, req.user.role === 'admin'),
       companies: q.all('SELECT m.company_id, m.role, co.name, co.region FROM memberships m JOIN companies co ON co.id = m.company_id WHERE m.user_id = ? ORDER BY co.region, co.name', req.user.id),
       group_viewer: Boolean(c.group_id && q.get('SELECT 1 FROM group_viewers WHERE user_id = ? AND group_id = ?', req.user.id, c.group_id)),
+      operator: Boolean(fz && fz.isOperator(req.user)),
     });
   });
 
@@ -1911,6 +1913,7 @@ function createApp(db, opts = {}) {
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
+  const fz = fournisseur.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent });
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {

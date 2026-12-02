@@ -129,6 +129,7 @@ const ROUTES = {
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/groupe': { label: 'Groupe', section: 'Groupe', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.filter((c) => c.role === 'admin').length > 1 },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
+  '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
 };
 const SECTIONS = ['Mon espace', 'Équipe', 'RH', 'Paie', 'Groupe', 'Paramètres'];
@@ -292,6 +293,7 @@ const ICON_PATHS = {
   '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
   '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
   '#/groupe': '<rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6M7 7h4M7 11h4M7 15h4"/>',
+  '#/fournisseur': '<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>',
   '#/parametres': '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
 };
 const navIcon = (h) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[h] || '<circle cx="12" cy="12" r="8"/>'}</svg>`;
@@ -1939,7 +1941,7 @@ async function tableFilters(table, opts = {}) {
   let saved = {}; try { saved = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch { saved = {}; }
   const sel = (f, label, o) => `<select data-f="${f}"><option value="">${label}</option>${Object.entries(o).map(([k, l]) => `<option value="${esc(k)}" ${saved[f] === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   const bar = document.createElement('div'); bar.className = 'fbar';
-  bar.innerHTML = `<input type="search" data-f="q" placeholder="Rechercher un salarié…" value="${esc(saved.q || '')}">
+  bar.innerHTML = `<input type="search" data-f="q" placeholder="${esc(opts.searchLabel || 'Rechercher un salarié…')}" value="${esc(saved.q || '')}">
     ${d.sites.length > 1 ? sel('site', 'Tous les sites', Object.fromEntries(d.sites.map((x) => [String(x.id), x.name]))) : ''}
     ${opts.types ? sel('type', opts.typeLabel || 'Tous les types', opts.types) : ''}${opts.statuses ? sel('status', 'Tous les statuts', opts.statuses) : ''}
     ${opts.period === false ? '' : `<label>Du <input type="date" data-f="from" value="${esc(saved.from || '')}"></label><label>au <input type="date" data-f="to" value="${esc(saved.to || '')}"></label>`}
@@ -2458,6 +2460,81 @@ async function mailCard(box) {
   box.querySelector('#mltest')?.addEventListener('click', async (ev) => { ev.target.disabled = true; try { const r = await api('POST', '/api/mail/test'); toast(`E-mail de test envoyé à ${r.to}`); } catch (e) { toast(e.message); } mailCard(box); });
   box.querySelector('#mlrecap')?.addEventListener('click', async () => { try { const r = await api('POST', '/api/mail/recap'); toast(r.nothing ? 'Rien à signaler aujourd\'hui : pas d\'e-mail envoyé' : `Récapitulatif envoyé (${r.sent})`); } catch (e) { toast(e.message); } mailCard(box); });
   box.querySelector('#mldel')?.addEventListener('click', async () => { if (!confirm('Supprimer la clé Brevo ? Les e-mails ne partiront plus.')) return; await api('PUT', '/api/mail/settings', { api_key: '', enabled: false }); mailCard(box); });
+}
+
+/** Mon abonnement ZotRH (côté structure cliente) : offre, salariés du mois, montant estimé, factures. */
+async function aboCard(box) {
+  if (!box) return;
+  const a = await api('GET', '/api/abonnement');
+  box.innerHTML = `<h2>Mon abonnement ZotRH</h2>
+    <div class="grid"><div><div class="muted small">Offre</div><div class="kpi" style="font-size:1.4rem">${esc(a.plan_label)}</div><div class="small muted">${esc(a.status_label)} · engagement ${esc(a.engagement)}</div></div>
+      <div><div class="muted small">Salariés actifs en ${monthLabel(a.period)}</div><div class="kpi" style="font-size:1.4rem">${a.counts.standard + a.counts.reduced}</div><div class="small muted">dont ${a.counts.reduced} apprenti(s) ou stagiaire(s) à tarif réduit</div></div>
+      <div><div class="muted small">Montant estimé du mois</div><div class="kpi" style="font-size:1.4rem">${euros(Math.round(a.ht * 100))} HT</div><div class="small muted">${euros(Math.round(a.ttc * 100))} TTC</div></div></div>
+    <details class="small"><summary>Détail du calcul</summary>${a.lines.map((l) => `<div class="absent"><span>${esc(l.label)}</span><span>${euros(Math.round(l.amount * 100))}</span></div>`).join('')}</details>
+    ${a.invoices.length ? `<h3>Factures</h3>${a.invoices.map((i) => `<div class="absent"><span>${esc(i.number)} · ${monthLabel(i.period)} · ${euros(i.ttc_cents)} TTC ${i.status === 'payee' ? '<span class="pill ok">payée</span>' : '<span class="pill warn">à régler</span>'}</span><button type="button" class="ghost small" data-abf="${i.id}">Voir</button></div>`).join('')}` : ''}
+    <p class="small muted">Sont comptés les salariés présents au moins un jour dans le mois (les fiches « hors effectif » ne sont pas comptées). <a href="/tarifs.html" target="_blank" rel="noopener">Voir la grille tarifaire</a></p>`;
+  box.querySelectorAll('[data-abf]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/abonnement/factures/${b.dataset.abf}.pdf`, 'Facture')));
+}
+
+// ---------------- Espace fournisseur (éditrice de ZotRH) ----------------
+let FZ_PERIOD = null;
+async function viewFournisseur(v) {
+  const d = await api('GET', `/api/fournisseur${FZ_PERIOD ? `?period=${FZ_PERIOD}` : ''}`);
+  FZ_PERIOD = d.period;
+  const inv = await api('GET', '/api/fournisseur/factures');
+  const sv = d.seller || {};
+  v.innerHTML = `<h1>Espace fournisseur</h1>
+    <div class="grid">
+      <div class="card"><div class="muted small">Structures clientes</div><div class="kpi">${d.rows.length}</div><div class="small muted">${d.rows.filter((r) => r.sub.status === 'actif').length} active(s), ${d.rows.filter((r) => r.sub.status === 'essai').length} en essai</div></div>
+      <div class="card"><div class="muted small">Revenu mensuel (abonnements actifs)</div><div class="kpi">${euros(Math.round(d.mrr * 100))}</div><div class="small muted">HT, ${monthLabel(d.period)}</div></div>
+      <div class="card"><div class="muted small">Factures à encaisser</div><div class="kpi">${inv.filter((i) => i.status !== 'payee').length}</div><div class="small muted">${euros(inv.filter((i) => i.status !== 'payee').reduce((s, i) => s + i.ttc_cents, 0))} TTC</div></div></div>
+    <div class="card"><div class="row" style="justify-content:space-between"><label style="margin:0">Mois<input type="month" id="fzper" value="${d.period}" style="width:auto"></label>
+      <span class="row"><button type="button" id="fzall">Émettre les factures du mois (abonnements actifs)</button><a class="btnlike ghost" href="/api/fournisseur/factures.csv">Exporter les factures</a><a class="btnlike ghost" href="/tarifs.html" target="_blank" rel="noopener">Page Tarifs</a></span></div>
+      <div class="table-wrap"><table id="fztab"><thead><tr><th>Structure</th><th>Offre</th><th>Statut</th><th class="num">Salariés</th><th class="num">Montant HT</th><th>Facture du mois</th><th></th></tr></thead><tbody>
+        ${d.rows.map((r) => `<tr data-emp="" data-type="${r.sub.plan}" data-status="${r.sub.status}" data-name="${esc(`${r.name} ${r.siret || ''}`)}"><td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${esc(r.siret || '')} · depuis le ${fr(r.created_at.slice(0, 10))}</small></td>
+          <td>${esc(d.plans[r.sub.plan]?.label || r.sub.plan)}<small class="muted" style="display:block">${esc(r.sub.engagement)}${r.sub.launch_until ? ` · lancement jusqu'au ${fr(r.sub.launch_until)}` : ''}${r.sub.discount_pct ? ` · remise ${num(r.sub.discount_pct)} %` : ''}</small></td>
+          <td><span class="pill ${r.sub.status === 'actif' ? 'ok' : r.sub.status === 'essai' ? 'warn' : ''}">${esc(d.statuts[r.sub.status])}</span></td>
+          <td class="num">${r.counts.standard + r.counts.reduced}${r.counts.reduced ? `<small class="muted" style="display:block">dont ${r.counts.reduced} réduit(s)</small>` : ''}</td><td class="num">${euros(Math.round(r.ht * 100))}</td>
+          <td>${r.invoice ? `${esc(r.invoice.number)} ${r.invoice.status === 'payee' ? '<span class="pill ok">payée</span>' : '<span class="pill warn">émise</span>'}` : '—'}</td>
+          <td><div class="vacts"><button type="button" class="ghost small" data-fzed="${r.id}">Abonnement</button>${r.invoice ? '' : `<button type="button" class="ghost small" data-fzinv="${r.id}">Facturer</button>`}</div></td></tr>`).join('')}</tbody></table></div>
+      <p class="small muted">Comptés : salariés présents au moins un jour dans le mois, hors fiches « hors effectif » ; apprentis et stagiaires à moitié prix. Mise en service à facturer à part : offerte jusqu'à 10 salariés, 290 € jusqu'à 49, 590 € au-delà.</p></div>
+    <div class="card"><h2>Factures</h2><div class="table-wrap"><table><thead><tr><th>Numéro</th><th>Structure</th><th>Mois</th><th>Émise le</th><th class="num">TTC</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${inv.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(i.name)}</td><td>${monthLabel(i.period)}</td><td>${fr(i.issued_at)}</td><td class="num">${euros(i.ttc_cents)}</td>
+        <td>${i.status === 'payee' ? `<span class="pill ok">payée le ${fr(i.paid_at)}</span>` : `<span class="pill warn">à encaisser (échéance ${fr(i.due_at)})</span>`}</td>
+        <td><div class="acts"><button type="button" class="ghost small" data-fzpdf="${i.id}">Voir</button><button type="button" class="ghost small" data-fzpaid="${i.id}" data-v="${i.status === 'payee' ? 'emise' : 'payee'}">${i.status === 'payee' ? 'Annuler le paiement' : 'Marquer payée'}</button></div></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucune facture.</td></tr>'}</tbody></table></div></div>
+    <div class="card"><details ${sv.name ? '' : 'open'}><summary><strong>Mes informations de facturation</strong> <small class="muted">apparaissent sur les factures</small></summary>
+      <form id="fzsv" class="grid"><label>Raison sociale ou nom<input name="name" value="${esc(sv.name || '')}" required maxlength="120"></label><label>SIRET<input name="siret" value="${esc(sv.siret || '')}" required maxlength="20"></label>
+        <label style="grid-column:span 2">Adresse<input name="address" value="${esc(sv.address || '')}" required maxlength="300"></label><label>N° de TVA intracommunautaire<input name="tva_number" value="${esc(sv.tva_number || '')}" data-allow-empty="1"></label>
+        <label>E-mail<input type="email" name="email" value="${esc(sv.email || '')}" data-allow-empty="1"></label><label>IBAN (paiement par virement)<input name="iban" value="${esc(sv.iban || '')}" data-allow-empty="1"></label><label>BIC<input name="bic" value="${esc(sv.bic || '')}" data-allow-empty="1"></label>
+        <label style="grid-column:1/-1">Mentions complémentaires<input name="mentions" value="${esc(sv.mentions || '')}" maxlength="500" data-allow-empty="1" placeholder="ex. Micro-entreprise, dispensée d'immatriculation au RCS"></label>
+        <label class="row small" style="grid-column:1/-1"><input type="checkbox" name="franchise" ${sv.franchise ? 'checked' : ''} style="width:auto"> Franchise en base de TVA (micro-entreprise sous les seuils) : « TVA non applicable, article 293 B du CGI »</label>
+        <div><button type="submit">Enregistrer</button></div></form></details></div>
+    ${d.operator_env ? '' : '<p class="small muted">Accès à cet espace : le créateur du premier espace du serveur. Pour le donner à d\'autres adresses, ajoutez ZOTRH_OPERATOR_EMAILS dans la configuration du serveur.</p>'}`;
+  const reload = () => viewFournisseur(v);
+  $('#fzper').addEventListener('change', (ev) => { FZ_PERIOD = ev.target.value; reload(); });
+  tableFilters($('#fztab'), { name: 'fournisseur', types: Object.fromEntries(Object.entries(d.plans).map(([k, p]) => [k, p.label])), typeLabel: 'Toutes les offres', statuses: d.statuts, period: false, searchLabel: 'Rechercher une structure…' });
+  $('#fzall').addEventListener('click', async () => { if (!confirm(`Émettre les factures de ${monthLabel(d.period)} pour tous les abonnements actifs ?`)) return; try { const r = await api('POST', '/api/fournisseur/factures', { all: true, period: d.period }); toast(`${r.created} facture(s) émise(s)`); reload(); } catch (e) { toast(e.message); } });
+  v.querySelectorAll('[data-fzinv]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', '/api/fournisseur/factures', { company_id: Number(b.dataset.fzinv), period: d.period }); toast('Facture émise'); reload(); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-fzpdf]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/fournisseur/factures/${b.dataset.fzpdf}.pdf`, 'Facture')));
+  v.querySelectorAll('[data-fzpaid]').forEach((b) => b.addEventListener('click', async () => { await api('PUT', `/api/fournisseur/factures/${b.dataset.fzpaid}`, { status: b.dataset.v }); reload(); }));
+  onSubmit($('#fzsv'), async (x) => { x.franchise = Boolean(x.franchise); await api('PUT', '/api/fournisseur/vendeur', x); toast('Informations de facturation enregistrées'); reload(); });
+  v.querySelectorAll('[data-fzed]').forEach((b) => b.addEventListener('click', () => {
+    const r = d.rows.find((x) => x.id === Number(b.dataset.fzed)), s2 = r.sub;
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Abonnement : ${esc(r.name)}</h2><form id="fzf" class="grid">
+      <label>Offre<select name="plan">${Object.entries(d.plans).map(([k, p]) => `<option value="${k}" ${s2.plan === k ? 'selected' : ''}>${esc(p.label)} (${p.price} € / salarié)</option>`).join('')}</select></label>
+      <label>Statut<select name="status">${Object.entries(d.statuts).map(([k, l]) => `<option value="${k}" ${s2.status === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label>Engagement<select name="engagement"><option value="annuel" ${s2.engagement !== 'mensuel' ? 'selected' : ''}>Annuel</option><option value="mensuel" ${s2.engagement === 'mensuel' ? 'selected' : ''}>Sans engagement (+20 %)</option></select></label>
+      <label>Début<input type="date" name="start_date" value="${esc(s2.start_date || '')}" data-allow-empty="1"></label>
+      <label>Offre de lancement (−30 %) jusqu'au<input type="date" name="launch_until" value="${esc(s2.launch_until || '')}" data-allow-empty="1"></label>
+      <label>Remise commerciale (%)<input name="discount_pct" inputmode="decimal" value="${s2.discount_pct ?? ''}" data-allow-empty="1"></label>
+      <label>E-mail de facturation<input type="email" name="billing_email" value="${esc(s2.billing_email || '')}" data-allow-empty="1"></label>
+      <label style="grid-column:1/-1">Notes<input name="notes" value="${esc(s2.notes || '')}" maxlength="1000" data-allow-empty="1"></label>
+      <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="fzx">Annuler</button></div></form></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#fzx').addEventListener('click', () => box.remove());
+    onSubmit(box.querySelector('#fzf'), async (x) => { await api('PUT', `/api/fournisseur/abonnements/${r.id}`, { start_date: '', launch_until: '', discount_pct: '', billing_email: '', notes: '', ...x }); box.remove(); toast('Abonnement enregistré'); reload(); });
+  }));
 }
 
 /** Logo de l'entreprise : apposé sur tous les documents produits par ZotRH. */
@@ -4485,6 +4562,7 @@ async function viewSettings(v) {
     <div class="card" id="admins"></div>
     <div class="card" id="logocard"></div>
     <div class="card" id="mailcard"></div>
+    <div class="card" id="abocard"></div>
     <div class="card" id="sec2fa"></div>
     <div class="card" id="ctrlcard"></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
@@ -4595,6 +4673,7 @@ async function viewSettings(v) {
   twoFaCard($('#sec2fa')).catch(() => {});
   logoCard($('#logocard')).catch(() => {});
   mailCard($('#mailcard')).catch(() => {});
+  aboCard($('#abocard')).catch(() => {});
   controlsCard($('#ctrlcard')).catch(() => {});
   api('GET', '/api/admins').then((a) => {
     const named = a.admins.filter((x) => !x.owner).length;

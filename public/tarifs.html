@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tarifs ZotRH</title>
+  <meta name="description" content="ZotRH, le logiciel RH et paie conçu pour La Réunion : tarifs et simulateur.">
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    body { background: #f4f1ee; margin: 0; }
+    .tw { max-width: 1060px; margin: 0 auto; padding: 28px 16px 60px; }
+    .hero { text-align: center; margin-bottom: 22px; }
+    .hero h1 { margin: 6px 0; font-size: clamp(1.8rem, 4vw, 2.6rem); }
+    .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .plan { display: flex; flex-direction: column; gap: 6px; }
+    .plan.star { border: 2px solid var(--bordeaux); }
+    .price { font-size: 2.2rem; font-weight: 800; color: var(--bordeaux); }
+    .price small { display: block; font-size: .85rem; font-weight: 500; color: var(--muted); }
+    .sim { margin-top: 20px; }
+    .sim-out { font-size: 1.6rem; font-weight: 800; color: var(--bordeaux); }
+    .pill-star { align-self: flex-start; }
+    ul.feat { padding-left: 18px; margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <main class="tw" id="app"><p class="muted">Chargement…</p></main>
+  <script src="/tarifs.js"></script>
+</body>
+</html>
