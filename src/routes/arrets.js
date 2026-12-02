@@ -230,6 +230,21 @@ function register(app, ctx) {
   });
 
   /** Avis d'arrêt (volet employeur) ou attestation : déposé dans le coffre-fort du salarié. */
+  // Relance en un clic : rappel des règles de transmission de l'arrêt de travail (une fois par jour et par salarié)
+  const RAPPEL = "Rappel : en cas d'arrêt de travail, transmettez votre avis d'arrêt (volet 3, pour l'employeur) dans les 48 heures, et envoyez les volets 1 et 2 à votre caisse (CGSS), sauf si votre médecin l'a fait en ligne. Déposez-le dans ZotRH : Absences, Déclarer un arrêt de travail. Pour une prolongation, même délai.";
+  const lastRelance = new Map();
+  app.post('/api/arrets/relance', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const e = ownEmployee(req, b.employee_id);
+    const key = `${e.id}`, prev = lastRelance.get(key) || 0;
+    if (Date.now() - prev < 86400000) throw bad('Ce salarié a déjà été relancé il y a moins de 24 heures');
+    lastRelance.set(key, Date.now());
+    const extra = String(b.message || '').trim().slice(0, 400);
+    push.toEmployee(e.id, { title: 'Arrêt de travail : merci de transmettre votre avis', body: `${extra ? `${extra} ` : ''}${RAPPEL}`, url: '/#/conges', tag: 'arrets' });
+    audit(req, 'arret.relance', { employee_id: e.id });
+    res.json({ ok: true, rappel: RAPPEL });
+  });
+
   app.post('/api/arrets/:id/document', auth, express.raw({ type: DOC_TYPES, limit: '10mb' }), (req, res) => {
     const a = load(req, req.params.id);
     if (!isAdmin(req) && a.employee_id !== req.user.employee_id) throw new HttpError(403, 'Accès refusé');

@@ -203,7 +203,11 @@ function register(app, ctx) {
   }
 
   app.get('/api/contrats/parcours', auth, role('admin'), (req, res) => {
-    res.json({ ...cfgOf(req.user.company_id), templates: q.all('SELECT id, title, action FROM doc_templates WHERE company_id = ? ORDER BY title', req.user.company_id) });
+    const P = require('../lib/modeles').PRESETS;
+    const templates = q.all('SELECT id, title, action, kind FROM doc_templates WHERE company_id = ? ORDER BY title', req.user.company_id);
+    // Modèles de départ pas encore créés : proposés aussi (créés à la première sélection)
+    const presets = Object.entries(P).filter(([, x]) => !templates.some((t) => t.title === x.title)).map(([key, x]) => ({ key, title: x.title, action: x.action }));
+    res.json({ ...cfgOf(req.user.company_id), templates, presets });
   });
   app.put('/api/contrats/parcours', auth, role('admin'), (req, res) => {
     const b = req.body || {};

@@ -5,6 +5,7 @@ const Logo = require('../lib/logo');
 
 const express = require('express');
 const { computePayslip, keyParameters } = require('../lib/payroll');
+const Eff = require('../lib/effectif');
 const { renderBulletin } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
@@ -91,9 +92,16 @@ function register(app, ctx) {
     return v;
   }
 
-  /** Effectif retenu pour les cotisations et la LODEOM : salariés en poste, hors apprentis, stagiaires et fiches « hors effectif ». */
-  const headcountOf = (companyId) => q.get(`SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1
-    AND COALESCE(hors_effectif, 0) = 0 AND contract_type NOT IN ('APPRENTISSAGE', 'STAGE')`, companyId).n;
+  /** Effectif retenu pour les cotisations et la LODEOM (Sécurité sociale, loi PACTE) : moyenne de l'année précédente,
+   *  seuils appliqués après 5 années civiles consécutives ; effectifs officiels saisis prioritaires. */
+  try { q.run('ALTER TABLE companies ADD COLUMN effectifs TEXT'); } catch { /* déjà présente */ }
+  const effectifOf = (companyId, year = Number(R.localDate(clock()).slice(0, 4))) => {
+    const c = q.get('SELECT effectifs FROM companies WHERE id = ?', companyId);
+    let ov = {}; try { ov = JSON.parse(c?.effectifs || '{}'); } catch { ov = {}; }
+    const emps = q.all('SELECT start_date, end_date, exit_date, contract_type, cdd_reason, weekly_hours, hors_effectif, active FROM employees WHERE company_id = ?', companyId);
+    return Eff.compute(emps, year, ov);
+  };
+  const headcountOf = (companyId) => effectifOf(companyId).retained;
   const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
 
   /** Moteurs et contrôles choisis par l'entreprise. */
@@ -365,6 +373,25 @@ function register(app, ctx) {
     { id: 'dsn', name: 'Cahier technique de la DSN (NEODeS)', how: 'Veille annuelle sur dsn-info.fr : rappel chaque automne.', url: 'https://www.dsn-info.fr' },
     { id: 'feries', name: 'Jours fériés de La Réunion (Etalab)', how: 'Calendrier intégré à ZotRH, vérifiable sur l\'API officielle.', url: 'https://calendrier.api.gouv.fr/jours-feries/la-reunion.json' },
   ];
+  // ---------- Effectif (Sécurité sociale, loi PACTE) ----------
+  app.get('/api/effectif', auth, role('admin'), (req, res) => {
+    const year = Number(req.query.year) || Number(R.localDate(clock()).slice(0, 4));
+    res.json(effectifOf(req.user.company_id, year));
+  });
+  app.put('/api/effectif', auth, role('admin'), (req, res) => {
+    const b = (req.body || {}).years || {}, out = {};
+    for (const [y, v] of Object.entries(b)) {
+      if (!/^\d{4}$/.test(y)) continue;
+      if (v === '' || v == null) continue;
+      const n = Number(String(v).replace(',', '.'));
+      if (!(n >= 0 && n < 100000)) throw bad(`Effectif ${y} invalide`);
+      out[y] = Math.round(n * 100) / 100;
+    }
+    q.run('UPDATE companies SET effectifs = ? WHERE id = ?', JSON.stringify(out), req.user.company_id);
+    audit(req, 'effectif.officiel', { years: Object.keys(out) });
+    res.json(effectifOf(req.user.company_id));
+  });
+
   /** Résultat de la dernière mise à jour automatique (écrit par deploy/auto-update.sh). */
   function autoUpdateStatus() {
     try { return JSON.parse(require('node:fs').readFileSync(process.env.ZOTRH_UPDATE_STATUS || '/var/lib/zotrh/maj-auto.json', 'utf8')); } catch { return null; }

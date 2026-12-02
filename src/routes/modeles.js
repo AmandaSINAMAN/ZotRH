@@ -107,6 +107,20 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  /** Aperçu d'un modèle de la galerie avant de le créer (exemple de salarié fictif), dans la mise en page choisie. */
+  app.get('/api/modeles/preset/:key/apercu.pdf', auth, role('admin'), async (req, res, next) => {
+    try {
+      const P = M.PRESETS[req.params.key];
+      if (!P) throw new HttpError(404, 'Modèle inconnu');
+      const c = company(req.user.company_id);
+      const sample = { first_name: 'Camille', last_name: 'Exemple', job_title: 'Formatrice', department: 'Pédagogie', start_date: today(), contract_type: 'CDI', weekly_hours: 35, base_salary_cents: 200000, classification: 'B1' };
+      const { text } = M.fill(P.body, { c, e: sample, today: today(), site: { name: 'Site principal', address: c.address || '' }, manager: { first_name: 'Responsable', last_name: 'Exemple' } });
+      const design = M.DESIGNS[req.query.design] ? req.query.design : P.design || 'classique';
+      const buf = await Logo.apply(c.id, await M.render({ title: P.title, text, company: c, draft: true, design }));
+      res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store').set('Content-Disposition', `inline; filename="apercu-${req.params.key}.pdf"`).send(buf);
+    } catch (err) { next(err); }
+  });
+
   /** Aperçu pour un salarié (champs remplis) ou avec des champs d'exemple. */
   app.get('/api/modeles/:id/apercu.pdf', auth, role('admin'), async (req, res, next) => {
     try {
