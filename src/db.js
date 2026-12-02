@@ -798,6 +798,7 @@ function migrate(db) {
   add('companies', 'rcc_equivalence', "TEXT NOT NULL DEFAULT 'majore'"); // 'majore' (1 h à 25 % = 1 h 15) ou 'simple' (1 h = 1 h, majoration payée)
   add('documents', 'folder', 'TEXT');
   add('documents', 'mime', 'TEXT'); // type du fichier déposé (PDF, Word, Excel, photo) // dossier du coffre-fort, ex. « Contrats/Avenants »
+  add('documents', 'reminded_at', 'TEXT'); // dernière relance du salarié (document à signer ou à lire)
   add('companies', 'rcc_rate', 'INTEGER NOT NULL DEFAULT 10'); // taux de majoration fixé par accord (10 % minimum)
   add('companies', 'orgchart_key', 'TEXT'); // organigramme importé (fichier chiffré)
   add('companies', 'orgchart_mime', 'TEXT');

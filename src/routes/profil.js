@@ -161,6 +161,39 @@ function register(app, ctx) {
     res.json({ ok: true });
   });
 
+  // Règles de rattachement automatique, d'après le niveau, le service et le site de chacun :
+  //   salarié → référent de son service sur son site, sinon responsable de son service (même site d'abord) ;
+  //   référent → responsable de son service ; responsable → direction ; direction : en haut.
+  // Aperçu d'abord (apply absent), puis application. Les personnes sans règle applicable ne bougent pas.
+  app.post('/api/orgchart/auto', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const emps = q.all('SELECT id, first_name, last_name, department, site_id, org_level, manager_id FROM employees WHERE company_id = ? AND active = 1 AND hors_effectif = 0', req.user.company_id);
+    const lvl = (e) => e.org_level || 'salarie';
+    const same = (a, x) => (a.department || '') === (x.department || '');
+    const pick = (list, e) => list.find((x) => x.site_id === e.site_id) || (list.length === 1 ? list[0] : null);
+    const direction = emps.filter((x) => lvl(x) === 'direction');
+    const changes = [];
+    for (const e of emps) {
+      let to;
+      if (lvl(e) === 'direction') to = null;
+      else if (lvl(e) === 'responsable') to = direction.length === 1 ? direction[0].id : undefined;
+      else {
+        const resp = emps.filter((x) => x.id !== e.id && lvl(x) === 'responsable' && same(x, e));
+        const ref = lvl(e) === 'salarie' ? emps.filter((x) => x.id !== e.id && lvl(x) === 'referent' && same(x, e) && x.site_id === e.site_id) : [];
+        const m = ref[0] || pick(resp, e) || (direction.length === 1 && !resp.length ? direction[0] : null);
+        to = m ? m.id : undefined;
+      }
+      if (to === undefined || to === e.manager_id) continue;
+      const name = (id) => { const x = emps.find((y) => y.id === id); return x ? `${x.first_name} ${x.last_name}` : 'personne (en haut)'; };
+      changes.push({ id: e.id, name: `${e.first_name} ${e.last_name}`, from: e.manager_id ? name(e.manager_id) : 'personne', to: name(to), manager_id: to });
+    }
+    if (b.apply) {
+      for (const c of changes) q.run('UPDATE employees SET manager_id = ? WHERE id = ? AND company_id = ?', c.manager_id, c.id, req.user.company_id);
+      audit(req, 'orgchart.auto', { changes: changes.length });
+    }
+    res.json({ changes, applied: Boolean(b.apply) });
+  });
+
   // Import d'un organigramme existant sous forme de tableau (Excel ou CSV) : Nom, Prénom, Poste, Service, Responsable
   app.post('/api/orgchart/import', auth, role('admin'), express.raw({ type: () => true, limit: '5mb' }), async (req, res, next) => {
     try {

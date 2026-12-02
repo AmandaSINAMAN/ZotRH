@@ -495,7 +495,7 @@ function register(app, ctx) {
   app.get('/api/orgchart-layout', auth, (req, res) => {
     const c = company(req.user.company_id);
     let structures = {}; try { structures = JSON.parse(c.org_structures || '{}'); } catch { /* vide */ }
-    res.json({ structures, sites: q.all('SELECT id, name FROM sites WHERE company_id = ? ORDER BY name', c.id) });
+    res.json({ structures, sites: q.all('SELECT id, name, siret FROM sites WHERE company_id = ? ORDER BY name', c.id), company_siret: c.siret || null });
   });
   app.put('/api/orgchart-layout', auth, role('admin'), (req, res) => {
     const b = (req.body || {}).structures || {};

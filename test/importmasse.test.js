@@ -36,11 +36,12 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-03-03' })).data;
 
   // Bulletin dans « Dossiers/HOARAU Léa/Paie » : salarié reconnu par le dossier, classification lue, sous-dossier conservé
-  let r = (await up(await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']), 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
+  const slip = await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']);
+  let r = (await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
   assert.equal(r.stored, true); assert.equal(r.employee_id, L.id); assert.match(r.method, /dossier/); assert.equal(r.kind, 'bulletin'); assert.equal(r.folder, 'Paie');
   assert.ok(r.filled.some((f) => /classification « B1 »/.test(f)));
-  // Même fichier : doublon
-  r = (await up(await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']), 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
+  // Même fichier déposé une seconde fois (mêmes octets) : doublon
+  r = (await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
   assert.equal(r.duplicate, true);
   // Attestation SST en Word, visite médicale en PDF : Suivi RH et fiche complétés
   r = (await up(await docx('Attestation de formation Sauveteur Secouriste du Travail (SST) du 12/03/2025'), 'attestation SST.docx', 'Dossiers/Payet Kévin/Formations/attestation SST.docx')).data;

@@ -80,6 +80,7 @@ const ROUTES = {
   '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
+  '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v) },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, badge: 'nb-ecarts' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
   '#/salaries': { label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
@@ -236,6 +237,7 @@ const ICON_PATHS = {
   '#/coffre': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   '#/mutuelle': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
   '#/mutuelle-rh': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  '#/temps-salaries': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   '#/planning': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M7 14h3M14 14h3M7 17h3"/>',
   '#/equipe': '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.4A8 8 0 1 1 21 12z"/>',
   '#/organigramme': '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
@@ -1005,13 +1007,32 @@ function folderTree(docs, render, extraFolders = []) {
   return draw(root, 0);
 }
 
+// Coffre-fort administrateur : état d'un document, ligne d'un document dans la vue « par salarié »
+let VAULT_TAB = 'salaries', VAULT_EMP = null, VAULT_EMP_Q = '';
+const DOC_STATES = { a_faire: 'En attente du salarié', fait: 'Signé ou lu', non_ouvert: 'Pas encore ouvert', ouvert: 'Ouvert' };
+const docState = (d) => (d.action ? (d.action_done_at ? 'fait' : 'a_faire') : d.first_viewed_at ? 'ouvert' : 'non_ouvert');
+const adminDocRow = (d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+    ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
+    ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'signature attendue' : 'lecture attendue'}</span>` : ''}
+    ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'lu'} le ${fr(d.action_done_at)}</span>` : ''}
+    <small class="muted">Déposé le ${fr(d.uploaded_at)} · ${d.first_viewed_at ? `ouvert par le salarié le ${fr(d.first_viewed_at)}` : 'pas encore ouvert'}</small></div>
+  <div class="vacts"><button type="button" class="ghost small" data-vdl="${d.id}">Télécharger</button>
+    ${d.action && !d.action_done_at ? `<button type="button" class="ghost small" data-vrem="${d.id}">Relancer</button>` : ''}
+    ${d.action_done_at ? `<button type="button" class="ghost small" data-vproof="${d.id}">Preuve</button>` : ''}
+    <button type="button" class="ghost small" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
+    ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="ghost small" data-vdel="${d.id}">Retirer</button>`}</div></div>`;
+
 async function viewVault(v) {
   parcoursBanner(v);
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
   KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
-    ${admin ? `<div class="card"><h2>Déposer les bulletins du mois</h2>
+    ${admin ? `<div class="tabs vtabs">${[['salaries', '👥 Par salarié'], ['signatures', '✍️ Signatures en attente <span class="nbadge" id="vsigc" hidden></span>'], ['deposer', '⬆️ Déposer'], ['tous', '📄 Tous les documents']].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
+      <div class="vpane" data-vp="salaries" ${VAULT_TAB === 'salaries' ? '' : 'hidden'}><div class="card" id="vsal"><p class="muted small">Chargement…</p></div></div>
+      <div class="vpane" data-vp="signatures" ${VAULT_TAB === 'signatures' ? '' : 'hidden'}><div class="card" id="vsig"><p class="muted small">Chargement…</p></div></div>
+      <div class="vpane" data-vp="deposer" ${VAULT_TAB === 'deposer' ? '' : 'hidden'}>
+      <div class="card"><h2>Déposer les bulletins du mois</h2>
       <p class="muted small">Déposez le PDF complet fourni par votre gestionnaire de paie. ZotRH reconnaît chaque bulletin (par le matricule, sinon par le nom et le prénom), vous montre la répartition, puis le range dans le coffre-fort de chaque salarié. Chaque salarié ne voit que ses propres bulletins.</p>
       <div class="row"><input type="file" id="pdf" accept="application/pdf" style="max-width:420px"><button id="read">Lire le fichier</button></div>
       <div id="preview"></div></div>
@@ -1031,7 +1052,8 @@ async function viewVault(v) {
         <p class="muted small">Les mêmes dossiers apparaissent dans le coffre-fort de chaque salarié, qui n'y voit que ses propres documents. Sans dossier choisi, ZotRH range automatiquement (Bulletins de paie › 2026, Contrats et avenants…). Pour un sous-dossier, utilisez « / » : <em>Formation/Attestations</em>.</p>
         <form id="vff" class="row"><input name="path" required maxlength="200" placeholder="Nouveau dossier, ex. Formation/Attestations" style="flex:1;min-width:220px"><button type="submit">Créer</button></form>
         <div id="vflist" class="small"></div></div>
-      <div class="card"><h2>Documents déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div>` : ''}
+      </div>
+      <div class="vpane" data-vp="tous" ${VAULT_TAB === 'tous' ? '' : 'hidden'}><div class="card"><h2>Tous les documents déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div></div>` : ''}
     ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
       <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
       <div class="alert ${ME.employee.ebulletin_optout ? 'medium' : 'info'} row" style="justify-content:space-between">
@@ -1059,6 +1081,12 @@ async function viewVault(v) {
   v.querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
   if (!admin) return;
+  v.querySelectorAll('[data-vt]').forEach((b) => b.addEventListener('click', () => {
+    VAULT_TAB = b.dataset.vt;
+    v.querySelectorAll('[data-vt]').forEach((x) => x.classList.toggle('ghost', x !== b));
+    v.querySelectorAll('[data-vp]').forEach((x) => { x.hidden = x.dataset.vp !== VAULT_TAB; });
+  }));
+  const empsP = api('GET', '/api/employees');
   loadAllDocs();
   const loadFolders = async () => {
     const fl = await api('GET', '/api/vault/folders');
@@ -1127,14 +1155,16 @@ async function viewVault(v) {
   }
 
   async function loadAllDocs() {
-    const all = await api('GET', '/api/documents?scope=all');
-    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Document</th><th>Dossier</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
-      ${all.map((d) => `<tr><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td><button type="button" class="linkbtn" data-mv="${d.id}" data-f="${esc(folderOf(d))}" title="Changer de dossier">📁 ${esc(folderOf(d))}</button></td><td>${dateTime(d.uploaded_at + 'Z')}</td>
+    const [all, emps] = await Promise.all([api('GET', '/api/documents?scope=all'), empsP]);
+    renderSalaries(all, emps); renderSignatures(all);
+    $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table id="vall"><thead><tr><th>Salarié</th><th>Document</th><th>Dossier</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
+      ${all.map((d) => `<tr data-emp="${d.employee_id}" data-type="${esc(d.kind)}" data-status="${docState(d)}" data-from="${(d.uploaded_at || '').slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td><button type="button" class="linkbtn" data-mv="${d.id}" data-f="${esc(folderOf(d))}" title="Changer de dossier">📁 ${esc(folderOf(d))}</button></td><td>${dateTime(d.uploaded_at + 'Z')}</td>
         <td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">pas encore</span>'}</td>
         <td>${!d.action ? '—' : d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : `<span class="pill warn">${d.action === 'sign' ? 'signature' : 'accusé'} en attente</span>`}</td>
         <td class="row">${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}${d.action === 'sign' && d.action_done_at ? '' : `<button class="ghost" data-del="${d.id}">Retirer</button>`}</td></tr>`).join('')}</tbody></table></div>
       <p class="notice">Retirer un bulletin sert à corriger une erreur de dépôt. Chaque dépôt, consultation et retrait est enregistré dans le journal d'audit.</p>`
       : '<p class="muted">Aucun document déposé.</p>';
+    if ($('#vall')) tableFilters($('#vall'), { name: 'coffre', types: KINDS, statuses: DOC_STATES });
     $('#alldocs').querySelectorAll('[data-mv]').forEach((b) => b.addEventListener('click', async () => {
       const f = prompt(`Ranger ce document dans quel dossier ?\n(sous-dossier avec « / », vide = rangement automatique)\n\nDossiers existants : ${VAULT_FOLDERS.join(', ')}`, b.dataset.f);
       if (f === null) return;
@@ -1144,6 +1174,79 @@ async function viewVault(v) {
     $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
       await api('DELETE', `/api/documents/${b.dataset.del}`); toast('Bulletin retiré'); loadAllDocs();
+    }));
+  }
+
+  /** Vue « par salarié » : liste à gauche, dossiers et documents du salarié à droite. */
+  function renderSalaries(all, emps) {
+    const box = $('#vsal'); if (!box) return;
+    const active = emps.filter((e) => e.active || all.some((d) => d.employee_id === e.id));
+    if (!VAULT_EMP || !active.some((e) => e.id === VAULT_EMP)) VAULT_EMP = active[0]?.id || null;
+    const sites = [...new Map(active.filter((e) => e.site_id).map((e) => [e.site_id, e.site_name])).entries()];
+    const stats = (id) => { const d = all.filter((x) => x.employee_id === id); return { n: d.length, todo: d.filter((x) => x.action && !x.action_done_at).length, fresh: d.filter((x) => !x.first_viewed_at).length }; };
+    const e = active.find((x) => x.id === VAULT_EMP);
+    const docs = all.filter((d) => d.employee_id === VAULT_EMP);
+    box.innerHTML = `<div class="vsplit">
+      <aside class="vlist"><input type="search" id="vsq" placeholder="Rechercher un salarié…" autocomplete="off">
+        ${sites.length > 1 ? `<select id="vss"><option value="">Tous les sites</option>${sites.map(([id, n]) => `<option value="${id}">${esc(n || '')}</option>`).join('')}</select>` : ''}
+        <div class="vemps">${active.map((x) => { const st = stats(x.id); return `<button type="button" class="vemp ${x.id === VAULT_EMP ? 'on' : ''}" data-ve="${x.id}" data-site="${x.site_id || ''}" data-n="${esc(`${x.last_name} ${x.first_name}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase())}">
+          ${avatar(`${x.first_name} ${x.last_name}`, null, x.id)}<span><strong>${esc(x.last_name)} ${esc(x.first_name)}</strong><small class="muted">${esc(x.job_title || '')}${x.active ? '' : ' · sorti(e)'}</small></span>
+          <span class="vcount">${st.todo ? `<span class="pill bad" title="à signer ou à lire">${st.todo}</span>` : ''}<small class="muted">${st.n}</small></span></button>`; }).join('') || '<p class="muted small">Aucun salarié.</p>'}</div></aside>
+      <section class="vdetail">${e ? `<div class="vhead">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
+          <small class="muted">${esc([e.job_title, e.site_name, CONTRACTS[e.contract_type]].filter(Boolean).join(' · '))}</small></div>
+          <span class="vkpis"><span><strong>${docs.length}</strong><small>documents</small></span><span><strong>${docs.filter((d) => d.action && !d.action_done_at).length}</strong><small>en attente</small></span><span><strong>${docs.filter((d) => d.action === 'sign' && d.action_done_at).length}</strong><small>signés</small></span></span></div>
+        <details class="vup"><summary><strong>＋ Déposer un document pour ${esc(e.first_name)}</strong></summary>
+          <form id="vupf" class="grid"><label>Type<select name="kind">${Object.entries(KINDS).filter(([k]) => k !== 'bulletin').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+            <label>Titre<input name="title" maxlength="120"></label>
+            <label>Demander<select name="action"><option value="">Rien (simple dépôt)</option><option value="ack">Un accusé de réception</option><option value="sign">Une signature</option></select></label>
+            <label>Dossier<input name="folder" list="vfolders" maxlength="200" placeholder="automatique selon le type"></label>
+            <label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label><div><button type="submit">Déposer</button></div></form></details>
+        ${docs.length ? folderTree(docs, adminDocRow, VAULT_FOLDERS.filter((f) => !Object.values(DEFAULT_FOLDER).includes(f))) : '<p class="muted">Aucun document pour ce salarié.</p>'}` : '<p class="muted">Choisissez un salarié.</p>'}</section></div>`;
+    const filt = () => {
+      const w = ($('#vsq').value || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/\s+/).filter(Boolean), site = $('#vss')?.value || '';
+      box.querySelectorAll('.vemp').forEach((b) => { b.hidden = !w.every((x) => b.dataset.n.includes(x)) || (site && b.dataset.site !== site); });
+    };
+    $('#vsq').value = VAULT_EMP_Q; $('#vsq').addEventListener('input', () => { VAULT_EMP_Q = $('#vsq').value; filt(); }); $('#vss')?.addEventListener('change', filt); filt();
+    box.querySelectorAll('[data-ve]').forEach((b) => b.addEventListener('click', () => { VAULT_EMP = Number(b.dataset.ve); renderSalaries(all, emps); }));
+    bindDocActions(box);
+    const f = $('#vupf');
+    if (f) f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const el = f.elements, file = el.file.files[0]; if (!file) return toast('Choisissez un PDF');
+      const qs = new URLSearchParams({ employee_id: String(VAULT_EMP), kind: el.kind.value, title: el.title.value || '', folder: el.folder.value || '' });
+      if (el.action.value) qs.set('action', el.action.value);
+      try { const res = await fetch(`/api/documents/upload?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file }); const data = await res.json(); if (!res.ok) throw new Error(data.error); toast('Document déposé'); loadAllDocs(); } catch (e2) { toast(e2.message); }
+    });
+  }
+  /** Signatures et accusés de réception en attente, avec relance. */
+  function renderSignatures(all) {
+    const box = $('#vsig'); if (!box) return;
+    const wait = all.filter((d) => d.action && !d.action_done_at).sort((a, b) => a.uploaded_at.localeCompare(b.uploaded_at));
+    setBadge('vsigc', wait.length);
+    const age = (d) => Math.floor((Date.now() - Date.parse(d.uploaded_at.replace(' ', 'T') + 'Z')) / 86400000);
+    box.innerHTML = `<h2>En attente du salarié (${wait.length})</h2>
+      ${wait.length ? `<div class="table-wrap"><table id="vsigt"><thead><tr><th>Salarié</th><th>Document</th><th>Demande</th><th>Déposé</th><th>Ouvert</th><th></th></tr></thead><tbody>
+        ${wait.map((d) => `<tr data-emp="${d.employee_id}" data-type="${d.action}" data-from="${d.uploaded_at.slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td>
+          <td>${d.action === 'sign' ? '<span class="pill warn">signature</span>' : '<span class="pill">lecture</span>'}</td>
+          <td>${fr(d.uploaded_at)} <small class="${age(d) > 7 ? 'warn-t' : 'muted'}">(${age(d)} j)</small></td><td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">non</span>'}</td>
+          <td class="row"><button type="button" class="ghost small" data-rem="${d.id}" ${d.reminded_at && Date.now() - Date.parse(d.reminded_at.replace(' ', 'T') + 'Z') < 86400000 ? 'disabled title="Relancé il y a moins de 24 h"' : ''}>Relancer</button></td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="muted">Tout est signé ou lu. 👍</p>'}
+      <p class="small muted">La relance envoie une notification au salarié (application installée). Une relance par document et par jour au maximum.</p>`;
+    if ($('#vsigt')) tableFilters($('#vsigt'), { name: 'coffre-signatures', types: { sign: 'Signatures', ack: 'Lectures' }, typeLabel: 'Signatures et lectures' });
+    box.querySelectorAll('[data-rem]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/documents/${b.dataset.rem}/remind`); toast('Relance envoyée'); b.disabled = true; } catch (e) { toast(e.message); } }));
+  }
+  function bindDocActions(box) {
+    box.querySelectorAll('[data-vdl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.vdl}/file`, 'document').catch((e) => toast(e.message))));
+    box.querySelectorAll('[data-vproof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.vproof)));
+    box.querySelectorAll('[data-vrem]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/documents/${b.dataset.vrem}/remind`); toast('Relance envoyée'); b.disabled = true; } catch (e) { toast(e.message); } }));
+    box.querySelectorAll('[data-vmv]').forEach((b) => b.addEventListener('click', async () => {
+      const f = prompt(`Ranger ce document dans quel dossier ?\n(sous-dossier avec « / », vide = rangement automatique)\n\nDossiers existants : ${VAULT_FOLDERS.join(', ')}`, b.dataset.f);
+      if (f === null) return;
+      try { await api('PUT', `/api/documents/${b.dataset.vmv}/folder`, { folder: f }); toast('Document déplacé'); loadAllDocs(); } catch (e) { toast(e.message); }
+    }));
+    box.querySelectorAll('[data-vdel]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('Retirer ce document du coffre-fort du salarié ?')) return;
+      try { await api('DELETE', `/api/documents/${b.dataset.vdel}`); toast('Document retiré'); loadAllDocs(); } catch (e) { toast(e.message); }
     }));
   }
 }
@@ -1286,6 +1389,35 @@ async function loadComments(v, card, id) {
 
 // ---------------- Mon temps ----------------
 let MT = { key: null, week: null, month: null }; // semaine et mois affichés dans « Mon temps »
+// ---------------- Temps des salariés (administration) : séparé de « Mon temps », qui reste personnel ----------------
+let TT_PERIOD = null;
+async function viewTeamTime(v, period = TT_PERIOD || currentPeriod()) {
+  TT_PERIOD = period;
+  const d = await api('GET', `/api/variables?period=${period}`);
+  const rcc = d.overtime_mode === 'rcc';
+  const abs = (r) => [['cp_days', 'CP'], ['maladie_days', 'maladie'], ['sans_solde_days', 'sans solde'], ['recup_days', 'récup.'], ['autre_days', 'autre']].filter(([k]) => r[k]).map(([k, l]) => `${num(r[k])} j ${l}`).join(', ');
+  const total = (k) => Math.round(d.rows.reduce((a, r) => a + (r[k] || 0), 0) * 100) / 100;
+  v.innerHTML = `<h1>Temps des salariés</h1>
+    <div class="card row" style="justify-content:space-between"><label style="margin:0">Mois de paie<input type="month" id="ttper" value="${period}" style="width:auto"></label>
+      <span class="small muted">Période du ${fr(d.start)} au ${fr(d.end)}. Votre propre temps reste dans « Mon espace salarié › Mon temps ».</span></div>
+    <div class="grid att-kpis">
+      <div class="card"><div class="muted small">Heures travaillées</div><div class="kpi">${num(total('hours_worked'))} h</div></div>
+      <div class="card"><div class="muted small">${rcc ? 'Repos compensateur acquis' : 'Heures supplémentaires'}</div><div class="kpi">${rcc ? `${num(total('rcc_credit_hours'))} h` : `${num(total('overtime_25') + total('overtime_50'))} h`}</div>${rcc ? '' : `<div class="small muted">${num(total('overtime_25'))} h à 25 % · ${num(total('overtime_50'))} h à 50 %</div>`}</div>
+      <div class="card"><div class="muted small">Heures complémentaires</div><div class="kpi">${num(total('complementary_1') + total('complementary_2'))} h</div></div>
+      <div class="card"><div class="muted small">Anomalies de badgeage</div><div class="kpi" style="color:${total('anomalies') ? 'var(--danger)' : 'var(--ok)'}">${total('anomalies')}</div></div>
+    </div>
+    <div class="card"><div class="table-wrap"><table id="ttt"><thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Heures</th><th class="num">${rcc ? 'Repos acquis' : 'HS 25 / 50 %'}</th><th class="num">H. compl.</th><th>Absences</th><th class="num">Anomalies</th><th></th></tr></thead><tbody>
+      ${d.rows.map((r) => `<tr data-emp="${r.employee_id}" data-type="${esc(r.contract_type || '')}" data-status="${r.anomalies ? 'anomalie' : 'ok'}" data-name="${esc(r.name)}">
+        <td><strong>${esc(r.name)}</strong></td><td>${esc(CONTRACTS[r.contract_type] || r.contract_type || '')}</td><td class="num">${num(r.hours_worked)} h</td>
+        <td class="num">${rcc ? `${num(r.rcc_credit_hours)} h` : `${num(r.overtime_25)} / ${num(r.overtime_50)}`}</td><td class="num">${num((r.complementary_1 || 0) + (r.complementary_2 || 0))}</td>
+        <td class="small">${abs(r) || '—'}</td><td class="num">${r.anomalies ? `<span class="pill bad">${r.anomalies}</span>` : '—'}</td>
+        <td><button type="button" class="ghost small" data-ttd="${r.employee_id}">Détail</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
+      <p class="small muted">Calculé à partir du badgeage, du planning et des absences validées. « Détail » ouvre les semaines, les badgeages et, pour l'administrateur, l'ajustement du compteur de repos.</p></div>`;
+  $('#ttper').addEventListener('change', (ev) => viewTeamTime(v, ev.target.value));
+  tableFilters($('#ttt'), { name: 'temps-salaries', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { anomalie: 'Avec anomalies', ok: 'Sans anomalie' }, period: false });
+  v.querySelectorAll('[data-ttd]').forEach((b) => b.addEventListener('click', () => { viewMyTime(v, b.dataset.ttd); window.scrollTo(0, 0); }));
+}
+
 async function viewMyTime(v, employeeId) {
   const key = String(employeeId || 'moi');
   if (MT.key !== key) MT = { key, week: today(), month: today().slice(0, 7) };
@@ -1297,7 +1429,7 @@ async function viewMyTime(v, employeeId) {
   const row = att.rows[0];
   const monthLabel2 = new Date(mStart + 'T12:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
   const tot = (k) => Math.round(ts.weeks.reduce((a, w) => a + (w[k] || 0), 0) * 100) / 100;
-  v.innerHTML = `<h1>${employeeId ? `Temps de ${esc(row?.employee.first_name || '')} ${esc(row?.employee.last_name || '')}` : 'Mon temps de travail'}</h1>
+  v.innerHTML = `${employeeId ? `<p><a href="${location.hash === '#/ecarts' ? '#/ecarts' : '#/temps-salaries'}" class="small" data-ttback="1">‹ Retour</a></p>` : ''}<h1>${employeeId ? `Temps de ${esc(row?.employee.first_name || '')} ${esc(row?.employee.last_name || '')}` : 'Mon temps de travail'}</h1>
     <div class="grid">
       ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
         <div class="kpi" style="color:${rcc.balance_minutes < 0 ? 'var(--danger)' : 'var(--ok)'}">${rcc.balance_minutes < 0 ? '−' : ''}${hhmm(Math.abs(rcc.balance_minutes))}</div>
@@ -1339,6 +1471,7 @@ async function viewMyTime(v, employeeId) {
   $('#wkprev')?.addEventListener('click', () => go(R_addDays(att.week, -7)));
   $('#wknext')?.addEventListener('click', () => go(R_addDays(att.week, 7)));
   $('#wknow')?.addEventListener('click', () => go(today()));
+  v.querySelector('[data-ttback]')?.addEventListener('click', (ev) => { if (location.hash === ev.target.getAttribute('href')) { ev.preventDefault(); router(); } });
   $('#mtmonth').addEventListener('change', (ev) => { if (ev.target.value) { MT.month = ev.target.value; viewMyTime(v, employeeId); } });
   $('#mtcsv').addEventListener('click', () => {
     const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
@@ -1383,6 +1516,11 @@ async function viewAttendance(v) {
   const monthLbl = monthLabel(data.rows[0]?.month);
   // Samedi et dimanche affichés seulement s'ils sont travaillés
   const shown = [0, 1, 2, 3, 4, 5, 6].filter((i) => i < 5 || data.rows.some((r) => r.days[i].planned_minutes || r.days[i].actual_minutes));
+  // Synthèse de la semaine et état de chaque salarié (pour les filtres)
+  const stateOf = (r) => (r.to_justify ? 'a_justifier' : r.to_validate ? 'a_valider' : (r.punch_mode || data.punch_mode) === 'free' && !r.month_validated ? 'a_valider_mois' : 'a_jour');
+  const sum = (k) => data.rows.reduce((a, r) => a + (r[k] || 0), 0);
+  const nbState = (st) => data.rows.filter((r) => stateOf(r) === st).length;
+  const gap = sum('actual_minutes') - sum('planned_minutes');
   v.innerHTML = `<h1>Prévu / réalisé</h1>
     <div class="card"><h2>Demandes en attente (${reqs.length})</h2>
       ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong> — ${esc(r.label)}
@@ -1398,9 +1536,16 @@ async function viewAttendance(v) {
       <div class="row"><button class="ghost" id="prev" aria-label="Semaine précédente">◀</button><strong>Semaine du ${fr(data.week)} au ${fr(addDaysStr(data.week, 6))}</strong>
         <button class="ghost" id="next" aria-label="Semaine suivante">▶</button><button class="ghost" id="now">Aujourd'hui</button></div>
       <span class="small muted">Mode : <strong>${ME.company.punch_both ? 'selon le salarié (planning libre ou validation)' : free ? 'planning libre, validé en fin de mois' : 'validation de chaque écart'}</strong> · tolérance ${data.tolerance} min · heures sup ${data.overtime_mode === 'rcc' ? 'en repos compensateur' : 'payées'}</span></div>
-    <div class="card"><div class="table-wrap"><table class="att-grid"><thead><tr><th>Salarié</th>
+    <div class="grid att-kpis">
+      <div class="card"><div class="muted small">Prévu cette semaine</div><div class="kpi">${hhmm(sum('planned_minutes'))}</div></div>
+      <div class="card"><div class="muted small">Réalisé (badgé)</div><div class="kpi">${hhmm(sum('actual_minutes'))}</div><div class="small ${Math.abs(gap) >= 60 ? 'warn-t' : 'muted'}">écart ${hmSigned(gap)}</div></div>
+      <div class="card"><div class="muted small">À valider</div><div class="kpi" style="color:${nbState('a_valider') ? 'var(--danger)' : 'var(--ok)'}">${nbState('a_valider')}</div><div class="small muted">salarié(s) avec des écarts</div></div>
+      <div class="card"><div class="muted small">En attente de justification</div><div class="kpi">${nbState('a_justifier')}</div><div class="small muted">par le salarié</div></div>
+    </div>
+    <div class="card"><div class="att-legend small"><span class="attc ok">à l'heure</span><span class="attc ecart">écart à valider</span><span class="attc a_justifier">à justifier</span><span class="attc absence">absent</span><span class="attc valide">validé</span></div>
+      <div class="table-wrap"><table class="att-grid" id="attt"><thead><tr><th>Salarié</th>
       ${shown.map((i) => `<th>${DAYS[i]} ${addDaysStr(data.week, i).slice(8)}</th>`).join('')}<th class="num">Semaine</th>${data.overtime_mode === 'rcc' ? '<th class="num">Compteur</th>' : ''}<th></th></tr></thead>
-      <tbody>${data.rows.map((r) => `<tr><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${esc(r.employee.last_name)}</strong> ${esc(r.employee.first_name)}</a></td>
+      <tbody>${data.rows.map((r) => `<tr data-emp="${r.employee.id}" data-status="${stateOf(r)}" data-name="${esc(`${r.employee.last_name} ${r.employee.first_name}`)}"><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${esc(r.employee.last_name)}</strong> ${esc(r.employee.first_name)}</a></td>
         ${r.days.filter((d, i) => shown.includes(i)).map((d) => `<td class="attc ${d.status}">${d.planned.length ? `<small>P ${d.planned.join(', ')}</small>` : ''}${d.actual.length ? `<small>R ${d.actual.join(', ')}</small>` : ''}${d.break_deducted ? `<small>pause −${d.break_deducted} min</small>` : ''}
           ${d.leave ? '<small>absent</small>' : ''}${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<b>${hmSigned(d.diff_minutes)}</b>` : ''}${d.status === 'a_justifier' ? '<small class="bad-t">à justifier</small>' : ''}</td>`).join('')}
         <td class="num">${hhmm(r.actual_minutes)}<small class="muted" style="display:block">/ ${hhmm(r.planned_minutes)}</small></td>
@@ -1408,11 +1553,12 @@ async function viewAttendance(v) {
         <td>${(r.punch_mode || data.punch_mode) === 'free' ? (r.month_validated ? `<span class="pill ok">${esc(monthLbl)} validé</span>` : `<button class="ghost small" data-vm="${r.employee.id}" data-ref="${r.month}" title="Valider ${esc(monthLbl)}">Valider le mois</button>`)
           : r.to_validate ? `<button class="ghost small" data-vd="${r.employee.id}">Valider (${r.to_validate})</button>` : r.to_justify ? '<span class="pill bad">attend justification</span>' : '<span class="pill ok">à jour</span>'}</td></tr>`).join('')}</tbody>
     </table></div><p class="notice">P = prévu au planning publié, R = réalisé (badgé). L'écart compare les heures travaillées aux heures prévues, pauses déduites. Un retard ou un départ tardif sans accord doit être justifié par le salarié avant validation.</p></div>`;
+  tableFilters($('#attt'), { name: 'prevu-realise', statuses: { a_valider: 'Écarts à valider', a_justifier: 'À justifier par le salarié', a_valider_mois: 'Mois à valider (planning libre)', a_jour: 'À jour' }, period: false });
   const go = (w) => { ATT_WEEK = w; viewAttendance(v); };
   $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
   $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
   $('#now').addEventListener('click', () => go(today()));
-  v.querySelectorAll('[data-emp]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); viewMyTime(v, a.dataset.emp); }));
+  v.querySelectorAll('a[data-emp]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); viewMyTime(v, a.dataset.emp); }));
   v.querySelectorAll('[data-rq]').forEach((b) => b.addEventListener('click', async () => {
     const note = b.dataset.s === 'refused' ? prompt('Motif du refus (facultatif)') : null;
     try { await api('POST', `/api/time-requests/${b.dataset.rq}/decide`, { status: b.dataset.s, note }); router(); } catch (e) { toast(e.message); }
@@ -1451,11 +1597,25 @@ function orgGrid(nodes, layout, edit) {
     ${dir.length ? `<div class="og-dir" style="grid-column: 2 / span ${svcs.length}">${dir.map((n) => `<div class="og-card lvl-direction" data-oid="${n.id}">${`<strong>${esc(n.first_name)} ${esc(n.last_name.toUpperCase())}</strong><span>${esc(n.job_title || 'Direction')}</span>`}</div>`).join('')}</div>` : ''}
     ${groups.some((g) => g.st) ? groups.map((g) => { const html = `<div class="og-struct ${g.st ? '' : 'empty'}" style="grid-column: ${col} / span ${g.n}">${esc(g.st)}</div>`; col += g.n; return html; }).join('') : ''}
     <div class="og-corner"></div>${svcs.map((s) => `<div class="og-svc">${esc(s)}</div>`).join('')}
-    ${sites.map((st) => `<div class="og-site">${esc(st.name)}</div>${svcs.map((s) => `<div class="og-cell">${rest.filter((n) => (n.site_id || null) === st.id && (n.department || 'Autres') === s)
+    ${sites.map((st) => `<div class="og-site">${esc(st.name)}${st.siret ? `<small>SIRET ${esc(String(st.siret).replace(/(\d{3})(\d{3})(\d{3})(\d{5})/, '$1 $2 $3 $4'))}</small>` : ''}</div>${svcs.map((s) => `<div class="og-cell">${rest.filter((n) => (n.site_id || null) === st.id && (n.department || 'Autres') === s)
       .sort((a, b) => order[a.org_level] - order[b.org_level] || a.last_name.localeCompare(b.last_name, 'fr')).map(card).join('')}</div>`).join('')}`).join('')}
   </div></div>
   <div class="og-legend"><span><i class="lvl-responsable"></i>Responsable</span><span><i class="lvl-referent"></i>Référent(e)</span><span><i class="lvl-salarie"></i>Salarié(e)</span><span><i class="lvl-direction"></i>Direction</span>
     <small class="muted">Service, site et niveau se règlent pour chaque personne${edit ? ' en cliquant sur sa carte' : ' (administrateur)'}.</small></div>`;
+}
+
+/** Vue « par établissement » : un bloc par site (avec son SIRET), les personnes rangées par niveau, côte à côte. */
+function orgEtab(nodes, layout, edit) {
+  const fmt = (x) => String(x || '').replace(/(\d{3})(\d{3})(\d{3})(\d{5})/, '$1 $2 $3 $4');
+  const sites = [...layout.sites.filter((s) => nodes.some((n) => n.site_id === s.id)), ...(nodes.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site', siret: null }] : [])];
+  const mgr = (n) => nodes.find((x) => x.id === n.manager_id);
+  const card = (n) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
+    <span><strong>${esc(n.first_name)} ${esc(n.last_name)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${esc(mgr(n).first_name)} ${esc(mgr(n).last_name)}</small>` : ''}</span></div>`;
+  return sites.map((st) => {
+    const here = nodes.filter((n) => (n.site_id || null) === st.id);
+    return `<section class="oe-site"><h3>📍 ${esc(st.name)} <small class="muted">${here.length} personne(s)${st.siret ? ` · SIRET ${esc(fmt(st.siret))}` : ''}</small></h3>
+      ${Object.entries(ORG_LEVELS).map(([lv, label]) => { const list = here.filter((n) => n.org_level === lv); return list.length ? `<div class="oe-level"><div class="oe-lab">${esc(label)}</div><div class="oe-row">${list.map(card).join('')}</div></div>` : ''; }).join('')}</section>`;
+  }).join('') || '<p class="muted">Aucun salarié</p>';
 }
 
 async function viewOrg(v) {
@@ -1464,25 +1624,31 @@ async function viewOrg(v) {
   const me = nodes.find((n) => n.id === ME.employee?.id);
   const kids = (id) => nodes.filter((n) => n.manager_id === id);
   const edit = admin && ORG_EDIT;
-  const card = (n) => `<li><div class="org-card ${n.id === me?.id ? 'me' : ''} ${edit ? 'editable' : ''}" data-oid="${n.id}" ${edit ? 'draggable="true"' : ''}>
+  // Hiérarchie de haut en bas : les personnes de même niveau côte à côte ; une équipe nombreuse sans sous-équipe est présentée en bloc
+  const box = (n) => `<div class="org-card ${n.id === me?.id ? 'me' : ''} ${edit ? 'editable' : ''} ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'draggable="true"' : ''} title="${esc([n.phone, n.email].filter(Boolean).join(' · '))}">
     ${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}<strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
-    ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.department ? `<small>${esc(n.department)}</small>` : ''}${n.site_name ? `<small>${esc(n.site_name)}</small>` : ''}
-    ${!edit && n.phone ? `<a href="tel:${esc(n.phone.replace(/[^+0-9]/g, ''))}">${esc(n.phone)}</a>` : ''}${!edit && n.email ? `<a href="mailto:${esc(n.email)}">${esc(n.email)}</a>` : ''}
-    ${edit ? '<small class="muted">glisser pour déplacer · cliquer pour modifier</small>' : ''}</div>
-    ${kids(n.id).length ? `<ul>${kids(n.id).map(card).join('')}</ul>` : ''}</li>`;
+    ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.department || n.site_name ? `<small>${esc([n.department, n.site_name].filter(Boolean).join(' · '))}</small>` : ''}</div>`;
+  const branch = (n) => { const k = kids(n.id); const leaves = k.length > 4 && k.every((x) => !kids(x.id).length);
+    return `<li>${box(n)}${k.length ? `<ul>${leaves ? `<li class="org-leafli"><div class="org-leaves">${k.map(box).join('')}</div></li>` : k.map(branch).join('')}</ul>` : ''}</li>`; };
   const pb = me ? photoBlock(`${me.first_name} ${me.last_name}`, () => viewOrg(v)) : null;
   v.innerHTML = `<h1>Organigramme</h1>
     <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. ${admin ? 'Les recrutements apparaissent dès la création de la fiche, les départs disparaissent à la sortie.' : ''}</span>
-      <span class="row"><div class="seg"><button type="button" class="small ${ORG_VIEW === 'grid' ? '' : 'ghost'}" data-ov="grid">Services × sites</button><button type="button" class="small ${ORG_VIEW === 'tree' ? '' : 'ghost'}" data-ov="tree">Hiérarchie</button></div>
+      <span class="row"><div class="seg"><button type="button" class="small ${ORG_VIEW === 'grid' ? '' : 'ghost'}" data-ov="grid">Services × sites</button><button type="button" class="small ${ORG_VIEW === 'etab' ? '' : 'ghost'}" data-ov="etab">Par établissement</button><button type="button" class="small ${ORG_VIEW === 'tree' ? '' : 'ghost'}" data-ov="tree">Hiérarchie</button></div>
       ${admin ? `<button class="${edit ? '' : 'ghost'}" id="oedit">${edit ? 'Terminer la modification' : 'Modifier l\'organigramme'}</button>` : ''}
       ${ME.company.orgchart_file ? '<button class="ghost" id="ofile">Organigramme officiel</button>' : ''}<button class="ghost" id="dl">Télécharger (PDF)</button></span></div>
-    ${ORG_VIEW === 'grid' ? `${edit ? '<div class="alert info">Cliquez sur une carte pour changer le service, le site, le niveau (responsable, référent, salarié) ou le poste de la personne.</div>' : ''}
+    ${ORG_VIEW === 'etab' ? `<div class="card">${orgEtab(nodes, layout, edit)}</div>` : ORG_VIEW === 'grid' ? `${edit ? '<div class="alert info">Cliquez sur une carte pour changer le service, le site, le niveau (responsable, référent, salarié) ou le poste de la personne.</div>' : ''}
       <div class="card">${nodes.length ? orgGrid(nodes, layout, edit) : '<p class="muted">Aucun salarié</p>'}</div>
       ${edit ? `<div class="card"><details><summary><strong>Regrouper les services par structure</strong> <small class="muted">ex. Service commercial → Centre de formation d'apprentis</small></summary>
         <form id="ostf" class="grid">${[...new Set(nodes.map((n) => n.department).filter(Boolean))].sort().map((s) => `<label>${esc(s)}<input name="${esc(s)}" value="${esc(layout.structures[s] || '')}" placeholder="Structure (facultatif)" data-allow-empty="1"></label>`).join('') || '<p class="muted small">Renseignez d\'abord le service de chaque personne.</p>'}
         <div><button type="submit">Enregistrer</button></div></form></details></div>` : ''}`
     : `${edit ? '<div class="alert info">Glissez une carte sur la personne dont elle dépend, ou sur la zone « Sans responsable » pour la placer tout en haut. Cliquez sur une carte pour changer son poste ou son service.</div>' : ''}
-    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org">${kids(null).map(card).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>`}
+    <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Sans responsable (haut de l\'organigramme) : déposez ici</div>' : ''}<ul class="org org-h">${kids(null).map(branch).join('') || '<li class="muted">Aucun salarié</li>'}</ul></div>`}
+    ${edit ? `<div class="card"><h2>Règles de rattachement</h2>
+      <p class="small">ZotRH peut rattacher chacun automatiquement d'après son <strong>niveau</strong>, son <strong>service</strong> et son <strong>site</strong> :</p>
+      <ul class="small"><li>un salarié dépend du référent de son service sur son site, sinon du responsable de son service (celui de son site d'abord) ;</li>
+        <li>un référent dépend du responsable de son service ;</li><li>un responsable dépend de la direction ;</li><li>la direction est en haut.</li></ul>
+      <p class="small muted">Renseignez d'abord le niveau, le service et le site de chacun (vue « Services × sites », clic sur une carte). Vous voyez les changements avant de les appliquer ; les cas sans règle claire ne bougent pas.</p>
+      <button type="button" id="oauto">Voir les rattachements proposés</button><div id="oautores"></div></div>` : ''}
     ${admin ? `<div class="card"><details><summary><strong>Importer un organigramme existant</strong> <small class="muted">tableau Excel ou CSV, ou document PDF / image</small></summary>
       <h3>1. Depuis un tableau (recommandé)</h3>
       <p class="small muted">Une ligne par personne avec les colonnes <strong>Nom</strong>, <strong>Prénom</strong>, <strong>Responsable</strong> (prénom et nom), et si vous voulez <strong>Poste</strong> et <strong>Service</strong>. ZotRH retrouve chaque salarié déjà créé et refait les rattachements : l'organigramme reste ensuite modifiable ici.</p>
@@ -1504,6 +1670,14 @@ async function viewOrg(v) {
   v.querySelectorAll('[data-ov]').forEach((b) => b.addEventListener('click', () => { ORG_VIEW = b.dataset.ov; try { localStorage.setItem('zotrh-org-view', ORG_VIEW); } catch { /* */ } viewOrg(v); }));
   if (!admin) return;
   $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; viewOrg(v); });
+  $('#oauto')?.addEventListener('click', async () => {
+    const r = await api('POST', '/api/orgchart/auto', {});
+    $('#oautores').innerHTML = r.changes.length ? `<div class="table-wrap"><table><thead><tr><th>Personne</th><th>Dépend aujourd'hui de</th><th>Dépendra de</th></tr></thead><tbody>
+      ${r.changes.map((c) => `<tr><td>${esc(c.name)}</td><td>${esc(c.from)}</td><td><strong>${esc(c.to)}</strong></td></tr>`).join('')}</tbody></table></div>
+      <button type="button" id="oautogo">Appliquer ces ${r.changes.length} rattachement(s)</button>` : '<p class="small">Tout est déjà rattaché selon les règles. 👍</p>';
+    $('#oautogo')?.addEventListener('click', async () => { const x = await api('POST', '/api/orgchart/auto', { apply: true }); toast(`${x.changes.length} rattachement(s) mis à jour`); viewOrg(v); });
+  });
+  if (edit && ORG_VIEW === 'etab') v.querySelectorAll('.oe-card[data-oid]').forEach((c) => c.addEventListener('click', () => orgDialog(v, nodes.find((n) => n.id === Number(c.dataset.oid)), nodes, null, layout)));
   if (edit && ORG_VIEW === 'grid') {
     v.querySelectorAll('.og-card[data-oid]').forEach((c) => c.addEventListener('click', () => orgDialog(v, nodes.find((n) => n.id === Number(c.dataset.oid)), nodes, null, layout)));
     if ($('#ostf')) onSubmit($('#ostf'), async (d) => { await api('PUT', '/api/orgchart-layout', { structures: d }); toast('Structures enregistrées'); viewOrg(v); });

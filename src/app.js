@@ -1392,7 +1392,7 @@ function createApp(db, opts = {}) {
     modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais', materiel: 'Matériel (remise / restitution)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
-    d.action, d.action_done_at, d.sha256, d.folder`;
+    d.action, d.action_done_at, d.sha256, d.folder, d.reminded_at`;
 
   app.get('/api/documents', auth, (req, res) => {
     if (req.user.role === 'manager' && req.query.scope === 'all') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
@@ -1480,6 +1480,18 @@ function createApp(db, opts = {}) {
     const t = d.mime ? { mime: d.mime, ext: MIME_EXT[d.mime] || 'bin' } : fileType(bytes);
     res.set('Content-Type', t.mime).set('Cache-Control', 'no-store')
       .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.${t.ext}"`).send(bytes);
+  });
+
+  // Relance d'un salarié pour un document à signer ou à lire (une fois par jour au plus)
+  app.post('/api/documents/:id/remind', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    if (!d.action || d.action_done_at) throw bad('Rien à relancer : aucune action en attente sur ce document');
+    if (d.reminded_at && Date.now() - Date.parse(d.reminded_at + 'Z') < 86400000) throw bad('Relance déjà envoyée il y a moins de 24 heures');
+    q.run("UPDATE documents SET reminded_at = datetime('now') WHERE id = ?", d.id);
+    push.toEmployee(d.employee_id, { title: d.action === 'sign' ? 'Document à signer' : 'Document à lire', body: String(d.title).slice(0, 120), url: '/#/coffre', tag: 'coffre' });
+    audit(req, 'document.remind', { id: d.id, employee_id: d.employee_id });
+    res.json({ ok: true });
   });
 
   app.delete('/api/documents/:id', auth, role('admin'), (req, res) => {
