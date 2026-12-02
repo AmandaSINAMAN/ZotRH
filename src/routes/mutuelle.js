@@ -405,7 +405,11 @@ function register(app, ctx) {
     res.json({ info: publicInfo(c), settings: { ...info, dispenses_acte: info.dispenses_acte || Object.keys(M.CASES).filter((k) => M.CASES[k].acte),
       champs: Array.isArray(info.champs) ? info.champs : ['nir', 'adresse', 'telephone', 'email'], regime_acte: info.regime_acte || 'due' },
     acte_cases: Object.entries(M.CASES).filter(([, x]) => x.acte).map(([k, x]) => ({ key: k, label: x.label })), champs_labels: M.CHAMPS, doc_types: M.DOC_TYPES, piece_when: M.PIECE_WHEN,
-    documents: docList(req, true), rows, to_transmit: toTransmit });
+    documents: docList(req, true), rows, to_transmit: toTransmit,
+    // Historique : toutes les demandes signées (adhésions, dispenses), y compris des salariés sortis
+    history: q.all(`SELECT m.id, m.employee_id, m.kind, m.dispense_case, m.status, m.effective_date, m.formula, m.submitted_at, m.transmitted_at, m.proof_valid_until, m.document_id, e.first_name, e.last_name, e.active
+      FROM mutuelle_requests m JOIN employees e ON e.id = m.employee_id WHERE m.company_id = ? AND m.submitted_at IS NOT NULL ORDER BY m.submitted_at DESC LIMIT 1000`, c.id)
+      .map((m) => ({ ...m, case_label: m.dispense_case ? M.CASES[m.dispense_case]?.label : null })) });
   });
 
   app.post('/api/mutuelle/requests/:id/transmitted', auth, role('admin'), (req, res) => {

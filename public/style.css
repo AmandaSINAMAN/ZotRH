@@ -723,3 +723,15 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .pstep.a_faire { border-color: #f2a3a3; background: rgba(220, 60, 60, .07); }
 .pstep.facultatif, .pstep.apres { opacity: .8; }
 .pbanner .btnlike { margin-top: 6px; display: inline-block; }
+
+/* Planning regroupé par site */
+.pg-group { grid-column: 1 / -1; padding: 8px 14px; font-weight: 600; background: var(--bg, #f6f4f2); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+.pg-group i { width: 10px; height: 10px; border-radius: 3px; background: var(--sc); display: inline-block; }
+/* Barre de filtres commune */
+.fbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 10px; }
+.fbar input[type=search] { flex: 1 1 200px; min-width: 160px; width: auto; }
+.fbar select, .fbar input[type=date] { width: auto; }
+.fbar label { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 13px; }
+
+.ann-group { margin: 16px 0 8px; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.ann-group small { font-weight: 400; }

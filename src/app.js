@@ -1389,7 +1389,7 @@ function createApp(db, opts = {}) {
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
     fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
     entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
-    modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais',
+    modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais', materiel: 'Matériel (remise / restitution)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
     d.action, d.action_done_at, d.sha256, d.folder`;
@@ -1891,7 +1891,7 @@ function createApp(db, opts = {}) {
   push.register(app, { auth, bad });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
   const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
-  materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock });
+  materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, signHooks });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks, mutuelleHooks, sendTemplate: mdl.sendTo });
   affichage.register(app, { q, auth, role, audit, bad, HttpError, clock, vaultPath });

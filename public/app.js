@@ -763,11 +763,20 @@ async function viewPlanning(v) {
 
   const violations = data.rows.flatMap((r) => r.violations.map((x) => ({ ...x, who: `${r.employee.first_name} ${r.employee.last_name}` })));
   const nbErr = violations.filter((x) => x.level === 'error').length;
-  const rows = data.rows.filter((r) => (!PLAN_SITE || String(r.employee.site_id) === PLAN_SITE) && (!PLAN_Q || `${r.employee.first_name} ${r.employee.last_name} ${r.employee.job_title || ''}`.toLowerCase().includes(PLAN_Q)));
+  // Filtres : site (rattachement principal ou créneau sur ce site cette semaine), nom tapé (sans accents, plusieurs mots)
+  const nrmTxt = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const onSite = (r, id) => String(r.employee.site_id) === id || r.shifts.some((x) => String(x.site_id) === id);
+  const words = nrmTxt(PLAN_Q).split(/\s+/).filter(Boolean);
+  const rows = data.rows.filter((r) => (!PLAN_SITE || onSite(r, PLAN_SITE)) && words.every((w) => nrmTxt(`${r.employee.first_name} ${r.employee.last_name} ${r.employee.job_title || ''}`).includes(w)));
+  // Sans filtre de site (et plusieurs sites) : salariés regroupés par site de rattachement
+  const grouped = !PLAN_SITE && sites.length > 1;
+  const siteName = (id) => sites.find((x) => x.id === id)?.name || 'Sans site';
+  if (grouped) rows.sort((a, b) => siteName(a.employee.site_id).localeCompare(siteName(b.employee.site_id), 'fr') || 0);
   v.innerHTML = `<h1>Planning d'équipe</h1>
     <div class="card plan-bar">${nav}
       <div class="plan-tools">${modeToggle()}${sites.length ? `<select id="psite" aria-label="Site"><option value="">Tous les sites</option>${sites.map((x) => `<option value="${x.id}" ${String(x.id) === PLAN_SITE ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
-        <input id="pq" placeholder="Rechercher" value="${esc(PLAN_Q)}" aria-label="Rechercher un salarié">
+        <input id="pq" type="search" list="pqlist" placeholder="Tapez un nom…" value="${esc(PLAN_Q)}" aria-label="Rechercher un salarié" autocomplete="off">
+        <datalist id="pqlist">${data.rows.map((r) => `<option value="${esc(`${r.employee.first_name} ${r.employee.last_name}`)}">`).join('')}</datalist>
         <button class="ghost small" id="copy" title="Copier les créneaux de la semaine précédente">Copier sem. préc.</button>
         <button class="ghost small" id="ptypebtn">Types de planning</button>
         <button id="pub" class="small" ${data.unpublished ? '' : 'disabled'}>${data.unpublished ? `Publier (${data.unpublished})` : 'Tout est publié'}</button></div></div>
@@ -777,9 +786,11 @@ async function viewPlanning(v) {
     <div class="card plan-card"><div class="plan-grid" style="--cols:7">
       <div class="pg-h pg-who">Salarié <small class="muted">prévu / contrat</small></div>
       ${data.days.map((d, k) => `<div class="pg-h ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''} ${k > 4 ? 'we' : ''}" title="${esc(d.holiday || '')}"><span>${DAYS[k]}</span><strong>${Number(d.date.slice(8))}</strong>${d.holiday ? '<small>férié</small>' : ''}</div>`).join('')}
-      ${rows.map((r) => {
+      ${rows.map((r, idx) => {
+        const head = grouped && (idx === 0 || rows[idx - 1].employee.site_id !== r.employee.site_id)
+          ? `<div class="pg-group" style="--sc:${color(r.employee.site_id)}"><i></i>${esc(siteName(r.employee.site_id))} <small class="muted">${rows.filter((x) => x.employee.site_id === r.employee.site_id).length} salarié(s)</small></div>` : '';
         const e = r.employee, contract = Math.round(e.weekly_hours * 60), pct = contract ? Math.min(130, Math.round(r.planned_minutes / contract * 100)) : 0;
-        return `<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
+        return `${head}<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
             <div class="hours ${r.planned_minutes > contract ? 'over' : r.planned_minutes < contract ? 'under' : ''}"><span style="width:${Math.min(100, pct)}%"></span></div><small class="${r.planned_minutes > contract ? 'warn-t' : 'muted'}">${hhmm(r.planned_minutes)} / ${hhmm(contract)}</small></div>
           ${data.days.map((d, k) => {
             const shifts = r.shifts.filter((x) => x.date === d.date);
@@ -801,7 +812,7 @@ async function viewPlanning(v) {
   $('#now')?.addEventListener('click', () => go(today()));
   bindMode(v);
   $('#psite')?.addEventListener('change', (ev) => { PLAN_SITE = ev.target.value; viewPlanning(v); });
-  let t; $('#pq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { PLAN_Q = ev.target.value.trim().toLowerCase(); viewPlanning(v).then(() => { const q2 = $('#pq'); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); }); }, 300); });
+  let t; $('#pq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { PLAN_Q = ev.target.value.trim(); viewPlanning(v).then(() => { const q2 = $('#pq'); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); }); }, 300); });
   $('#ptypebtn').addEventListener('click', () => { const b = $('#ptypes'); b.hidden = !b.hidden; if (!b.hidden) { planningTypes(b, v); b.scrollIntoView({ behavior: 'smooth' }); } });
   $('#pub').addEventListener('click', async () => { const r2 = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r2.published} créneau(x) publié(s) : les salariés les voient maintenant`); viewPlanning(v); });
   $('#copy').addEventListener('click', async () => {
@@ -978,7 +989,7 @@ let VAULT_FOLDERS = [];
 // Dossier d'un document : celui choisi par le RH, sinon un rangement automatique selon le type
 const DEFAULT_FOLDER = { bulletin: 'Bulletins de paie', contrat: 'Contrats et avenants', avenant: 'Contrats et avenants', fin_contrat: 'Contrats et avenants',
   medecine: 'Santé au travail', reglement: 'Règlement et chartes', formation: 'Formation', diplome: 'Formation', attestation: 'Attestations', mutuelle: 'Mutuelle',
-  entretien: 'Entretiens', courrier: 'Courriers RH', fiche_poste: 'Poste', cv: 'Poste', droit_image: 'Autorisations', autre: 'Autres documents' };
+  entretien: 'Entretiens', courrier: 'Courriers RH', fiche_poste: 'Poste', cv: 'Poste', droit_image: 'Autorisations', materiel: 'Matériel', autre: 'Autres documents' };
 const folderOf = (d) => d.folder || (d.kind === 'bulletin' && d.period ? `Bulletins de paie/${d.period.slice(0, 4)}` : DEFAULT_FOLDER[d.kind] || 'Autres documents');
 /** Arborescence repliable : dossiers, sous-dossiers, puis documents. */
 function folderTree(docs, render, extraFolders = []) {
@@ -1581,13 +1592,14 @@ async function viewMateriel(v) {
         <label>Remis le<input type="date" name="date" value="${today()}"></label>
         <label>Valeur (€)<input name="value" inputmode="decimal" data-allow-empty="1" placeholder="ex. 850"></label>
         <label style="grid-column:1/-1">État à la remise<input name="condition" maxlength="200" data-allow-empty="1" placeholder="Neuf, rayure sur le capot…"></label>
-      </div><button type="submit">Enregistrer la remise</button></form>
-      <p class="small muted">Le salarié voit ce matériel dans son coffre-fort et confirme l'avoir reçu. La fiche de remise (PDF, à signer) se télécharge depuis la liste.</p></details></div>
+      </div><label class="row small"><input type="checkbox" name="bon" checked style="width:auto"> Envoyer le bon de remise à signer dans le coffre-fort du salarié</label>
+      <button type="submit">Enregistrer la remise</button></form>
+      <p class="small muted">Le bon de remise (PDF à votre logo) arrive dans le coffre-fort du salarié, dossier « Matériel » : sa signature vaut accusé de réception. À la restitution (ou en cas de perte, de panne), un bon de restitution est créé de la même façon.</p></details></div>
     <div class="card"><div class="row" style="justify-content:space-between">
       <div class="row">${[['held', 'Remis'], ['restitue', 'Restitués'], ['perdu', 'Perdus / volés'], ['hs', 'Hors service'], ['all', 'Tout']].map(([k, l]) => `<button type="button" class="small ${MAT_FILTER.status === k ? '' : 'ghost'}" data-mf="${k}">${l}</button>`).join('')}</div>
       <span class="row"><input id="mq" placeholder="Rechercher" value="${esc(MAT_FILTER.q)}" style="width:auto"><button type="button" class="ghost small" id="mcsv">Exporter (CSV)</button></span></div>
-      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Matériel</th><th>Référence</th><th>Remis le</th><th class="num">Valeur</th><th>Réception</th><th>Statut</th><th></th></tr></thead><tbody>
-      ${list.map((m) => `<tr><td>${esc(m.last_name)} ${esc(m.first_name)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
+      <div class="table-wrap"><table id="mhist"><thead><tr><th>Salarié</th><th>Matériel</th><th>Référence</th><th>Remis le</th><th class="num">Valeur</th><th>Réception</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${list.map((m) => `<tr data-emp="${m.employee_id}" data-type="${m.category}" data-from="${m.date || ''}" data-to="${m.returned_at || ''}" data-name="${esc(`${m.last_name} ${m.first_name} ${m.title} ${m.ref || ''}`)}"><td>${esc(m.last_name)} ${esc(m.first_name)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
         <td><strong>${esc(m.title)}</strong><small class="muted" style="display:block">${esc(C[m.category] || '')}${m.condition ? ` · ${esc(m.condition)}` : ''}</small></td>
         <td>${esc(m.ref || '—')}</td><td>${fr(m.date)}</td><td class="num">${m.value != null ? `${num(m.value)} €` : '—'}</td>
         <td>${m.ack_at ? `<span class="pill ok">confirmée le ${fr(m.ack_at.slice(0, 10))}</span>` : held(m) ? '<span class="pill warn">en attente</span>' : '—'}</td>
@@ -1595,8 +1607,9 @@ async function viewMateriel(v) {
         <td><div class="acts"><button type="button" class="ghost small" data-mfiche="${m.employee_id}">Fiche de remise</button><button type="button" class="ghost small" data-mmove="${m.id}">Réattribuer</button><button type="button" class="ghost small" data-mdel="${m.id}" title="Supprimer la ligne">Supprimer</button></div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun matériel pour ce filtre.</td></tr>'}</tbody></table></div>
       <p class="notice">Au départ d'un salarié, son matériel passe « à restituer » et apparaît dans les alertes. Aucune retenue sur salaire n'est possible pour du matériel abîmé, sauf faute lourde.</p></div>`;
   v.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { MAT_FILTER.status = b.dataset.mf; viewMateriel(v); }));
+  tableFilters($('#mhist'), { name: 'materiel', types: C, typeLabel: 'Toutes les catégories' });
   let t; $('#mq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { MAT_FILTER.q = ev.target.value.trim().toLowerCase(); viewMateriel(v).then(() => { const x = $('#mq'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }); }, 300); });
-  onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); await api('POST', '/api/materiel', d); toast('Remise enregistrée'); viewMateriel(v); });
+  onSubmit($('#matf'), async (d) => { d.employee_id = Number(d.employee_id); d.bon = Boolean(d.bon); const r = await api('POST', '/api/materiel', d); toast(r.document_id ? 'Remise enregistrée : bon de remise envoyé pour signature' : 'Remise enregistrée'); viewMateriel(v); });
   $('#matimp').addEventListener('change', async (ev) => {
     const f = ev.target.files[0]; if (!f) return;
     const res = await fetch('/api/materiel/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
@@ -1605,7 +1618,7 @@ async function viewMateriel(v) {
     await viewMateriel(v);
     $('#matimpres').innerHTML = `<div class="alert ${r.skipped.length ? 'medium' : 'info'}">${r.created} matériel(s) repris.${r.skipped.length ? `<small>Non repris : ${r.skipped.slice(0, 15).map(esc).join(' · ')}${r.skipped.length > 15 ? '…' : ''}</small>` : ''}</div>`;
   });
-  v.querySelectorAll('[data-mst]').forEach((s) => s.addEventListener('change', async () => { try { await api('PUT', `/api/materiel/${s.dataset.mst}`, { status: s.value }); toast('Statut mis à jour'); viewMateriel(v); } catch (e) { toast(e.message); } }));
+  v.querySelectorAll('[data-mst]').forEach((s) => s.addEventListener('change', async () => { try { const r = await api('PUT', `/api/materiel/${s.dataset.mst}`, { status: s.value }); toast(r.document_id ? 'Statut mis à jour : bon de restitution envoyé au salarié' : 'Statut mis à jour'); viewMateriel(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-mfiche]').forEach((b) => b.addEventListener('click', () => download(`/api/materiel/fiche/${b.dataset.mfiche}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cette ligne de l\'inventaire ? (pour une restitution, changez plutôt le statut)')) return; await api('DELETE', `/api/materiel/${b.dataset.mdel}`); viewMateriel(v); }));
   v.querySelectorAll('[data-mmove]').forEach((b) => b.addEventListener('click', () => {
@@ -1649,6 +1662,67 @@ const LEAVE_TYPES = { CP: 'Congés payés', RECUP: 'Récupération', SANS_SOLDE:
 const STATUS = { pending: '<span class="pill warn">en attente</span>', approved: '<span class="pill ok">accepté</span>',
   refused: '<span class="pill bad">refusé</span>', cancelled: '<span class="pill">annulé</span>' };
 
+// ---------------- Historique et filtres (composant commun) ----------------
+let DIR = null, DIR_AT = 0;
+/** Salariés (site de rattachement) et sites, gardés une minute. */
+async function directory() {
+  if (!DIR || Date.now() - DIR_AT > 60000) {
+    const [emps, sites] = await Promise.all([api('GET', '/api/employees').catch(() => []), api('GET', '/api/sites').catch(() => [])]);
+    DIR = { emps, site: new Map(emps.map((e) => [e.id, e.site_id])), sites }; DIR_AT = Date.now();
+  }
+  return DIR;
+}
+/**
+ * Barre de filtres sur un tableau déjà affiché. Chaque ligne filtrable porte data-emp (salarié),
+ * et selon le cas data-type, data-status, data-from / data-to (dates AAAA-MM-JJ).
+ * opts : { name, types: {clé: libellé}, typeLabel, statuses, period (défaut true) }.
+ */
+async function tableFilters(table, opts = {}) {
+  if (!table || table.dataset.filtered) return;
+  table.dataset.filtered = '1';
+  const d = await directory();
+  const key = `zotrh-f-${opts.name || 'table'}`;
+  let saved = {}; try { saved = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch { saved = {}; }
+  const sel = (f, label, o) => `<select data-f="${f}"><option value="">${label}</option>${Object.entries(o).map(([k, l]) => `<option value="${esc(k)}" ${saved[f] === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const bar = document.createElement('div'); bar.className = 'fbar';
+  bar.innerHTML = `<input type="search" data-f="q" placeholder="Rechercher un salarié…" value="${esc(saved.q || '')}">
+    ${d.sites.length > 1 ? sel('site', 'Tous les sites', Object.fromEntries(d.sites.map((x) => [String(x.id), x.name]))) : ''}
+    ${opts.types ? sel('type', opts.typeLabel || 'Tous les types', opts.types) : ''}${opts.statuses ? sel('status', 'Tous les statuts', opts.statuses) : ''}
+    ${opts.period === false ? '' : `<label>Du <input type="date" data-f="from" value="${esc(saved.from || '')}"></label><label>au <input type="date" data-f="to" value="${esc(saved.to || '')}"></label>`}
+    <span class="fcount small muted"></span><button type="button" class="ghost small" data-f="reset">Effacer</button><button type="button" class="ghost small" data-f="csv">Exporter (Excel)</button>`;
+  (table.closest('.table-wrap') || table).before(bar);
+  const rows = [...table.querySelectorAll('tbody tr')].filter((r) => r.dataset.emp !== undefined);
+  const val = (f) => bar.querySelector(`[data-f="${f}"]`)?.value || '';
+  const nrm = (x) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const apply = () => {
+    const f = { q: val('q'), site: val('site'), type: val('type'), status: val('status'), from: val('from'), to: val('to') };
+    try { sessionStorage.setItem(key, JSON.stringify(f)); } catch { /* stockage indisponible */ }
+    const words = nrm(f.q).split(/\s+/).filter(Boolean);
+    let n = 0;
+    for (const r of rows) {
+      const name = nrm(r.dataset.name || r.cells[0]?.textContent);
+      const from = r.dataset.from || '', to = r.dataset.to || from;
+      const ok = words.every((w) => name.includes(w))
+        && (!f.site || String(d.site.get(Number(r.dataset.emp)) ?? '') === f.site)
+        && (!f.type || r.dataset.type === f.type) && (!f.status || r.dataset.status === f.status)
+        && (!f.from || !to || to >= f.from) && (!f.to || !from || from <= f.to);
+      r.hidden = !ok; if (ok) n++;
+    }
+    bar.querySelector('.fcount').textContent = `${n} / ${rows.length} ligne${rows.length > 1 ? 's' : ''}`;
+  };
+  bar.addEventListener('input', apply); bar.addEventListener('change', apply);
+  bar.querySelector('[data-f="reset"]').addEventListener('click', () => { bar.querySelectorAll('input, select').forEach((x) => { x.value = ''; }); apply(); });
+  bar.querySelector('[data-f="csv"]').addEventListener('click', () => {
+    const cell = (x) => `"${String(x ?? '').replace(/\s+/g, ' ').trim().replace(/"/g, '""')}"`;
+    const head = [...table.querySelectorAll('thead th')].map((th) => th.textContent);
+    const lines = [head, ...rows.filter((r) => !r.hidden).map((r) => [...r.cells].map((c) => c.textContent))].map((r) => r.map(cell).join(';'));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = `${opts.name || 'historique'}-${today()}.csv`; a.click();
+  });
+  apply();
+}
+
 async function viewLeaves(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
   const [leaves, me, rcc, accr] = await Promise.all([api('GET', '/api/leaves'), api('GET', '/api/me'),
@@ -1657,15 +1731,15 @@ async function viewLeaves(v) {
   const mine = leaves.filter((l) => l.employee_id === ME.employee?.id);
   // Vue Administration : on valide ; les propres demandes se font depuis « Mon espace salarié »
   const pending = mgr ? leaves.filter((l) => l.status === 'pending') : [];
-  const history = mgr ? leaves.filter((l) => l.status !== 'pending' && l.end_date >= addDaysStr(today(), -60)).sort((a, b) => b.start_date.localeCompare(a.start_date)) : [];
+  const history = mgr ? [...leaves].sort((a, b) => b.start_date.localeCompare(a.start_date)) : [];
   v.innerHTML = `<h1>Congés et absences</h1>
     ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
       <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong>${l.employee_id === ME.employee?.id ? ' <span class="pill">votre demande</span>' : ''} — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
       ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
       <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}
       <p class="small muted">${ME.employee ? 'Vos propres congés se demandent depuis « Mon espace salarié » (bouton en haut à gauche), comme pour tout salarié.' : 'Vos propres congés se demandent depuis votre compte personnel de salarié.'}</p></div>
-    <div class="card"><h2>Suivi des absences</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Type</th><th>Période</th><th class="num">Durée</th><th>Statut</th></tr></thead><tbody>
-      ${history.map((l) => `<tr><td>${esc(l.last_name)} ${esc(l.first_name)}</td><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j`}</td><td>${STATUS[l.status]}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune absence sur les 60 derniers jours ni à venir.</td></tr>'}</tbody></table></div></div>` : ''}
+    <div class="card"><h2>Historique des absences</h2><div class="table-wrap"><table id="lhist"><thead><tr><th>Salarié</th><th>Type</th><th>Période</th><th class="num">Durée</th><th>Statut</th></tr></thead><tbody>
+      ${history.map((l) => `<tr data-emp="${l.employee_id}" data-type="${l.type}" data-status="${l.status}" data-from="${l.start_date}" data-to="${l.end_date}"><td>${esc(l.last_name)} ${esc(l.first_name)}</td><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j`}</td><td>${STATUS[l.status]}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune absence sur les 60 derniers jours ni à venir.</td></tr>'}</tbody></table></div></div>` : ''}
     ${!mgr ? `<div class="card"><h2>Nouvelle demande</h2>
       <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>${accr[0] ? ` (dont ${num(accr[0].days)} j acquis en ${monthLabel(accr[0].period)}, ajoutés automatiquement)` : ''}. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).
       ${rcc?.overtime_mode === 'rcc' ? `<br>Compteur repos compensateur : <strong>${hhmm(Math.max(0, rcc.balance_minutes - rcc.pending_minutes))}</strong> disponibles pour une récupération.` : ''}</p>
@@ -1686,6 +1760,7 @@ async function viewLeaves(v) {
         <td>${STATUS[l.status]}</td><td>${l.status === 'pending' ? `<button class="ghost" data-c="${l.id}">Annuler</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune demande</td></tr>'}</tbody>
     </table></div></div>` : ''}`;
   if ($('#myarr')) myArretsCard($('#myarr'), () => viewLeaves(v));
+  if ($('#lhist')) tableFilters($('#lhist'), { name: 'conges', types: LEAVE_TYPES, statuses: { pending: 'En attente', approved: 'Acceptée', refused: 'Refusée', cancelled: 'Annulée' } });
   $('#toagenda').addEventListener('click', () => { PLAN_MODE = 'mois'; CAL_MONTH = today().slice(0, 7); location.hash = '#/planning'; });
   if ($('#lf')) $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; });
   if ($('#lf')) onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
@@ -1774,8 +1849,8 @@ async function viewArrets(v) {
       </div><button type="submit">Enregistrer</button></form></details></div>` : ''}
     <div class="card"><div class="row" style="justify-content:space-between">
       <div class="row">${[['current', 'En cours et récents'], ['pending', 'À valider'], ['all', 'Tous']].map(([k, l]) => `<button type="button" class="small ${ARRET_FILTER === k ? '' : 'ghost'}" data-af="${k}">${l}</button>`).join('')}</div></div>
-      <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Nature</th><th>Période</th><th class="num">Jours</th><th>Maintien</th><th>Démarches</th><th></th></tr></thead><tbody>
-      ${list.map((a) => `<tr><td>${esc(a.employee)}</td><td>${esc(a.kind_label)}${a.prolongation ? ' <span class="pill">prolongation</span>' : ''}</td>
+      <div class="table-wrap"><table id="ahist"><thead><tr><th>Salarié</th><th>Nature</th><th>Période</th><th class="num">Jours</th><th>Maintien</th><th>Démarches</th><th></th></tr></thead><tbody>
+      ${list.map((a) => `<tr data-emp="${a.employee_id}" data-type="${esc(a.kind)}" data-status="${esc(a.status)}" data-from="${a.start_date}" data-to="${a.end_date}"><td>${esc(a.employee)}</td><td>${esc(a.kind_label)}${a.prolongation ? ' <span class="pill">prolongation</span>' : ''}</td>
         <td>${fr(a.start_date)} → ${fr(a.end_date)}${a.reprise_date ? `<small class="muted" style="display:block">reprise le ${fr(a.reprise_date)}</small>` : ''}</td><td class="num">${a.days}</td>
         <td>${a.status === 'pending' ? '<span class="pill warn">à valider</span>' : a.eligible ? `<span class="small">${esc(a.rule || '')}</span>` : '<span class="small muted">pas de maintien</span>'}${a.subrogation ? ' <span class="pill">subrogation</span>' : ''}</td>
         <td>${a.late ? `<span class="pill bad">${a.late} en retard</span>` : a.todo ? `<span class="pill warn">${a.todo} à faire</span>` : a.status === 'confirmed' ? '<span class="pill ok">à jour</span>' : '—'}</td>
@@ -1793,6 +1868,7 @@ async function viewArrets(v) {
       <button type="submit">Enregistrer</button></form>
       <p class="small muted">ZotRH compare toujours avec le Code du travail (1 an d'ancienneté, 7 jours de carence sauf accident du travail, 30 jours à 90 % puis 30 jours à 66,66 %, plus 10 jours par tranche de 5 ans) et applique la règle la plus favorable au salarié. Convention 1516 : jours à 100 % selon l'ancienneté (30 à 90 jours). <strong>Vérifiez le nombre de jours de carence prévu par votre convention</strong> et ajustez-le ici.</p></details></div>` : ''}`;
   v.querySelectorAll('[data-af]').forEach((b) => b.addEventListener('click', () => { ARRET_FILTER = b.dataset.af; viewArrets(v); }));
+  tableFilters($('#ahist'), { name: 'arrets', types: K, typeLabel: 'Toutes les natures', statuses: { pending: 'À valider', confirmed: 'Validé' } });
   v.querySelectorAll('[data-ad]').forEach((b) => b.addEventListener('click', () => arretDialog(Number(b.dataset.ad), () => viewArrets(v))));
   const f = $('#arf');
   if (f) {
@@ -2685,6 +2761,30 @@ async function viewVariables(v, period = currentPeriod()) {
   return viewVariablesTable(v, period);
 }
 
+// Aide sur les éléments de paie : traitement social et fiscal, calcul selon l'unité
+const TREAT_SHORT = { brut: 'soumis (brut)', aen: 'avantage en nature', retenue_brut: 'retenue sur le brut', frais: 'non soumis (net)', km: 'frais km (net)', tr: 'titres-restaurant', retenue_net: 'retenue sur le net', info: 'information' };
+const TREAT_HELP = {
+  brut: "Ajouté au salaire brut : soumis aux cotisations sociales, à la CSG-CRDS et à l'impôt sur le revenu. Il augmente aussi le net imposable.",
+  aen: "Avantage fourni par l'entreprise (véhicule, logement, repas, téléphone…) : sa valeur est ajoutée au brut pour les cotisations et l'impôt, puis retirée du net, puisque le salarié l'a déjà reçu.",
+  retenue_brut: 'Diminue le salaire brut, donc les cotisations (ex. absence non rémunérée).',
+  frais: "Remboursement de dépenses engagées pour le travail : ni cotisations ni impôt dans les limites fixées par l'Urssaf, ajouté au net. Gardez les justificatifs.",
+  km: "Kilomètres déclarés × tarif au km de l'entreprise, ajouté au net. Exonéré jusqu'au barème kilométrique fiscal.",
+  tr: 'Titres-restaurant : la part payée par le salarié est retenue sur le net (la part employeur est exonérée dans la limite Urssaf).',
+  retenue_net: 'Retiré du net à payer, sans effet sur les cotisations (acompte déjà versé, saisie sur salaire…).',
+  info: 'Simple information pour le gestionnaire de paie, sans calcul.',
+};
+const UNIT_HELP = { '€': 'montant en euros', h: 'heures × taux horaire du salarié × majoration', nb: 'nombre × valeur unitaire', km: 'kilomètres × tarif au km', j: 'jours (information)', abo: "prix de l'abonnement × part prise en charge" };
+function ppHelp(K, cats) {
+  const items = Object.values(K).filter((k) => k.code !== 'commentaire');
+  const groups = {};
+  for (const k of items) (groups[k.cat || 'info'] = groups[k.cat || 'info'] || []).push(k);
+  return `<p class="small">Chaque élément saisi dans « Détail / ajouter » suit un <strong>traitement</strong>, qui décide s'il est soumis aux cotisations et à l'impôt :</p>
+    <ul class="small">${Object.entries(TREAT_HELP).filter(([t]) => items.some((k) => k.treatment === t)).map(([t, h]) => `<li><strong>${esc(TREAT_SHORT[t])}</strong> : ${esc(h)}</li>`).join('')}</ul>
+    ${Object.entries(groups).map(([c, list]) => `<h3>${esc((cats || {})[c] || c)}</h3><div class="table-wrap"><table><thead><tr><th>Élément</th><th>Traitement</th><th>Saisie</th><th>À savoir</th></tr></thead><tbody>
+      ${list.map((k) => `<tr><td>${esc(k.label)}</td><td class="small">${esc(TREAT_SHORT[k.treatment] || '')}</td><td class="small">${esc(UNIT_HELP[k.unit] || '')}${k.rate_pct != null && k.unit === 'h' ? ` (${num(k.rate_pct)} %)` : ''}</td><td class="small">${esc(k.note || '')}</td></tr>`).join('')}</tbody></table></div>`).join('')}
+    <p class="small muted">Les plafonds d'exonération changent chaque année : en cas de doute, vérifiez sur urssaf.fr ou auprès de votre gestionnaire de paie. Les éléments proposés se règlent dans « Éléments de paie de l'entreprise » ci-dessous.</p>`;
+}
+
 // ---------------- Préparation de la paie : contrôler, compléter, valider, transmettre ----------------
 let PP_FILTER = 'all';
 async function viewPrepaPaie(v, period) {
@@ -2732,8 +2832,8 @@ async function viewPrepaPaie(v, period) {
     <div class="card"><div class="row" style="justify-content:space-between">
       <div class="tabs" style="margin:0">${[['all', 'Tous'], ['todo', 'À vérifier'], ['block', 'Bloquants'], ['items', 'Avec éléments']].map(([k, l]) => `<button type="button" class="btnlike small ${PP_FILTER === k ? '' : 'ghost'}" data-ppf="${k}">${l}</button>`).join('')}</div>
       <button type="button" class="ghost small" id="ppall">Tout cocher comme vérifié</button></div>
-      <div class="table-wrap"><table class="pp-table"><thead><tr><th>Vérifié</th><th>Salarié</th><th class="num">Heures</th><th class="num">${rcc ? 'Repos acquis' : 'HS 25 / 50 %'}</th><th>Absences</th><th>Éléments ajoutés</th><th>À contrôler</th><th></th></tr></thead><tbody>
-      ${rows.map((r) => `<tr class="${r.checked ? 'ok-row' : ''}"><td><input type="checkbox" data-ppc="${r.employee_id}" ${r.checked ? 'checked' : ''} style="width:auto"></td>
+      <div class="table-wrap"><table class="pp-table" id="pptab"><thead><tr><th>Vérifié</th><th>Salarié</th><th class="num">Heures</th><th class="num">${rcc ? 'Repos acquis' : 'HS 25 / 50 %'}</th><th>Absences</th><th>Éléments ajoutés</th><th>À contrôler</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr class="${r.checked ? 'ok-row' : ''}" data-emp="${r.employee_id}" data-type="${esc(r.contract_type || '')}" data-name="${esc(r.name)}"><td><input type="checkbox" data-ppc="${r.employee_id}" ${r.checked ? 'checked' : ''} style="width:auto"></td>
         <td><strong>${esc(r.name)}</strong><small class="muted" style="display:block">${CONTRACTS[r.contract_type] || ''}${r.matricule ? ` · ${esc(r.matricule)}` : ''}</small></td>
         <td class="num">${num(r.hours_worked)} h ${delta(r)}</td>
         <td class="num">${rcc ? `${num(r.rcc_credit_hours)} h` : `${num(r.overtime_25)} / ${num(r.overtime_50)}`}${r.complementary ? `<small class="muted" style="display:block">compl. ${num(r.complementary)} h</small>` : ''}${r.holiday_hours ? '<small class="warn-t" style="display:block">férié travaillé</small>' : ''}</td>
@@ -2742,6 +2842,9 @@ async function viewPrepaPaie(v, period) {
         <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
       <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Primes, frais, frais kilométriques, avantages en nature, titres-restaurant et acomptes ajoutés ici sont repris dans les bulletins (réglez la valeur du titre-restaurant et le tarif au km dans les paramètres de paie). Une absence se saisit dans Congés et absences ; les heures particulières sont à reporter dans le détail du bulletin.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
+    <div class="card"><details><summary><strong>Aide : comprendre les primes et éléments variables</strong> <small class="muted">ce qui est soumis, ce qui ne l'est pas, comment c'est calculé</small></summary>
+      ${ppHelp(K, d.categories)}</details></div>
+    <div class="card"><details id="pphist"><summary><strong>Historique des éléments versés</strong> <small class="muted">primes, frais, acomptes… sur 24 mois, par salarié</small></summary><div id="pphistbox"><p class="muted small">Chargement…</p></div></details></div>
     <div class="card"><details id="ppcat"><summary><strong>Éléments de paie de l'entreprise</strong> <small class="muted">primes, avantages, indemnités, retenues : activez ceux qui vous concernent</small></summary><div id="ppcatbox"><p class="muted small">Chargement…</p></div></details></div>
     <div class="card"><details><summary><strong>Exports et réglages</strong> <small class="muted">fichier Excel (CSV), Openpaye, CP acquis</small></summary><div id="ppexports"></div></details></div>
     ${d.history.length ? `<div class="card"><h2>Historique</h2><div class="table-wrap"><table><thead><tr><th>Mois</th><th>Statut</th><th>Transmis le</th><th></th></tr></thead><tbody>
@@ -2774,6 +2877,18 @@ async function viewPrepaPaie(v, period) {
   v.querySelectorAll('[data-pph]').forEach((b) => b.addEventListener('click', () => download(`/api/varsuivi/${b.dataset.pph}/file`, 'variables.xlsx').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-ppgo]').forEach((b) => b.addEventListener('click', () => viewPrepaPaie(v, b.dataset.ppgo)));
   v.querySelectorAll('[data-ppd]').forEach((b) => b.addEventListener('click', () => ppDetail(v, period, d, Number(b.dataset.ppd))));
+  tableFilters($('#pptab'), { name: 'prepa-paie', types: CONTRACTS, typeLabel: 'Tous les contrats', period: false });
+  $('#pphist').addEventListener('toggle', async (ev) => {
+    if (!ev.target.open || $('#pphistbox').dataset.done) return;
+    $('#pphistbox').dataset.done = '1';
+    const h = await api('GET', '/api/varsuivi/historique/elements');
+    const unit = (i) => (i.unit === '€' || i.unit === 'abo' ? `${num(i.value)} €` : i.unit ? `${num(i.value)} ${i.unit}` : '');
+    $('#pphistbox').innerHTML = `<div class="table-wrap"><table id="pphtab"><thead><tr><th>Salarié</th><th>Mois</th><th>Élément</th><th>Libellé</th><th class="num">Valeur</th><th>Traitement</th><th>Commentaire</th></tr></thead><tbody>
+      ${h.map((i) => `<tr data-emp="${i.employee_id}" data-type="${esc(i.kind)}" data-from="${i.period}-01" data-to="${i.period}-28" data-name="${esc(`${i.last_name} ${i.first_name}`)}">
+        <td>${esc(i.last_name)} ${esc(i.first_name)}${i.active ? '' : ' <span class="pill">sorti</span>'}</td><td>${monthLabel(i.period)}</td><td>${esc(i.kind_label)}</td><td>${esc(i.label)}</td>
+        <td class="num">${unit(i)}</td><td class="small">${esc(TREAT_SHORT[i.treatment] || '')}</td><td class="small">${esc(i.comment || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun élément saisi sur les 24 derniers mois.</td></tr>'}</tbody></table></div>`;
+    tableFilters($('#pphtab'), { name: 'prepa-historique', types: Object.fromEntries([...new Map(h.map((i) => [i.kind, i.kind_label]))]), typeLabel: 'Tous les éléments' });
+  });
   ppExports($('#ppexports'), period, re);
   $('#ppcat').addEventListener('toggle', () => { if ($('#ppcat').open) payItemsPanel($('#ppcatbox'), re); }, { once: true });
 }
@@ -3880,9 +3995,17 @@ async function viewMutuelleRh(v) {
           ${r.missing.length ? `<small class="warn-t" style="display:block;white-space:normal">⚠ Pièces manquantes : ${esc(r.missing.join(', '))}</small>` : ''}</span>
         <span class="row"><button class="ghost small" data-mdoss="${r.id}">Dossier complet (PDF)</button><button class="small" data-mtx="${r.id}">Marquer transmis</button></span></div>`).join('') || '<p class="muted">Rien à transmettre.</p>'}
       ${a.to_transmit.length && s.transmission_email ? `<p class="small">Envoyez chaque dossier complet à <a href="mailto:${esc(s.transmission_email)}">${esc(s.transmission_email)}</a> (ou sur l'espace entreprise de la mutuelle), puis cliquez sur « Marquer transmis ».</p>` : ''}</div>
-    <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th></tr></thead><tbody>
-      ${a.rows.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(x)}</small>`).join('')}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
+    <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table id="msit"><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th></tr></thead><tbody>
+      ${a.rows.map((e) => `<tr data-emp="${e.id}" data-type="${esc(e.contract_type || '')}" data-status="${esc(e.mutuelle || '')}" data-name="${esc(`${e.last_name} ${e.first_name}`)}"><td>${esc(e.last_name)} ${esc(e.first_name)}${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal">⚠ ${esc(x)}</small>`).join('')}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
         <td><small>${e.request ? `${e.request.kind === 'dispense' ? esc(e.request.case_label) : 'Demande d\'affiliation'} · ${MUT_REQ[e.request.status]}${e.request.valid_until ? ` · jusqu'au ${fr(e.request.valid_until)}` : ''}` : '—'}</small></td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><details><summary><strong>Historique des demandes</strong> <small class="muted">${a.history.length} adhésion(s) et dispense(s) signée(s)</small></summary>
+      <div class="table-wrap"><table id="mhis"><thead><tr><th>Salarié</th><th>Demande</th><th>Signée le</th><th>Effet</th><th>Statut</th><th></th></tr></thead><tbody>
+      ${a.history.map((r) => `<tr data-emp="${r.employee_id}" data-type="${r.kind}" data-status="${r.status}" data-from="${(r.submitted_at || '').slice(0, 10)}" data-name="${esc(`${r.last_name} ${r.first_name}`)}">
+        <td>${esc(r.last_name)} ${esc(r.first_name)}${r.active ? '' : ' <span class="pill">sorti</span>'}</td>
+        <td>${r.kind === 'affiliation' ? `Adhésion${r.formula ? ` (${esc(r.formula)})` : ''}` : `Dispense<small class="muted" style="display:block;white-space:normal">${esc(r.case_label || '')}</small>`}</td>
+        <td>${fr((r.submitted_at || '').slice(0, 10))}</td><td>${fr(r.effective_date)}${r.proof_valid_until ? `<small class="muted" style="display:block">jusqu'au ${fr(r.proof_valid_until)}</small>` : ''}</td>
+        <td>${MUT_REQ[r.status] || esc(r.status)}${r.transmitted_at ? `<small class="muted" style="display:block">transmise le ${fr(r.transmitted_at.slice(0, 10))}</small>` : ''}</td>
+        <td>${r.document_id ? `<button type="button" class="ghost small" data-mhdoc="${r.document_id}">PDF signé</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune demande signée.</td></tr>'}</tbody></table></div></details></div>
     ${mutuelleDocsCard(a.documents, true, `
       <form id="mdocf" class="grid" style="margin-top:12px"><label>Type<select name="type">${Object.entries(a.doc_types).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
         <label>Titre<input name="title" maxlength="150" placeholder="ex. Tableau des garanties 2026"></label><label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
@@ -3908,6 +4031,9 @@ async function viewMutuelleRh(v) {
         <button type="submit">Enregistrer la fiche</button></form>
       <p class="small muted">La cotisation et la part employeur se règlent dans Paie › Bulletins de paie › Paramètres de paie${a.info.cotisation_cents != null ? ` (actuellement ${euros(a.info.cotisation_cents)}, dont ${num(a.info.employer_pct)} % employeur)` : ''}.</p></div>`;
   bindMutuelleDocs(v, () => viewMutuelleRh(v));
+  tableFilters($('#msit'), { name: 'mutuelle', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: Object.fromEntries(Object.entries(MUT_STATUS).map(([k, x]) => [k, x.replace(/<[^>]+>/g, '')])), period: false });
+  tableFilters($('#mhis'), { name: 'mutuelle-historique', types: { affiliation: 'Adhésions', dispense: 'Dispenses' }, statuses: Object.fromEntries(Object.entries(MUT_REQ).map(([k, x]) => [k, String(x).replace(/<[^>]+>/g, '')])) });
+  v.querySelectorAll('[data-mhdoc]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.mhdoc}/file`, 'mutuelle.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mdoss]').forEach((b) => b.addEventListener('click', () => download(`/api/mutuelle/requests/${b.dataset.mdoss}/dossier.pdf`, 'mutuelle.pdf').catch((e) => toast(e.message))));
   v.querySelectorAll('[data-mtx]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/mutuelle/requests/${b.dataset.mtx}/transmitted`); toast('Marqué transmis'); viewMutuelleRh(v); }));
   const upload = async (file, params) => {
@@ -4200,10 +4326,19 @@ function newChat(v) {
 
 /* ---------- Annuaire : contacts pro et disponibilité ---------- */
 const PRESENCE_DOT = { present: 'ok', available: 'ok', rdv: 'away', meeting: 'busy', busy: 'busy', dnd: 'busy', pause: 'away', later: 'off', unknown: 'off', off: 'off', absent: 'abs' };
+let ANN_GROUP = (() => { try { return localStorage.getItem('zotrh-ann-group') || 'site'; } catch { return 'site'; } })();
 async function viewAnnuaire(v) {
   const list = await api('GET', '/api/annuaire');
   const me = list.find((x) => x.self);
   const sites = [...new Set(list.map((x) => x.site).filter(Boolean))].sort();
+  const depts = [...new Set(list.map((x) => x.department).filter(Boolean))].sort();
+  const by = ANN_GROUP === 'service' ? 'department' : ANN_GROUP === 'site' ? 'site' : null;
+  const groups = by ? [...new Set(list.map((x) => x[by] || ''))].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'fr')) : [''];
+  const contact = (x) => `<div class="contact" data-s="${esc(`${x.name} ${x.job} ${x.department} ${x.site}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())}" data-site="${esc(x.site)}" data-dept="${esc(x.department || '')}" data-ok="${['present', 'available', 'rdv'].includes(x.presence.code) ? 1 : 0}">
+        ${avatar(x.name, PRESENCE_DOT[x.presence.code], x.id)}<div class="ct-main"><strong>${esc(x.name)}</strong>${x.self ? ' <small class="muted">(vous)</small>' : ''}<small class="muted">${esc([x.job, x.site].filter(Boolean).join(' · '))}</small>
+          <small class="pres ${PRESENCE_DOT[x.presence.code]}">${esc(x.presence.label)}${x.presence.detail ? ` · ${esc(x.presence.detail)}` : ''}</small></div>
+        <div class="ct-actions">${x.phone ? `<a class="btnlike ghost small" href="tel:${esc(x.phone.replace(/[^+0-9]/g, ''))}" title="${esc(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btnlike ghost small" href="mailto:${esc(x.email)}">✉ E-mail</a>` : ''}
+          ${x.user_id && !x.self ? `<button type="button" class="small" data-write="${x.user_id}">Écrire</button>` : ''}</div></div>`;
   v.innerHTML = `${commTabs('annuaire')}
     ${me ? `<div class="card">${photoBlock(me.name).html}<h2>Ma disponibilité ${avatar(me.name, PRESENCE_DOT[me.presence.code], me.id)} <small class="muted">${esc(me.presence.label)}${me.presence.detail ? ` · ${esc(me.presence.detail)}` : ''}</small></h2>
       <div class="row"><select id="pstat" style="width:auto"><option value="auto">Automatique (selon mon badgeage et mon planning)</option><option value="available">Disponible</option><option value="busy">Occupé(e)</option><option value="meeting">En réunion</option><option value="dnd">Ne pas déranger</option></select>
@@ -4211,12 +4346,11 @@ async function viewAnnuaire(v) {
       <p class="small muted">Un statut choisi vaut pour la journée. Vos absences apparaissent sans motif. Seules vos coordonnées professionnelles sont affichées, selon votre choix dans l'organigramme.</p></div>` : ''}
     <div class="card"><div class="row"><input id="aq" placeholder="Rechercher un nom, un poste, un service" style="flex:1;min-width:200px">
       ${sites.length ? `<select id="asite" style="width:auto"><option value="">Tous les sites</option>${sites.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
+      ${depts.length ? `<select id="adept" style="width:auto"><option value="">Tous les services</option>${depts.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
+      <span class="row small" style="margin:0">Regrouper :${[['site', '📍 par site'], ['service', '🏷️ par service'], ['liste', 'liste']].map(([k, l]) => `<button type="button" class="small ${ANN_GROUP === k ? '' : 'ghost'}" data-ag="${k}">${l}</button>`).join('')}</span>
       <label class="row small" style="margin:0"><input type="checkbox" id="adispo" style="width:auto"> Disponibles maintenant</label></div>
-      <div class="annuaire" id="alist">${list.map((x) => `<div class="contact" data-s="${esc(`${x.name} ${x.job} ${x.department} ${x.site}`.toLowerCase())}" data-site="${esc(x.site)}" data-ok="${['present', 'available', 'rdv'].includes(x.presence.code) ? 1 : 0}">
-        ${avatar(x.name, PRESENCE_DOT[x.presence.code], x.id)}<div class="ct-main"><strong>${esc(x.name)}</strong>${x.self ? ' <small class="muted">(vous)</small>' : ''}<small class="muted">${esc([x.job, x.site].filter(Boolean).join(' · '))}</small>
-          <small class="pres ${PRESENCE_DOT[x.presence.code]}">${esc(x.presence.label)}${x.presence.detail ? ` · ${esc(x.presence.detail)}` : ''}</small></div>
-        <div class="ct-actions">${x.phone ? `<a class="btnlike ghost small" href="tel:${esc(x.phone.replace(/[^+0-9]/g, ''))}" title="${esc(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btnlike ghost small" href="mailto:${esc(x.email)}">✉ E-mail</a>` : ''}
-          ${x.user_id && !x.self ? `<button type="button" class="small" data-write="${x.user_id}">Écrire</button>` : ''}</div></div>`).join('')}</div></div>`;
+      <div class="annuaire-groups" id="alist">${groups.map((g) => `${by ? `<h3 class="ann-group">${by === 'site' ? '📍' : '🏷️'} ${esc(g || (by === 'site' ? 'Sans site' : 'Sans service'))} <small class="muted">${list.filter((x) => (x[by] || '') === g).length}</small></h3>` : ''}
+        <div class="annuaire">${list.filter((x) => !by || (x[by] || '') === g).map(contact).join('')}</div>`).join('')}</div></div>`;
   if (me) photoBlock(me.name, () => viewAnnuaire(v)).bind();
   if (me) {
     const cur = ['available', 'busy', 'meeting', 'dnd'].includes(me.presence.code) ? me.presence.code : 'auto';
@@ -4224,10 +4358,14 @@ async function viewAnnuaire(v) {
     $('#psave').addEventListener('click', async () => { try { await api('PUT', '/api/me/presence', { status: $('#pstat').value, note: $('#pnote').value }); toast('Disponibilité enregistrée'); viewAnnuaire(v); } catch (e) { toast(e.message); } });
   }
   const filter = () => {
-    const t = $('#aq').value.trim().toLowerCase(), site = $('#asite')?.value || '', dispo = $('#adispo').checked;
-    v.querySelectorAll('.contact').forEach((c) => { c.hidden = (t && !c.dataset.s.includes(t)) || (site && c.dataset.site !== site) || (dispo && c.dataset.ok !== '1'); });
+    const words = $('#aq').value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/\s+/).filter(Boolean);
+    const site = $('#asite')?.value || '', dept = $('#adept')?.value || '', dispo = $('#adispo').checked;
+    v.querySelectorAll('.contact').forEach((c) => { c.hidden = !words.every((w) => c.dataset.s.includes(w)) || (site && c.dataset.site !== site) || (dept && c.dataset.dept !== dept) || (dispo && c.dataset.ok !== '1'); });
+    // Un groupe vide (tous ses contacts filtrés) est masqué
+    v.querySelectorAll('.ann-group').forEach((h) => { const box = h.nextElementSibling; const n = [...box.children].filter((c) => !c.hidden).length; h.hidden = !n; box.hidden = !n; });
   };
-  ['#aq', '#asite', '#adispo'].forEach((s2) => $(s2)?.addEventListener('input', filter));
+  ['#aq', '#asite', '#adept', '#adispo'].forEach((s2) => $(s2)?.addEventListener('input', filter));
+  v.querySelectorAll('[data-ag]').forEach((b) => b.addEventListener('click', () => { ANN_GROUP = b.dataset.ag; try { localStorage.setItem('zotrh-ann-group', ANN_GROUP); } catch { /* stockage indisponible */ } viewAnnuaire(v); }));
   $('#adispo').addEventListener('change', filter);
   v.querySelectorAll('[data-write]').forEach((b) => b.addEventListener('click', async () => {
     const r = await api('POST', '/api/discussions', { kind: 'direct', user_id: Number(b.dataset.write) }); CHAT_OPEN = r.id; location.hash = '#/equipe';

@@ -84,6 +84,17 @@ function register(app, ctx) {
       overtime_mode: c.overtime_mode, kinds: Object.fromEntries(PI.companyItems(c).all.filter((x) => x.enabled).map((x) => [x.code, x])), categories: PI.CATEGORIES, statuses: STATUS, rows, history });
   });
 
+  // Historique des éléments saisis (primes, frais, acomptes…) sur 24 mois, pour retrouver ce qui a été versé
+  app.get('/api/varsuivi/historique/elements', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const [y, m] = R.localDate(clock()).slice(0, 7).split('-').map(Number);
+    const from = new Date(Date.UTC(y, m - 25, 1)).toISOString().slice(0, 7);
+    const cat = PI.companyItems(c).byCode;
+    res.json(q.all(`SELECT i.id, i.employee_id, i.period, i.kind, i.label, i.value, i.comment, e.first_name, e.last_name, e.active FROM var_items i JOIN employees e ON e.id = i.employee_id
+      WHERE i.company_id = ? AND i.period >= ? AND i.kind != 'commentaire' ORDER BY i.period DESC, e.last_name`, c.id, from)
+      .map((i) => ({ ...i, kind_label: cat[i.kind]?.label || i.kind, unit: cat[i.kind]?.unit || null, treatment: cat[i.kind]?.treatment || null })));
+  });
+
   // ---------- Éléments saisis à la main ----------
   app.post('/api/varsuivi/:period/items', auth, role('admin'), (req, res) => {
     const period = checkPeriod(req.params.period);

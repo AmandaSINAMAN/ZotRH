@@ -17,7 +17,8 @@ const str = (s, n) => (typeof s === 'string' ? s.trim().slice(0, n) : '');
 const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock } = ctx;
+  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, signHooks } = ctx;
+  for (const col of ['remise_doc_id', 'restit_doc_id']) { try { q.run(`ALTER TABLE employee_records ADD COLUMN ${col} INTEGER`); } catch { /* déjà présente */ } }
   const today = () => R.localDate(clock());
   const out = (r) => ({ id: r.id, employee_id: r.employee_id, title: r.title, category: r.category || 'autre', status: r.status || 'remis', date: r.date,
     ref: r.ref, value: r.value_cents != null ? r.value_cents / 100 : null, condition: r.condition, returned_at: r.returned_at, ack_at: r.ack_at,
@@ -38,6 +39,58 @@ function register(app, ctx) {
     const keep = (k, n) => (b[k] === undefined ? (cur[k] ?? null) : str(String(b[k] ?? ''), n) || null);
     return { title, category, status, date: date ?? null, value, ref: keep('ref', 80), condition: keep('condition', 200), details: keep('details', 1000) };
   }
+
+
+  // ---------- Bons de remise et de restitution : PDF à signer dans le coffre-fort (dossier « Matériel ») ----------
+  const BON = {
+    remise: { title: 'Bon de remise', text: [
+      'Le matériel ci-dessus est mis à disposition pour un usage professionnel. Le/la salarié(e) en prend soin, signale',
+      'sans délai toute panne, perte ou vol, et le restitue en bon état à la fin de son contrat ou sur demande de l\'employeur.',
+      'Aucune retenue sur salaire ne peut être pratiquée pour du matériel endommagé, sauf faute lourde.',
+      'En signant ce bon dans son coffre-fort, le/la salarié(e) confirme avoir reçu ce matériel dans l\'état indiqué.'] },
+    restitue: { title: 'Bon de restitution', text: ['Le matériel ci-dessus a été restitué à l\'employeur à la date indiquée, dans l\'état décrit.',
+      'En signant ce bon, le/la salarié(e) et l\'employeur constatent la restitution.'] },
+    perdu: { title: 'Déclaration de perte ou de vol', text: ['Le matériel ci-dessus est déclaré perdu ou volé à la date indiquée.',
+      'En cas de vol, joindre si possible le récépissé de dépôt de plainte. Aucune retenue sur salaire ne peut être pratiquée, sauf faute lourde.'] },
+    hs: { title: 'Constat de matériel hors service', text: ['Le matériel ci-dessus est constaté hors service à la date indiquée et sorti de l\'inventaire du salarié.'] },
+  };
+  async function renderBon(kind, companyId, e, items, date) {
+    const c = q.get('SELECT name FROM companies WHERE id = ?', companyId), B = BON[kind];
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const safe = (t) => String(t ?? '').replace(/[–—]/g, '-').replace(/[’]/g, "'").replace(/[^\x20-\x7E -ÿ€]/g, '');
+    const bordeaux = rgb(0.45, 0.09, 0.16), grey = rgb(0.35, 0.35, 0.35);
+    const page = pdf.addPage([595, 842]); let y = 790;
+    const text = (t, o = {}) => { page.drawText(safe(t), { x: o.x ?? 50, y, size: o.size ?? 10, font: o.bold ? bold : font, color: o.color }); };
+    text(`${c.name} - ${B.title} de matériel professionnel`, { size: 15, bold: true, color: bordeaux }); y -= 22;
+    text(`Salarié(e) : ${e.first_name} ${e.last_name}${e.job_title ? ` - ${e.job_title}` : ''}`, { size: 11 }); y -= 16;
+    text(`${kind === 'remise' ? 'Remis' : kind === 'restitue' ? 'Restitué' : 'Constaté'} le ${frDate(date)}`, { size: 10 }); y -= 26;
+    text('Matériel', { bold: true }); text('Référence / n° de série', { bold: true, x: 250 }); text('Catégorie', { bold: true, x: 400 }); text('Valeur', { bold: true, x: 490 }); y -= 6;
+    page.drawLine({ start: { x: 50, y }, end: { x: 545, y }, thickness: 0.6, color: grey }); y -= 14;
+    for (const r of items) {
+      text(String(r.title).slice(0, 40)); text(r.ref || '-', { x: 250 }); text(CATEGORIES[r.category] || '-', { x: 400 });
+      text(r.value_cents != null ? `${(r.value_cents / 100).toFixed(2).replace('.', ',')} €` : '-', { x: 490 }); y -= 13;
+      if (r.condition) { text(`État : ${r.condition}`.slice(0, 90), { size: 8, color: grey, x: 60 }); y -= 12; }
+    }
+    y -= 16;
+    for (const line of B.text) { text(line, { size: 9 }); y -= 12; }
+    y -= 24;
+    text("Pour l'employeur", { size: 10 }); text('Le/la salarié(e) : signature électronique dans ZotRH', { size: 10, x: 300 });
+    return Logo.apply(companyId, Buffer.from(await pdf.save()));
+  }
+  async function sendBon(req, kind, item, date) {
+    const e = q.get('SELECT * FROM employees WHERE id = ?', item.employee_id);
+    const buf = await renderBon(kind, req.user.company_id, e, [item], date);
+    const docId = storeDocument(req, e.id, 'materiel', date.slice(0, 7), `${BON[kind].title} - ${item.title}`.slice(0, 120), buf);
+    q.run("UPDATE documents SET action = 'sign', folder = 'Matériel' WHERE id = ?", docId);
+    q.run(`UPDATE employee_records SET ${kind === 'remise' ? 'remise_doc_id' : 'restit_doc_id'} = ? WHERE id = ?`, docId, item.id);
+    return docId;
+  }
+  // Signature du bon de remise par le salarié : vaut accusé de réception
+  if (signHooks) signHooks.push((doc) => {
+    const r = q.get("SELECT id, ack_at FROM employee_records WHERE remise_doc_id = ? AND kind = 'equipment'", doc.id);
+    if (r && !r.ack_at) q.run('UPDATE employee_records SET ack_at = ? WHERE id = ?', new Date().toISOString(), r.id);
+  });
 
   // ---------- Reprise d'un inventaire existant (Excel ou CSV) ----------
   const nrm = (x) => String(x ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -113,13 +166,17 @@ function register(app, ctx) {
     res.json({ items: rows, categories: CATEGORIES, statuses: STATUS });
   });
 
-  app.post('/api/materiel', auth, role('admin'), (req, res) => {
-    const e = ownEmployee(req, (req.body || {}).employee_id);
-    const m = clean({ date: today(), ...req.body });
-    const r = q.run(`INSERT INTO employee_records (company_id, employee_id, kind, title, category, status, date, details, ref, value_cents, condition, created_by)
-      VALUES (?,?, 'equipment', ?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, m.title, m.category, m.status, m.date, m.details, m.ref, m.value, m.condition, req.user.id);
-    audit(req, 'materiel.remise', { employee_id: e.id, title: m.title });
-    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  app.post('/api/materiel', auth, role('admin'), async (req, res, next) => {
+    try {
+      const e = ownEmployee(req, (req.body || {}).employee_id);
+      const m = clean({ date: today(), ...req.body });
+      const r = q.run(`INSERT INTO employee_records (company_id, employee_id, kind, title, category, status, date, details, ref, value_cents, condition, created_by)
+        VALUES (?,?, 'equipment', ?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, m.title, m.category, m.status, m.date, m.details, m.ref, m.value, m.condition, req.user.id);
+      const id = Number(r.lastInsertRowid);
+      const docId = (req.body || {}).bon === false ? null : await sendBon(req, 'remise', q.get('SELECT * FROM employee_records WHERE id = ?', id), m.date || today());
+      audit(req, 'materiel.remise', { employee_id: e.id, title: m.title, document_id: docId });
+      res.status(201).json({ id, document_id: docId });
+    } catch (err) { next(err); }
   });
 
   const own = (req) => {
@@ -128,7 +185,8 @@ function register(app, ctx) {
     return r;
   };
 
-  app.put('/api/materiel/:id', auth, role('admin'), (req, res) => {
+  app.put('/api/materiel/:id', auth, role('admin'), async (req, res, next) => {
+   try {
     const cur = own(req);
     const m = clean(req.body || {}, cur);
     // Restitution : date de retour enregistrée ; nouvelle attribution à un autre salarié : nouvel accusé à recueillir
@@ -137,8 +195,17 @@ function register(app, ctx) {
     if (req.body.employee_id && Number(req.body.employee_id) !== cur.employee_id) { employeeId = ownEmployee(req, req.body.employee_id).id; ack = null; }
     q.run(`UPDATE employee_records SET employee_id=?, title=?, category=?, status=?, date=?, details=?, ref=?, value_cents=?, condition=?, returned_at=?, ack_at=?,
       updated_at=datetime('now') WHERE id=?`, employeeId, m.title, m.category, m.status, m.date, m.details, m.ref, m.value, m.condition, returned, ack, cur.id);
-    audit(req, 'materiel.update', { id: cur.id, status: m.status, employee_id: employeeId });
-    res.json({ ok: true });
+    // Bons : restitution (ou perte, panne) d'un matériel détenu ; remise à un nouveau détenteur
+    const wasHeld = ['remis', 'a_restituer'].includes(cur.status || 'remis');
+    const item = q.get('SELECT * FROM employee_records WHERE id = ?', cur.id);
+    let docId = null;
+    if (req.body.bon !== false) {
+      if (wasHeld && ['restitue', 'perdu', 'hs'].includes(m.status)) docId = await sendBon(req, m.status, { ...item, employee_id: cur.employee_id }, returned || today());
+      else if (employeeId !== cur.employee_id) docId = await sendBon(req, 'remise', item, m.date || today());
+    }
+    audit(req, 'materiel.update', { id: cur.id, status: m.status, employee_id: employeeId, document_id: docId });
+    res.json({ ok: true, document_id: docId });
+   } catch (err) { next(err); }
   });
 
   app.delete('/api/materiel/:id', auth, role('admin'), (req, res) => {
