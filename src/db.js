@@ -463,6 +463,25 @@ CREATE TABLE IF NOT EXISTS sick_leaves (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_sick_leaves_emp ON sick_leaves(employee_id, start_date);
+CREATE TABLE IF NOT EXISTS expense_claims (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  category TEXT NOT NULL,
+  label TEXT NOT NULL,
+  amount_cents INTEGER,
+  km REAL,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  comment TEXT,
+  decided_by INTEGER,
+  decided_at TEXT,
+  period TEXT,
+  var_item_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_expense_claims ON expense_claims(company_id, status);
 CREATE TABLE IF NOT EXISTS exits (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

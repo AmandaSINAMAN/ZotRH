@@ -70,6 +70,7 @@ const ROUTES = {
   '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Congés et absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewLeaves },
+  '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
@@ -225,6 +226,7 @@ const ICON_PATHS = {
   '#/tableau': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   '#/salaries': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6a5 5 0 0 1 5.5 5.4"/>',
   '#/suivi': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3h6v3H9zM9 11h6M9 15h4"/>',
+  '#/frais': '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   '#/contacts': '<path d="M4 5h13a2 2 0 0 1 2 2v12H6a2 2 0 0 1-2-2z"/><circle cx="11.5" cy="10.5" r="2.2"/><path d="M8 16c.8-1.6 2-2.4 3.5-2.4S14.2 14.4 15 16M19 8h2M19 12h2"/>',
   '#/arrets': '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/><path d="M12 9v5M9.5 11.5h5"/>',
   '#/materiel': '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
@@ -1825,6 +1827,90 @@ async function arretDialog(id, reload) {
     box.querySelector('#adok')?.addEventListener('click', async () => { try { await api('POST', `/api/arrets/${id}/confirm`); toast('Arrêt validé'); box.remove(); arretDialog(id, reload); } catch (e) { toast(e.message); } });
     box.querySelector('#addel').addEventListener('click', async () => { if (!confirm("Annuler cet arrêt ? L'absence sera retirée du planning et de la paie.")) return; try { await api('DELETE', `/api/arrets/${id}`); toast('Arrêt annulé'); close(); } catch (e) { toast(e.message); } });
   }
+}
+
+// ---------------- Notes de frais ----------------
+const FRAIS_PILL = { pending: '<span class="pill warn">en attente</span>', approved: '<span class="pill ok">validée</span>', refused: '<span class="pill bad">refusée</span>' };
+async function uploadFraisDoc(id, file) {
+  const headers = { 'Content-Type': file.type || 'image/jpeg' };
+  if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee') headers['X-ZotRH-View'] = 'perso';
+  const r = await fetch(`/api/frais/${id}/justificatif`, { method: 'POST', headers, body: file });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Envoi du justificatif impossible');
+}
+/** Photo du ticket : réduite à 1600 px en JPEG avant l'envoi (plus léger, sans métadonnées de position). */
+function shrinkReceipt(file) {
+  if (!file || file.type === 'application/pdf' || !file.type.startsWith('image/')) return Promise.resolve(file);
+  return new Promise((resolve) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob((b) => resolve(b ? new File([b], 'justificatif.jpg', { type: 'image/jpeg' }) : file), 'image/jpeg', 0.85);
+    };
+    img.onerror = () => resolve(file);
+    img.src = url;
+  });
+}
+
+async function viewFrais(v) {
+  const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
+  const d = await api('GET', '/api/frais');
+  const money = (x) => (x.amount != null ? euros(Math.round(x.amount * 100)) : x.km != null ? 'tarif au km à définir' : '—');
+  if (mgr) {
+    const pending = d.claims.filter((x) => x.status === 'pending');
+    v.innerHTML = `<h1>Notes de frais</h1>
+      <div class="card"><h2>À valider (${pending.length})</h2>${pending.map((x) => `<div class="alert low row" style="justify-content:space-between;align-items:flex-start">
+        <div><strong>${esc(x.first_name)} ${esc(x.last_name)}</strong> — ${esc(x.category_label)} du ${fr(x.date)} : <strong>${money(x)}</strong>${x.km != null ? ` (${num(x.km)} km)` : ''}
+          <small>${esc(x.label)}${x.comment ? ` · ${esc(x.comment)}` : ''}</small>
+          ${x.document_id ? `<button type="button" class="linkbtn small" data-fdoc="${x.id}">Voir le justificatif</button>` : x.category === 'km' ? '' : '<small class="warn-t">justificatif manquant</small>'}</div>
+        <div class="row"><button type="button" data-fok="${x.id}">Valider</button><button type="button" class="ghost" data-fno="${x.id}">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}
+        <p class="small muted">Une note validée est ajoutée à la Préparation de la paie du mois en cours (remboursement non soumis, ajouté au net). Kilomètres : tarif au km des paramètres de paie${d.km_rate ? ` (${num(d.km_rate)} €/km)` : ' (non renseigné)'}.</p></div>
+      <div class="card"><h2>Historique (6 derniers mois)</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Date</th><th>Dépense</th><th class="num">Montant</th><th>Statut</th><th>Paie</th></tr></thead><tbody>
+        ${d.claims.filter((x) => x.status !== 'pending').map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td>${fr(x.date)}</td><td>${esc(x.category_label)}<small class="muted" style="display:block">${esc(x.label)}</small></td>
+          <td class="num">${money(x)}</td><td>${FRAIS_PILL[x.status]}${x.status === 'refused' && x.comment ? `<small class="muted" style="display:block">${esc(x.comment)}</small>` : ''}</td><td>${x.period ? monthLabel(x.period) : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune note traitée.</td></tr>'}</tbody></table></div></div>
+      <p class="notice">Justificatifs conservés dans le coffre-fort de chaque salarié (dossier « Notes de frais »). Repas, nuitées : l'Urssaf fixe des limites d'exonération ; au-delà, le remboursement peut être soumis à cotisations.</p>`;
+    v.querySelectorAll('[data-fdoc]').forEach((b) => b.addEventListener('click', () => window.open(`/api/frais/${b.dataset.fdoc}/justificatif`, '_blank')));
+    v.querySelectorAll('[data-fok]').forEach((b) => b.addEventListener('click', async () => {
+      try { const r = await api('POST', `/api/frais/${b.dataset.fok}/decide`, { status: 'approved' }); toast(`Note validée : remboursée sur la paie de ${monthLabel(r.period)}`); viewFrais(v); } catch (e) { toast(e.message); }
+    }));
+    v.querySelectorAll('[data-fno]').forEach((b) => b.addEventListener('click', async () => {
+      const comment = prompt('Motif du refus (le salarié le verra) :'); if (!comment) return;
+      try { await api('POST', `/api/frais/${b.dataset.fno}/decide`, { status: 'refused', comment }); toast('Note refusée'); viewFrais(v); } catch (e) { toast(e.message); }
+    }));
+    return;
+  }
+  v.innerHTML = `<h1>Mes notes de frais</h1>
+    <div class="card"><h2>Nouvelle note</h2><form id="nff"><div class="grid">
+      <label>Type de dépense<select name="category">${Object.entries(d.categories).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <label>Date<input type="date" name="date" required max="${today()}" value="${today()}"></label>
+      <label id="nfamt">Montant TTC (€)<input name="amount" inputmode="decimal" placeholder="ex. 18,50"></label>
+      <label id="nfkm" hidden>Kilomètres<input name="km" inputmode="decimal" placeholder="aller et retour"></label>
+      <label style="grid-column:1/-1">Objet<input name="label" required maxlength="150" placeholder="ex. Déjeuner client Saint-Pierre, parking aéroport…"></label>
+      <label style="grid-column:1/-1" id="nfdoc">Justificatif (photo du ticket ou PDF)<input type="file" name="file" accept="image/*,application/pdf" capture="environment"></label>
+    </div><button type="submit">Envoyer</button></form>
+    <p class="small muted">Votre responsable ou le service RH valide la note ; elle est remboursée avec votre salaire${d.km_rate ? `. Kilomètres : ${num(d.km_rate)} € par km` : ''}.</p></div>
+    <div class="card"><h2>Mes notes</h2><div class="frais-list">
+      ${d.claims.map((x) => `<div class="frais-item"><div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
+          <span><strong>${esc(x.label)}</strong><small class="muted" style="display:block">${fr(x.date)} · ${esc(x.category_label)}${x.km != null ? ` · ${num(x.km)} km` : ''}</small></span>
+          <strong style="white-space:nowrap">${money(x)}</strong></div>
+        <div class="row" style="justify-content:space-between;gap:8px;margin-top:6px"><span>${FRAIS_PILL[x.status]}${x.status === 'approved' && x.period ? ` <small class="muted">remboursée sur la paie de ${monthLabel(x.period)}</small>` : ''}${x.status === 'refused' && x.comment ? ` <small class="muted">${esc(x.comment)}</small>` : ''}</span>
+          ${x.status === 'pending' ? `<span class="row" style="gap:6px">${!x.document_id && x.category !== 'km' ? `<label class="linkbtn small">Joindre le justificatif<input type="file" hidden accept="image/*,application/pdf" data-fj="${x.id}"></label>` : ''}<button type="button" class="ghost small" data-fdel="${x.id}">Retirer</button></span>` : ''}</div></div>`).join('') || '<p class="muted">Aucune note.</p>'}</div></div>`;
+  const f = $('#nff');
+  const sync = () => { const km = f.category.value === 'km'; $('#nfkm').hidden = !km; $('#nfamt').hidden = km; $('#nfdoc').hidden = km; };
+  f.category.addEventListener('change', sync); sync();
+  onSubmit(f, async (x) => {
+    const file = f.file.files[0];
+    if (x.category !== 'km' && !file) throw new Error('Ajoutez la photo du justificatif');
+    if (file && file.size > 15 * 1024 * 1024) throw new Error('Fichier trop lourd (15 Mo maximum)');
+    const r = await api('POST', '/api/frais', { category: x.category, date: x.date, label: x.label, amount: x.amount, km: x.km });
+    if (file && x.category !== 'km') await uploadFraisDoc(r.id, await shrinkReceipt(file));
+    toast('Note envoyée'); viewFrais(v);
+  });
+  v.querySelectorAll('[data-fj]').forEach((i) => i.addEventListener('change', async () => {
+    try { await uploadFraisDoc(i.dataset.fj, await shrinkReceipt(i.files[0])); toast('Justificatif ajouté'); viewFrais(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Retirer cette note ?')) return; try { await api('DELETE', `/api/frais/${b.dataset.fdel}`); viewFrais(v); } catch (e) { toast(e.message); } }));
 }
 
 // ---------------- Tableau de bord RH ----------------

@@ -42,6 +42,7 @@ const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
 const securite = require('./routes/securite');
+const frais = require('./routes/frais');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1408,8 +1409,9 @@ function createApp(db, opts = {}) {
     if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
     audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
-    res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store')
-      .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.pdf"`).send(bytes);
+    const t = fileType(bytes);
+    res.set('Content-Type', t.mime).set('Cache-Control', 'no-store')
+      .set('Content-Disposition', `attachment; filename="${d.title.replace(/[^\w .()-]/g, '_')}.${t.ext}"`).send(bytes);
   });
 
   app.delete('/api/documents/:id', auth, role('admin'), (req, res) => {
@@ -1749,6 +1751,12 @@ function createApp(db, opts = {}) {
 
   // ---------- Temps de travail, demandes, compteur, CP, organigramme ----------
   /** Dépose un PDF chiffré dans le coffre-fort d'un salarié ; renvoie l'identifiant du document. */
+  /** Type réel d'un document du coffre-fort (PDF, ou photo d'un justificatif). */
+  function fileType(bytes) {
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mime: 'image/jpeg', ext: 'jpg' };
+    if (bytes[0] === 0x89 && bytes[1] === 0x50) return { mime: 'image/png', ext: 'png' };
+    return { mime: 'application/pdf', ext: 'pdf' };
+  }
   function storeDocument(req, employeeId, kind, period, title, buf) {
     const key = `${req.user.company_id}/${token()}.bin`;
     fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
@@ -1761,6 +1769,11 @@ function createApp(db, opts = {}) {
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   sec.register(app, { auth, role, audit, bad, HttpError });
+  const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, readDocument: (d) => {
+    const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
+    return { bytes, ...fileType(bytes) };
+  } });
   const arr = arrets.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   dsnRoutes.register(app, { q, auth, role, audit, bad, HttpError, clock, isPeriod, ownEmployee });
   agenda.register(app, { q, auth, audit, bad, HttpError, clock });
@@ -1802,6 +1815,8 @@ function createApp(db, opts = {}) {
     if (informed) push('low', `${informed} créneau(x) ajouté(s) par des salariés (pour information)`, 'Équipe › Prévu / réalisé');
     const cut = vs.cutoffAlert(c);
     if (cut) push('high', cut, 'Paie › Préparation de la paie');
+    const pendingFrais = fr8.pendingCount(c.id);
+    if (pendingFrais) push('medium', `${pendingFrais} note(s) de frais à valider`, 'RH › Notes de frais');
     const pendingArrets = arr.pendingCount(c.id);
     if (pendingArrets) push('high', `${pendingArrets} arrêt(s) de travail déclaré(s) par des salariés à valider`, 'RH › Arrêts de travail');
     for (const t of arr.lateTasks(c)) push('high', `Arrêt de travail : démarche en retard`, `${t.name} — ${t.text}`, t.employee_id);

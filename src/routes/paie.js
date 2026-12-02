@@ -116,7 +116,7 @@ function register(app, ctx) {
     const num = (k, min, max) => {
       if (b[k] === undefined) return c[k];
       if (b[k] === null || b[k] === '') return null;
-      const n = Number(b[k]); if (!(n >= min && n <= max)) throw bad(`Valeur invalide : ${k}`); return n;
+      const n = Number(String(b[k]).replace(',', '.').replace(/\s/g, '')); if (!(n >= min && n <= max)) throw bad(`Valeur invalide : ${k}`); return n;
     };
     if (b.lodeom_bareme !== undefined && b.lodeom_bareme && !['compétitivité', 'compétitivité renforcée', 'innovation et croissance'].includes(b.lodeom_bareme)) throw bad('Barème LODEOM inconnu');
     const mut = b.mutuelle_euros !== undefined ? (b.mutuelle_euros === '' || b.mutuelle_euros === null ? null : Math.round(Number(b.mutuelle_euros) * 100)) : c.mutuelle_cents;

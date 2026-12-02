@@ -698,3 +698,4 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .codes2fa { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin: 12px 0; } .codes2fa code { font-size: 1rem; padding: 8px; text-align: center; border: 1px dashed var(--line); border-radius: 8px; }
 .qr2fa { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 8px 0 12px; } .qr2fa img { border-radius: 8px; background: #fff; padding: 6px; } .qr2fa code { word-break: break-all; }
 .steps2fa { padding-left: 18px; }
+.frais-list { display: flex; flex-direction: column; gap: 8px; } .frais-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
