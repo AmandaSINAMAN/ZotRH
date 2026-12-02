@@ -2690,6 +2690,34 @@ const VAR_LABELS = {
   aen_cents: 'Avantage en nature (centimes)', advance_cents: 'Acompte déjà versé (centimes)', meal_count: 'Titres-restaurant (nombre)', km: 'Frais kilométriques (km)',
 };
 let PAIE_PERIOD = null;
+/** Droit à la LODEOM : questionnaire et points de vigilance. */
+async function lodeomEligibility(box) {
+  const e = await api('GET', '/api/lodeom');
+  const lvl = { high: 'high', medium: 'medium', low: 'low' };
+  box.innerHTML = `${e.issues.map((i) => `<div class="alert ${lvl[i.level] || 'low'}">${esc(i.text)}</div>`).join('')}${e.ok.map((x) => `<div class="small">✓ ${esc(x)}</div>`).join('')}
+    <p class="small">Barème appliqué : <strong>${esc(e.bareme)}</strong> · effectif retenu : <strong>${e.headcount}</strong> salarié(s)${e.eligible === false ? ' · <strong>réduction générale appliquée à la place</strong>' : ''}</p>
+    <details ${e.info.secteur ? '' : 'open'}><summary><strong>Questionnaire LODEOM</strong> <small class="muted">${e.info.answered_at ? `répondu le ${fr(e.info.answered_at)}` : 'à remplir'}</small></summary>
+    <form id="lodf"><label>Secteur d'activité<select name="secteur"><option value="">— Choisir —</option>${Object.entries(e.secteurs).map(([k, l]) => `<option value="${k}" ${e.info.secteur === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="row small"><input type="checkbox" name="ca_50m" ${e.info.ca_50m !== false ? 'checked' : ''} style="width:auto"> Chiffre d'affaires annuel inférieur à 50 millions d'euros</label>
+      <label class="row small"><input type="checkbox" name="a_jour" ${e.info.a_jour !== false ? 'checked' : ''} style="width:auto"> À jour des déclarations et paiements Urssaf (ou plan d'apurement respecté)</label>
+      <button type="submit">Enregistrer</button></form>
+    <p class="small muted">Sources : fiche Urssaf « Exonération Lodeom » et BOSS. En cas de doute sur le secteur, demandez confirmation à l'Urssaf (messagerie de votre espace) : la réponse écrite vous protège.</p></details>`;
+  onSubmit(box.querySelector('#lodf'), async (d) => { if (!d.secteur) throw new Error('Choisissez le secteur'); await api('PUT', '/api/lodeom', d); toast('Questionnaire enregistré : relancez le calcul de la paie'); lodeomEligibility(box); });
+}
+async function lodeomCheck(box, period, online) {
+  box.innerHTML = '<p class="muted small">Contrôle en cours…</p>';
+  const r = await api('GET', `/api/lodeom/${period}${online ? '?online=1' : ''}`);
+  const st = { ok: '<span class="pill ok">conforme</span>', gap: '<span class="pill bad">écart</span>', info: '<span class="pill">apprenti</span>', unknown: '<span class="pill warn">à recalculer</span>' };
+  const eur = (x) => (x == null ? '—' : euros(Math.round(x * 100)));
+  box.innerHTML = `<p class="small">${r.summary.gaps ? `<strong class="warn-t">${r.summary.gaps} bulletin(s) avec un écart</strong>` : '<strong>Tous les bulletins sont conformes à la formule officielle.</strong>'}
+      ${r.summary.regul ? ` · Régularisation annuelle cumulée : <strong>${eur(r.summary.regul)}</strong>` : ''}${online ? ` · Simulateur Urssaf : ${r.summary.online_gaps ? `<strong class="warn-t">${r.summary.online_gaps} écart(s) de plus de 1 €</strong>` : 'concordant'}` : ''}</p>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Brut / SMIC</th><th>Zone</th><th class="num">Appliquée</th><th class="num">Recalculée</th><th>Contrôle</th><th class="num">Cumul de l'année : due / appliquée</th><th class="num">À régulariser</th>${online ? '<th class="num">Simulateur Urssaf</th>' : ''}</tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td class="num">${x.ratio != null ? `${num(x.ratio)} × SMIC` : '—'}</td><td>${esc(x.zone || x.note || '')}</td><td class="num">${eur(x.applied)}</td><td class="num">${eur(x.expected)}</td><td>${st[x.status] || ''}</td>
+        <td class="num">${x.year ? `${eur(x.year.due)} / ${eur(x.year.applied)}` : '—'}</td><td class="num">${x.year && Math.abs(x.year.regul) > 0.05 ? `<strong>${eur(x.year.regul)}</strong>` : '—'}</td>
+        ${online ? `<td class="num">${x.online ? (x.online.error ? `<small class="muted">${esc(x.online.error)}</small>` : `${eur(x.online.amount)}${Math.abs(x.online.diff) > 1 ? ` <span class="pill warn">${eur(x.online.diff)}</span>` : ''}`) : '—'}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${online ? 9 : 8}" class="muted">Aucun bulletin.</td></tr>`}</tbody></table></div>
+    <p class="small muted">« Recalculée » : formule officielle (seuils et paramètre T du moteur Urssaf) appliquée au brut et au SMIC du mois. « À régulariser » : réduction due sur le cumul de l'année moins les réductions déjà appliquées (régularisation progressive) ; elle se reporte en DSN avec le code de régularisation. ${r.note ? esc(r.note) : ''}</p>`;
+}
+
 /** Numéros de comptes du journal de paie, modifiables. */
 async function comptaAccounts(box) {
   const a = await api('GET', '/api/compta/comptes');
@@ -2732,6 +2760,9 @@ async function viewPaie(v) {
         <button type="button" class="ghost" data-cpt="cotisations.xlsx" ${done.length ? '' : 'disabled'}>Récapitulatif des cotisations (Excel)</button>
         <button type="button" class="ghost" data-cpt="ecritures.csv" ${done.length ? '' : 'disabled'}>Écritures comptables (CSV)</button></div>
       <details id="cptacc"><summary><strong>Numéros de comptes</strong> <small class="muted">plan comptable général par défaut, à valider avec votre expert-comptable</small></summary><div id="cptbox"><p class="muted small">Chargement…</p></div></details></div>
+    <div class="card" id="lodcard"><h2>Contrôle de la LODEOM</h2><div id="lodelig"><p class="muted small">Chargement…</p></div>
+      <div class="row"><button type="button" class="ghost" id="lodrun" ${done.length ? '' : 'disabled'}>Contrôler ${monthLabel(period)}</button><button type="button" class="ghost" id="lodrun2" ${done.length ? '' : 'disabled'}>Contrôler et comparer au simulateur Urssaf</button></div>
+      <div id="lodres"></div></div>
     <div id="pdsn"></div>
     <div class="card"><h2>Veille réglementaire</h2>${veille.error ? `<p class="muted">${esc(veille.error)}</p>` : `
       <div class="grid">
@@ -2739,6 +2770,7 @@ async function viewPaie(v) {
         <div><div class="muted small">SMIC horaire</div><div class="kpi" style="font-size:1.4rem">${num(veille.parameters.current.smic_hourly)} €</div><div class="small muted">au 1er janvier ${Number(today().slice(0, 4)) + 1} dans le moteur : ${num(veille.parameters.next_year.smic_hourly)} €</div></div>
         <div><div class="muted small">Plafond de la Sécurité sociale</div><div class="kpi" style="font-size:1.4rem">${num(veille.parameters.current.pmss)} €</div><div class="small muted">au 1er janvier : ${num(veille.parameters.next_year.pmss)} €</div></div>
       </div>
+      <p class="small">${veille.auto_update ? `Mise à jour automatique (chaque nuit, testée avant mise en service) : dernier passage le ${fr(veille.auto_update.date.slice(0, 10))} — ${esc(veille.auto_update.message)}` : 'Mise à jour automatique : pas encore de passage enregistré sur ce serveur (elle tourne chaque nuit une fois la mise à jour installée).'}</p>
       ${veille.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail)}</small></div>`).join('')}
       <h2>Sources officielles suivies</h2>${veille.sources.map((x) => `<div class="absent"><strong>${esc(x.name)}</strong><span class="small muted">${esc(x.how)} <a href="${esc(x.url)}" target="_blank" rel="noopener">source</a></span></div>`).join('')}`}</div>
     <div class="card"><h2>Taux d'impôt des salariés (prélèvement à la source)</h2>
@@ -2765,6 +2797,9 @@ async function viewPaie(v) {
     <p class="notice">Les valeurs de mutuelle et de prévoyance figurent sur vos contrats (ou sur un bulletin actuel). Le taux AT/MP est sur votre compte accidents du travail (net-entreprises).</p></div>`;
   $('#pper').addEventListener('change', (e) => { PAIE_PERIOD = e.target.value; viewPaie(v); });
   dsnCard($('#pdsn'), period, data.payroll_live);
+  lodeomEligibility($('#lodelig')).catch((e) => { $('#lodelig').innerHTML = `<p class="muted small">${esc(e.message)}</p>`; });
+  $('#lodrun').addEventListener('click', () => lodeomCheck($('#lodres'), period, false).catch((e) => toast(e.message)));
+  $('#lodrun2').addEventListener('click', () => lodeomCheck($('#lodres'), period, true).catch((e) => toast(e.message)));
   v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
   $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });
   $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });

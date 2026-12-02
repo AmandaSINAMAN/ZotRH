@@ -1,0 +1,9 @@
+[Unit]
+Description=Mise à jour automatique de ZotRH (application et moteur de paie Urssaf), testée avant mise en service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/zotrh/deploy/auto-update.sh
+TimeoutStartSec=30min

@@ -178,6 +178,13 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     if (employee.end_date && employee.end_date.slice(0, 7) === period) warnings.push("Dernier mois du CDD : ajoutez l'indemnité de fin de contrat (10 % des salaires bruts du contrat) et l'indemnité compensatrice de congés payés non pris (champ « Prime »).");
   }
   if (company.lodeom_bareme) situation['salarié . cotisations . exonérations . lodeom . zone un . barèmes'] = `'${company.lodeom_bareme}'`;
+  // Entreprise sans droit à la LODEOM (11 salariés ou plus, hors secteurs éligibles) : réduction générale
+  if (company.lodeom_info) {
+    try {
+      const li = JSON.parse(company.lodeom_info);
+      if (li.secteur === 'non' && Number(company.headcount || 0) >= 11) situation['salarié . cotisations . exonérations . lodeom'] = 'non';
+    } catch { /* questionnaire illisible : LODEOM par défaut */ }
+  }
   if (company.at_rate != null) situation['établissement . taux ATMP'] = `${company.at_rate}%`;
   if (weekly < 35) {
     situation['salarié . contrat . temps de travail . temps partiel'] = 'oui';
@@ -213,6 +220,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   }
   e.setSituation(situation);
   const v = (name) => { try { return r2(e.evaluate(name).nodeValue || 0); } catch { return 0; } };
+  const raw = (name) => { try { return Number(e.evaluate(name).nodeValue) || 0; } catch { return 0; } }; // sans arrondi (coefficients)
 
   const brut = v('salarié . rémunération . brut');
   const otAmount = r2(brut - brutHorsHeures);
@@ -320,6 +328,11 @@ async function computePayslip({ period, company, employee, vars = {} }) {
         maladie_rate: brut ? r2(v('salarié . cotisations . maladie . employeur') / (brut - exempt * 0) * 100) : 7,
         af_rate: brut ? r2(v('salarié . cotisations . allocations familiales') / brut * 100) : 3.45,
         reduction: lod, reduction_rc: lodRc, reduction_urssaf: r2(lod - lodRc), reduction_is_lodeom: Boolean(v('salarié . cotisations . exonérations . lodeom . montant')),
+        // Contrôle de la LODEOM : éléments du calcul officiel (SMIC de référence du mois, coefficient, paramètre T, barème)
+        lodeom_detail: { smic_ref: r2(raw('salarié . temps de travail . SMIC')), coefficient: raw('salarié . cotisations . exonérations . lodeom . montant . coefficient'),
+          T: raw('salarié . cotisations . exonérations . T'), bareme: company.lodeom_bareme || null, seuil_inflexion: raw('salarié . cotisations . exonérations . lodeom . montant . seuil inflexion'),
+          seuil_intermediaire: raw('salarié . cotisations . exonérations . lodeom . montant . seuil intermédiaire'), seuil_sortie: raw('salarié . cotisations . exonérations . lodeom . montant . seuil sortie'),
+          brut_reduction: r2(raw('salarié . rémunération . brut')) },
         prev_employer: prevE, prev_employee: prevS, mutuelle_employer: v('salarié . cotisations . prévoyances . santé . employeur'),
         mutuelle_employee: v('salarié . cotisations . prévoyances . santé . salarié'), at_rate: company.at_rate ?? null,
         hours: r2(monthlyHours - entryExit - unpaid - sick), absence_hours: r2(unpaid + sick), entry_exit_hours: entryExit,

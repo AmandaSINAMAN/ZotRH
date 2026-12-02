@@ -1,0 +1,11 @@
+[Unit]
+Description=Mise à jour automatique de ZotRH chaque nuit
+
+[Timer]
+# 3 h 30 à La Réunion (UTC+4), après la sauvegarde de 2 h 30
+OnCalendar=*-*-* 23:30:00 UTC
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

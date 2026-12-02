@@ -55,9 +55,9 @@ if [[ ! -f "$ENV" ]]; then
 fi
 
 echo "== Services"
-install -m 644 deploy/zotrh.service deploy/zotrh-backup.service deploy/zotrh-backup.timer /etc/systemd/system/
+install -m 644 deploy/zotrh.service deploy/zotrh-backup.service deploy/zotrh-backup.timer deploy/zotrh-update.service deploy/zotrh-update.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now zotrh.service zotrh-backup.timer
+systemctl enable --now zotrh.service zotrh-backup.timer zotrh-update.timer
 sed "s#NOM_DE_DOMAINE#${DOMAIN}#" deploy/Caddyfile.modele > /etc/caddy/Caddyfile
 install -d -o caddy -g caddy /var/log/caddy
 systemctl reload caddy || systemctl restart caddy

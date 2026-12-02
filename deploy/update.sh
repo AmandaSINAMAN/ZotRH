@@ -10,8 +10,11 @@ echo "== Nouvelle version"
 git fetch -q origin
 git merge --ff-only -q origin/HEAD 2>/dev/null || git pull --ff-only -q
 npm ci --omit=dev --no-audit --no-fund
-install -m 644 deploy/zotrh.service deploy/zotrh-backup.service deploy/zotrh-backup.timer /etc/systemd/system/
+# Moteur de paie retenu par la mise à jour automatique (même version majeure, testée)
+if [[ -s /var/lib/zotrh/moteur-version ]]; then npm install --no-save --no-audit --no-fund "modele-social@$(cat /var/lib/zotrh/moteur-version)"; fi
+install -m 644 deploy/zotrh.service deploy/zotrh-backup.service deploy/zotrh-backup.timer deploy/zotrh-update.service deploy/zotrh-update.timer /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now zotrh-update.timer >/dev/null 2>&1 || true
 systemctl restart zotrh.service
 sleep 2
 if curl -fsS http://127.0.0.1:3000/healthz >/dev/null; then

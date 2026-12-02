@@ -9,6 +9,7 @@ const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
 const CP = require('../lib/conges');
+const LOD = require('../lib/lodeom');
 const arrets = require('./arrets');
 const { IJ_NET_RATE } = require('../lib/arrets');
 
@@ -318,6 +319,62 @@ function register(app, ctx) {
     { id: 'dsn', name: 'Cahier technique de la DSN (NEODeS)', how: 'Veille annuelle sur dsn-info.fr : rappel chaque automne.', url: 'https://www.dsn-info.fr' },
     { id: 'feries', name: 'Jours fériés de La Réunion (Etalab)', how: 'Calendrier intégré à ZotRH, vérifiable sur l\'API officielle.', url: 'https://calendrier.api.gouv.fr/jours-feries/la-reunion.json' },
   ];
+  /** Résultat de la dernière mise à jour automatique (écrit par deploy/auto-update.sh). */
+  function autoUpdateStatus() {
+    try { return JSON.parse(require('node:fs').readFileSync(process.env.ZOTRH_UPDATE_STATUS || '/var/lib/zotrh/maj-auto.json', 'utf8')); } catch { return null; }
+  }
+
+  // ---------- Contrôle LODEOM ----------
+  const URSSAF_API = 'https://mon-entreprise.urssaf.fr/api/v1/evaluate';
+  app.get('/api/lodeom', auth, role('admin'), (req, res) => res.json(LOD.eligibility(company(req.user.company_id))));
+  app.put('/api/lodeom', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    if (!LOD.SECTEURS[b.secteur]) throw bad('Secteur : choisissez une réponse');
+    const info = { secteur: b.secteur, ca_50m: b.ca_50m === undefined ? null : Boolean(b.ca_50m), a_jour: b.a_jour === undefined ? null : Boolean(b.a_jour), answered_at: R.localDate(clock()) };
+    q.run('UPDATE companies SET lodeom_info = ? WHERE id = ?', JSON.stringify(info), req.user.company_id);
+    audit(req, 'lodeom.questionnaire', info);
+    res.json(LOD.eligibility(company(req.user.company_id)));
+  });
+  /** Deuxième avis : simulateur public de l'Urssaf (même règles, version en ligne la plus récente). */
+  async function onlineLodeom(situation) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetchImpl(URSSAF_API, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, signal: ctl.signal,
+        body: JSON.stringify({ situation, expressions: ['salarié . cotisations . exonérations . lodeom . montant'] }) });
+      clearTimeout(t);
+      if (!r.ok) return { error: `simulateur indisponible (${r.status})` };
+      const j = await r.json();
+      const v = j?.evaluate?.[0]?.nodeValue;
+      return typeof v === 'number' || v === null ? { amount: v == null ? 0 : Math.round(v * 100) / 100 } : { error: 'réponse inattendue du simulateur' };
+    } catch { return { error: 'simulateur injoignable' }; }
+  }
+  app.get('/api/lodeom/:period', auth, role('admin'), async (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      const slips = q.all(`SELECT p.employee_id, p.period, p.data, p.status, e.first_name, e.last_name FROM payslips p JOIN employees e ON e.id = p.employee_id
+        WHERE p.company_id = ? AND p.period = ? ORDER BY e.last_name`, c.id, period);
+      const online = req.query.online === '1';
+      const rows = [];
+      for (const p of slips) {
+        const slip = JSON.parse(p.data);
+        if (slip.regime === 'stage') continue;
+        const year = q.all('SELECT data FROM payslips WHERE employee_id = ? AND period BETWEEN ? AND ? ORDER BY period', p.employee_id, `${period.slice(0, 4)}-01`, period).map((x) => JSON.parse(x.data));
+        const row = { employee_id: p.employee_id, name: `${p.last_name} ${p.first_name}`, status: p.status, ...LOD.checkSlip(slip), year: LOD.yearToDate(year) };
+        if (online && row.status !== 'info') {
+          const o = await onlineLodeom(LOD.apiSituation(slip, period, c));
+          row.online = o.error ? { error: o.error } : { amount: o.amount, diff: Math.round((row.applied - o.amount) * 100) / 100 };
+        }
+        rows.push(row);
+      }
+      const elig = LOD.eligibility(c);
+      const summary = { gaps: rows.filter((r) => r.status === 'gap').length, regul: Math.round(rows.reduce((s2, r) => s2 + (r.year?.regul || 0), 0) * 100) / 100,
+        online_gaps: rows.filter((r) => r.online && !r.online.error && Math.abs(r.online.diff) > 1).length };
+      audit(req, 'lodeom.check', { period, online, gaps: summary.gaps });
+      res.json({ period, eligibility: elig, rows, summary, note: online ? 'Simulateur Urssaf interrogé avec le salaire brut du mois : un écart peut venir d\'un mois incomplet (entrée, absence) ou d\'heures supplémentaires.' : null });
+    } catch (err) { next(err); }
+  });
+
   app.get('/api/veille', auth, role('admin'), async (req, res, next) => {
     try {
       const now = clock();
@@ -331,11 +388,14 @@ function register(app, ctx) {
         if (r.ok) latest = (await r.json()).version; else error = `registre indisponible (${r.status})`;
       } catch { error = 'registre injoignable'; }
       const alerts = [];
-      if (latest && latest !== current.version) alerts.push({ level: 'medium', title: `Mise à jour réglementaire disponible : moteur ${latest} (installé : ${current.version})`, detail: 'Elle sera appliquée après passage des tests de paie. Les bulletins déjà validés ne changent pas.' });
+      if (latest && latest !== current.version) alerts.push({ level: 'medium', title: `Mise à jour réglementaire disponible : moteur ${latest} (installé : ${current.version})`, detail: 'Elle est installée automatiquement la nuit suivante, après passage de tous les tests de paie. Les bulletins déjà validés ne changent pas.' });
       if (Number(m) >= 11) alerts.push({ level: 'info', title: `Préparer le 1er janvier ${Number(y) + 1}`, detail: 'Nouveau SMIC, plafond de la Sécurité sociale, taux : vérifiez que le moteur intègre les valeurs publiées avant la paie de janvier.' });
       const c = company(req.user.company_id);
       if (!c.at_rate) alerts.push({ level: 'medium', title: 'Taux accidents du travail non renseigné', detail: 'Il figure sur votre compte AT/MP (net-entreprises) et change chaque année.' });
-      res.json({ engine: { installed: current.version, latest, error }, parameters: { current, next_year: nextYear }, sources: SOURCES, alerts });
+      const auto = autoUpdateStatus();
+      if (auto && auto.result === 'echec') alerts.unshift({ level: 'high', title: 'Échec de la dernière mise à jour automatique', detail: auto.message });
+      else if (auto && Date.now() - Date.parse(auto.date) > 3 * 86400000) alerts.push({ level: 'medium', title: 'Mise à jour automatique : pas de passage depuis plus de 3 jours', detail: 'Vérifiez le minuteur sur le serveur : systemctl status zotrh-update.timer' });
+      res.json({ engine: { installed: current.version, latest, error }, parameters: { current, next_year: nextYear }, sources: SOURCES, alerts, auto_update: auto });
     } catch (err) { next(err); }
   });
 
