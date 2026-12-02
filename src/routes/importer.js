@@ -4,6 +4,7 @@
 // Les fichiers sont lus en mémoire et ne sont jamais conservés tels quels.
 
 const express = require('express');
+const JSZip = require('jszip');
 const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
 const { norm, extractPages } = require('../lib/payslips');
@@ -325,14 +326,21 @@ function register(app, ctx) {
   // ---------- Dossiers complets : tous formats, salarié reconnu par le dossier ou le nom du fichier ----------
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
   const TYPES = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    doc: 'application/msword', xls: 'application/vnd.ms-excel', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', csv: 'text/csv' };
+    doc: 'application/msword', xls: 'application/vnd.ms-excel', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', csv: 'text/csv',
+    odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    rtf: 'application/rtf', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', tif: 'image/tiff', tiff: 'image/tiff' };
   /** Type réel d'un fichier (contenu d'abord, extension ensuite pour les formats Office). */
   function detectType(buf, filename) {
     const ext = (/\.([a-z0-9]{2,5})$/i.exec(filename) || [])[1]?.toLowerCase();
     if (buf.subarray(0, 5).toString() === '%PDF-') return 'application/pdf';
     if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
     if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
-    if (buf[0] === 0x50 && buf[1] === 0x4b && ['docx', 'xlsx'].includes(ext)) return TYPES[ext];
+    if (buf[0] === 0x50 && buf[1] === 0x4b && ['docx', 'xlsx', 'odt', 'ods', 'pptx'].includes(ext)) return TYPES[ext];
+    if (buf.subarray(4, 8).toString() === 'ftyp' && /^(heic|heix|mif1|msf1|hevc)/.test(buf.subarray(8, 12).toString())) return TYPES.heic;
+    if (buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP') return TYPES.webp;
+    if (buf.subarray(0, 4).toString() === 'GIF8') return TYPES.gif;
+    if ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a) || (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00)) return TYPES.tif;
+    if (buf.subarray(0, 5).toString() === '{\\rtf') return TYPES.rtf;
     if (buf[0] === 0xd0 && buf[1] === 0xcf && ['doc', 'xls'].includes(ext)) return TYPES[ext];
     if (ext === 'csv') return TYPES.csv;
     return null;
@@ -366,30 +374,38 @@ function register(app, ctx) {
     return m ? m[1].trim().replace(/[ ,.\-]+$/, '').slice(0, 40) : null;
   }
 
-  app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '20mb' }), async (req, res, next) => {
-    try {
-      const buf = req.body;
-      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
-      const filename = String(req.query.filename || '').slice(0, 200) || 'document';
-      const relPath = String(req.query.path || '').replace(/\\/g, '/').slice(0, 500);
+  /** Journal des imports : ce qui a été rangé, ignoré (doublon), refusé ou laissé à rattacher, fichier par fichier. */
+  app.get('/api/import/journal', auth, role('admin'), (req, res) => {
+    const where = req.query.employee_id ? ' AND l.employee_id = ?' : '';
+    const args = req.query.employee_id ? [req.user.company_id, Number(req.query.employee_id)] : [req.user.company_id];
+    res.json({
+      batches: q.all(`SELECT batch, MIN(created_at) AS at, COUNT(*) AS n, SUM(result = 'range') AS ranges, SUM(result = 'doublon') AS doublons, SUM(result = 'a_rattacher') AS a_rattacher,
+        SUM(result IN ('refuse','erreur')) AS refuses FROM import_log WHERE company_id = ? GROUP BY batch ORDER BY at DESC LIMIT 30`, req.user.company_id),
+      rows: q.all(`SELECT l.batch, l.filename, l.path, l.size, l.result, l.reason, l.employee_id, l.created_at, e.first_name, e.last_name FROM import_log l LEFT JOIN employees e ON e.id = l.employee_id
+        WHERE l.company_id = ?${where} ORDER BY l.id DESC LIMIT 2000`, ...args),
+    });
+  });
+
+  /** Traite un fichier (rangement, doublons, informations lues). Renvoie le résultat sans lever d'erreur métier. */
+  async function processFile(req, buf, filename, relPath, opts = {}) {
       const mime = detectType(buf, filename);
-      if (!mime) return res.json({ stored: false, filename, reason: 'Format non pris en charge (PDF, Word, Excel, photo JPEG ou PNG)' });
+      if (!mime) return ({ stored: false, filename, reason: 'Format non pris en charge (PDF, Word, Excel, photo JPEG ou PNG)' });
       const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
       // Dossiers du chemin, du plus profond au plus haut, puis nom du fichier
       const dirs = relPath.split('/').slice(0, -1);
-      let found = req.query.employee_id ? { emp: ownEmployee(req, req.query.employee_id), method: 'choisi' } : null;
+      let found = opts.employee_id ? { emp: ownEmployee(req, opts.employee_id), method: 'choisi' } : null;
       let depth = -1;
       for (let i = dirs.length - 1; !found && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
       if (!found) found = matchEmployee(emps, clean);
-      if (!found) return res.json({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.' });
+      if (!found) return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.' });
       const emp = found.emp;
       const hash = sha(buf);
       const dup = q.get('SELECT id, title FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, hash);
-      if (dup) return res.json({ stored: false, duplicate: true, filename, employee: `${emp.first_name} ${emp.last_name}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
+      if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${emp.first_name} ${emp.last_name}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
-      const kind = req.query.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
+      const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
       const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
       // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
       const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
@@ -416,7 +432,40 @@ function register(app, ctx) {
         filled.push(`entretien professionnel du ${when.split('-').reverse().join('/')} ajouté au Suivi RH (à vérifier)`);
       }
       audit(req, 'import.fichier', { employee_id: emp.id, kind, method: found.method, mime, filled: filled.length });
-      res.status(201).json({ stored: true, filename, path: relPath, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
+      return ({ stored: true, filename, path: relPath, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
+  }
+  try { db.exec(`CREATE TABLE IF NOT EXISTS import_log (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, batch TEXT, filename TEXT, path TEXT, size INTEGER,
+    result TEXT, reason TEXT, employee_id INTEGER, document_id INTEGER, created_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`); } catch { /* déjà présente */ }
+  const logResult = (req, batch, r, size) => q.run('INSERT INTO import_log (company_id, batch, filename, path, size, result, reason, employee_id, document_id, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    req.user.company_id, batch, String(r.filename || '').slice(0, 200), String(r.path || '').slice(0, 500), size || null,
+    r.stored ? 'range' : r.duplicate ? 'doublon' : /non reconnu/.test(r.reason || '') ? 'a_rattacher' : /Format/.test(r.reason || '') ? 'refuse' : 'erreur', r.reason || null, r.employee_id || null, r.document_id || null, req.user.id);
+
+  app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
+      const filename = String(req.query.filename || '').slice(0, 200) || 'document';
+      const relPath = String(req.query.path || '').replace(/\\/g, '/').slice(0, 500);
+      const batch = String(req.query.batch || '').slice(0, 40) || new Date().toISOString().slice(0, 16);
+      const opts = { employee_id: req.query.employee_id, kind: req.query.kind };
+      // Archive ZIP : chaque fichier est traité comme s'il était dans un dossier
+      if (buf[0] === 0x50 && buf[1] === 0x4b && /\.zip$/i.test(filename)) {
+        let zip; try { zip = await JSZip.loadAsync(buf); } catch { throw bad('Archive ZIP illisible'); }
+        const base = relPath.split('/').slice(0, -1).concat(filename.replace(/\.zip$/i, '')).filter(Boolean).join('/');
+        const results = [];
+        for (const entry of Object.values(zip.files).slice(0, 2000)) {
+          if (entry.dir || /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)/i.test(entry.name)) continue;
+          const b = await entry.async('nodebuffer');
+          const name = entry.name.split('/').pop();
+          const r = b.length > 20 * 1024 * 1024 ? { stored: false, filename: name, path: `${base}/${entry.name}`, reason: 'Fichier trop volumineux (20 Mo maximum)' } : await processFile(req, b, name, `${base}/${entry.name}`, opts);
+          logResult(req, batch, r, b.length); results.push(r);
+        }
+        return res.json({ zip: true, filename, results });
+      }
+      if (buf.length > 20 * 1024 * 1024) { const r = { stored: false, filename, path: relPath, reason: 'Fichier trop volumineux (20 Mo maximum)' }; logResult(req, batch, r, buf.length); return res.json(r); }
+      const r = await processFile(req, buf, filename, relPath, opts);
+      logResult(req, batch, r, buf.length);
+      res.status(r.stored ? 201 : 200).json(r);
     } catch (err) { next(err); }
   });
 }

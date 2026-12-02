@@ -2968,15 +2968,16 @@ async function bulkImportPanel(box, onDone) {
   box.innerHTML = `<div class="dropzone" id="bdz"><strong>Déposez ici les dossiers de vos salariés</strong>
       <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
-      <label class="ghost-file"><input type="file" id="bfiles" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png" hidden><span class="btnlike ghost">Choisir des fichiers</span></label></div></div>
+      <label class="ghost-file"><input type="file" id="bfiles" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.odt,.ods,.pptx,.rtf,.jpg,.jpeg,.png,.heic,.webp,.gif,.tif,.tiff,.zip" hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
     <div id="bprog"></div><div id="bres"></div>
+    <details class="small" id="bjour"><summary><strong>Journal des imports</strong> <small class="muted">ce qui a été rangé, ignoré ou refusé, fichier par fichier</small></summary><div id="bjbox"><p class="muted">Chargement…</p></div></details>
     <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
   const results = [];
   const render = () => {
     const ok = results.filter((r) => r.stored), dup = results.filter((r) => r.duplicate), ko = results.filter((r) => !r.stored && !r.duplicate);
     box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span><span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
       ${ko.length ? `<h3>À rattacher</h3>${ko.map((r) => `<div class="absent"><span>${esc(r.path || r.filename)}<small class="muted" style="display:block">${esc(r.reason || '')}</small></span>
-        ${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié —</option>${opts}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
+        ${r.zipped && !r.file ? '<small class="muted">dans un ZIP : renommez le dossier comme la fiche du salarié, ou importez le fichier seul</small>' : ''}${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié —</option>${opts}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
       <details ${ok.length < 40 ? 'open' : ''}><summary><strong>Rangés</strong></summary><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Salarié</th><th>Type</th><th>Dossier</th><th>Fiche complétée</th></tr></thead><tbody>
       ${ok.map((r) => `<tr><td>${esc(r.filename)}</td><td>${esc(r.employee)}<small class="muted" style="display:block">${esc(r.method || '')}</small></td><td>${esc(KINDS[r.kind] || r.kind)}</td><td>${esc(r.folder || '—')}</td><td>${(r.filled || []).map((f) => `<small style="display:block">${esc(f)}</small>`).join('') || '—'}</td></tr>`).join('')}</tbody></table></div></details>`;
     box.querySelectorAll('[data-bgo]').forEach((b) => b.addEventListener('click', async () => {
@@ -2985,8 +2986,9 @@ async function bulkImportPanel(box, onDone) {
       Object.assign(r, await send(r.file, r.path, emp)); render();
     }));
   };
+  const batch = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} ${Math.random().toString(36).slice(2, 6)}`;
   const send = async (f, path, empId) => {
-    const qs = new URLSearchParams({ filename: f.name, path: path || '' }); if (empId) qs.set('employee_id', empId);
+    const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId);
     try {
       const res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
       const j = await res.json(); if (!res.ok) throw new Error(j.error);
@@ -2994,8 +2996,12 @@ async function bulkImportPanel(box, onDone) {
     } catch (e) { return { stored: false, filename: f.name, path, reason: e.message }; }
   };
   const run = async (files) => {
-    files = files.filter((f) => !/^\./.test(f.name) && f.size > 0 && f.size <= 20 * 1024 * 1024);
-    if (!files.length) return;
+    // Fichiers écartés : signalés (jamais ignorés en silence)
+    for (const f of files.filter((x) => /^\./.test(x.name) || x.size === 0 || x.size > (/\.zip$/i.test(x.name) ? 60 : 20) * 1024 * 1024)) {
+      results.push({ stored: false, filename: f.name, path: f.webkitRelativePath || f.relPath || f.name, reason: f.size === 0 ? 'Fichier vide' : /^\./.test(f.name) ? 'Fichier caché du système (ignoré)' : `Fichier trop volumineux (${Math.round(f.size / 1048576)} Mo ; maximum 20 Mo, 60 Mo pour un ZIP) : compressez-le ou scindez-le`, i: results.length });
+    }
+    files = files.filter((f) => !/^\./.test(f.name) && f.size > 0 && f.size <= (/\.zip$/i.test(f.name) ? 60 : 20) * 1024 * 1024);
+    if (!files.length) { render(); return; }
     if (!KINDS || !Object.keys(KINDS).length) KINDS = await api('GET', '/api/document-kinds').catch(() => ({}));
     const prog = box.querySelector('#bprog');
     let n = 0;
@@ -3004,15 +3010,31 @@ async function bulkImportPanel(box, onDone) {
       while (queue.length) {
         const f = queue.shift(), path = f.webkitRelativePath || f.relPath || f.name;
         const r = await send(f, path);
-        results.push({ ...r, file: r.stored || r.duplicate ? null : f, path, i: results.length });
+        if (r.zip) for (const x of r.results) results.push({ ...x, file: null, zipped: true, i: results.length });
+        else results.push({ ...r, file: r.stored || r.duplicate ? null : f, path, i: results.length });
         n++; prog.innerHTML = `<div class="progress"><div style="width:${Math.round(n / files.length * 100)}%"></div></div><small class="muted">${n} / ${files.length} fichier(s)</small>`;
         if (n % 10 === 0 || !queue.length) render();
       }
     };
     await Promise.all([worker(), worker()]);
     render(); toast(`Import terminé : ${results.filter((r) => r.stored).length} document(s) rangé(s)`);
+    journal();
     if (onDone) onDone();
   };
+  const RES = { range: 'Rangé', doublon: 'Déjà présent (identique)', a_rattacher: 'Salarié non reconnu', refuse: 'Format refusé', erreur: 'Erreur' };
+  const journal = async () => {
+    const j = await api('GET', '/api/import/journal').catch(() => ({ batches: [], rows: [] }));
+    const jb = box.querySelector('#bjbox'); if (!jb) return;
+    jb.innerHTML = !j.rows.length ? '<p class="muted">Aucun import enregistré pour le moment (le journal démarre avec cette version).</p>' : `
+      <div class="table-wrap"><table><thead><tr><th>Import du</th><th class="num">Fichiers</th><th class="num">Rangés</th><th class="num">Déjà présents</th><th class="num">À rattacher</th><th class="num">Refusés</th></tr></thead><tbody>
+        ${j.batches.map((b) => `<tr><td>${dateTime(b.at + 'Z')}</td><td class="num">${b.n}</td><td class="num">${b.ranges}</td><td class="num">${b.doublons}</td><td class="num">${b.a_rattacher}</td><td class="num">${b.refuses}</td></tr>`).join('')}</tbody></table></div>
+      <div class="table-wrap"><table id="bjtab"><thead><tr><th>Fichier</th><th>Salarié</th><th>Résultat</th><th>Le</th></tr></thead><tbody>
+        ${j.rows.map((r) => `<tr data-emp="${r.employee_id || ''}" data-status="${r.result}" data-from="${r.created_at.slice(0, 10)}" data-name="${esc(`${r.path || r.filename} ${r.first_name || ''} ${r.last_name || ''}`)}">
+          <td>${esc(r.path || r.filename)}</td><td>${r.employee_id ? `${esc(r.last_name)} ${esc(r.first_name)}` : '—'}</td><td><span class="pill ${r.result === 'range' ? 'ok' : r.result === 'doublon' ? '' : 'warn'}">${esc(RES[r.result] || r.result)}</span>${r.reason && r.result !== 'range' ? `<small class="muted" style="display:block;white-space:normal">${esc(r.reason)}</small>` : ''}</td><td>${dateTime(r.created_at + 'Z')}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted">Astuce : tapez le nom d'un salarié dans la recherche pour voir tous les fichiers qui le concernent, y compris ceux qui n'ont pas été rangés (nom de dossier différent de la fiche, format refusé, fichier trop lourd, doublon).</p>`;
+    if ($('#bjtab')) tableFilters($('#bjtab'), { name: 'import-journal', statuses: RES });
+  };
+  box.querySelector('#bjour').addEventListener('toggle', (ev) => { if (ev.target.open) journal(); });
   box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
   box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));
   // Glisser-déposer de dossiers : parcours des sous-dossiers

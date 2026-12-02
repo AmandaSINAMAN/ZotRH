@@ -69,6 +69,22 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   const dl = await fetch(`${base}/api/documents/${photoId}/file`, { headers: { Cookie: cookie } });
   assert.equal(dl.headers.get('content-type'), 'image/jpeg');
 
+  // Archive ZIP : dossiers à l'intérieur, formats supplémentaires (HEIC, ODT) ; journal des imports
+  const z = new JSZip();
+  z.file('Dossiers/HOARAU Léa/Mutuelle/attestation mutuelle.pdf', await pdf(['Attestation de mutuelle']));
+  z.file('Dossiers/HOARAU Léa/photo identite.heic', Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic'), Buffer.alloc(16)]));
+  z.file('Dossiers/HOARAU Léa/notes.odt', Buffer.concat([Buffer.from('PK'), Buffer.alloc(30)]));
+  z.file('Dossiers/Inconnu Personne/cv.pdf', await pdf(['CV']));
+  z.file('__MACOSX/._x', 'ignored');
+  const zr = (await up(await z.generateAsync({ type: 'nodebuffer' }), 'export.zip', 'export.zip', '&batch=test1')).data;
+  assert.equal(zr.zip, true); assert.equal(zr.results.length, 4);
+  assert.equal(zr.results.filter((x) => x.stored).length, 3, JSON.stringify(zr.results));
+  assert.match(zr.results.find((x) => !x.stored).reason, /non reconnu/);
+  const j = (await call('GET', '/api/import/journal')).data;
+  const b = j.batches.find((x) => x.batch === 'test1');
+  assert.equal(b.n, 4); assert.equal(b.ranges, 3); assert.equal(b.a_rattacher, 1);
+  assert.ok(j.rows.some((x) => x.result === 'doublon'), 'doublon du début journalisé');
+
   // Inventaire du matériel existant (Excel)
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Matériel');
   ws.addRow(['Suivi du matériel']); ws.addRow(['Salarié', 'Matériel', 'N° de série', 'Remis le', 'Valeur', 'Restitué le']);
