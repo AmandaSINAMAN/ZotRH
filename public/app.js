@@ -3552,7 +3552,10 @@ async function viewEmployees(v) {
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
   const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
   const money = (n) => (n == null ? '—' : `${num(Math.round(n * 100) / 100)} €`);
-  v.innerHTML = `<h1>Salariés</h1>
+  v.innerHTML = `<h1>Salariés</h1>${ME.user.role === 'admin' ? modeEmploi('salaries', ['<strong>Ajoutez</strong> un salarié à la main, ou importez votre tableau Excel : une ligne par personne.',
+      '<strong>Complétez chaque fiche</strong> : contrat, heures, salaire de base, classification, taux de prélèvement à la source. Une fiche juste, c\'est un bulletin juste.',
+      '<strong>Invitez</strong> les salariés à créer leur espace (badgeage, congés, coffre-fort) avec « Accès des salariés ».',
+      'Le suivi au quotidien (intégration, matériel, entretiens, notes) se fait dans Suivi RH.']) : ''}
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
@@ -4117,7 +4120,9 @@ function ppDetail(v, period, d, empId) {
 async function viewVariablesTable(v, period = currentPeriod()) {
   const data = await api('GET', `/api/variables?period=${period}`);
   const rcc = data.overtime_mode === 'rcc';
-  v.innerHTML = `<h1>Absences et variables de paie</h1>${absTabs('variables')}
+  v.innerHTML = `<h1>Absences et variables de paie</h1>${absTabs('variables')}${modeEmploi('variables', ['Tout ce qui change d\'un mois à l\'autre se trouve ici : absences, arrêts, heures supplémentaires, primes, frais, acomptes.',
+      'Les congés validés et les arrêts saisis remontent tout seuls ; ajoutez le reste salarié par salarié.',
+      'Quand un salarié est prêt, cochez-le : la paie du mois peut être calculée quand tout le monde est vérifié.'])}
     <div class="card row"><label style="margin:0">Période<input type="month" id="per" value="${period}"></label>
       <span class="muted small">Du ${fr(data.start)} au ${fr(data.end)} — à transmettre au gestionnaire de paie avant le ${data.cutoff_day}.</span>
       <a href="/api/variables?period=${period}&format=csv"><button type="button">Exporter (CSV)</button></a>
@@ -4619,7 +4624,11 @@ async function viewPaie(v) {
   const done = data.rows.filter((r) => r.totals);
   const sum = (k) => done.reduce((s, r) => s + (r.totals[k] || 0), 0);
   setTimeout(() => api('GET', '/api/effectif').then((e) => { const x = $('#cfpline'); if (x && e.cfp) x.innerHTML = `<p class="small muted">Effectif retenu ${e.year} : <strong>${e.retained}</strong> · formation professionnelle <strong>${String(e.cfp.rate).replace('.', ',')} %</strong> (${esc(e.cfp.reason)})${e.cfp.estimated ? ' · <a href="#/parametres">à vérifier avec l\'effectif officiel Urssaf</a>' : ''}</p>`; }).catch(() => {}), 0);
-  v.innerHTML = `<h1>Paie</h1><div id="cfpline"></div>
+  v.innerHTML = `<h1>Paie</h1><div id="cfpline"></div>${modeEmploi('paie', ['<strong>Avant de calculer</strong>, vérifiez les variables du mois (absences, arrêts, heures, primes) dans Paie › Absences et variables.',
+      '<strong>Calculez</strong> : ZotRH fait les bulletins avec le moteur officiel de l\'Urssaf et affiche des alertes (SMIC, minimum conventionnel, taux manquant…). Lisez chaque alerte avant de valider.',
+      '<strong>Validez</strong> : les bulletins arrivent dans le coffre-fort des salariés. En cas d\'erreur découverte après coup, on corrige en reprenant le mois (avant la DSN) ou en régularisant le mois suivant.',
+      '<strong>Déclarez</strong> la DSN sur net-entreprises avant le 5 ou le 15 du mois suivant, puis <strong>payez</strong> avec le fichier de virement (Paie › Virements).',
+      'Un mot inconnu sur le bulletin ? Menu Équipe › <a href="#/apprendre">Apprendre</a>, micro-formation « Ma première paie ».'])}
     ${data.payroll_live ? '' : `<div class="alert medium">Mode <strong>paie à blanc</strong> : ZotRH calcule les bulletins en parallèle de votre paie actuelle. Comparez-les avec vos bulletins (bouton « Comparer »), puis passez en production dans les paramètres ci-dessous quand les écarts sont nuls.</div>`}
     <div class="card row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="pper" value="${period}"></label>
@@ -5921,7 +5930,10 @@ async function parcoursCard(box, reload) {
 
 async function viewContrats(v) {
   const [list, opt] = await Promise.all([api('GET', '/api/contrats'), api('GET', '/api/contrats/options')]);
-  v.innerHTML = `<h1>Contrats et avenants</h1>
+  v.innerHTML = `<h1>Contrats et avenants</h1>${modeEmploi('contrats', ['<strong>Choisissez le type</strong> : CDI, CDD (un motif est obligatoire), apprentissage, stage ou avenant.',
+      '<strong>Remplissez</strong> : ZotRH reprend la fiche du salarié et la convention collective, et signale ce qui manque.',
+      '<strong>Envoyez</strong> le contrat à signer dans le coffre-fort du salarié : la signature électronique est horodatée.',
+      'Pour une embauche, le parcours vous rappelle la DPAE, la mutuelle et la visite médicale.'])}
     <div class="card"><h2>Contrats en cours</h2>
       ${list.map((c) => `<div class="absent"><span><strong>${esc(c.last_name)} ${esc(c.first_name)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
           <small class="muted" style="display:block">effet le ${fr(c.effective_date)} · créé le ${fr(c.created_at)}${c.employer_signed_at ? ` · signé employeur le ${fr(c.employer_signed_at)}` : ''}${c.status === 'sent' ? (c.first_viewed_at ? ' · ouvert par le salarié' : ' · pas encore ouvert par le salarié') : ''}${c.signed_at ? ` · signé salarié le ${fr(c.signed_at)}` : ''}</small>

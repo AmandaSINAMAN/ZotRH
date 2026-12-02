@@ -2004,6 +2004,11 @@ function createApp(db, opts = {}) {
     if (c.cyclone_level !== 'none') push('high', `Alerte cyclonique : ${c.cyclone_level}`, 'Organisation du travail à adapter ; badgeage suspendu en alerte rouge.');
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
     const sites = q.all('SELECT id FROM sites WHERE company_id = ?', c.id);
+    // Seuil de 11 proche ou franchi sans effectif officiel saisi : le taux de CFP (0,55 % ou 1 %) repose sur une estimation
+    if (req.user.role === 'admin' && !Object.keys((() => { try { return JSON.parse(c.effectifs || '{}'); } catch { return {}; } })()).length
+      && emps.filter((e) => !['APPRENTISSAGE', 'STAGE'].includes(e.contract_type)).length >= 8) {
+      push('low', 'Effectif officiel à saisir', "Le taux de formation professionnelle (0,55 % ou 1 %) et d'autres cotisations dépendent de l'effectif des années passées (loi PACTE). Saisissez les effectifs communiqués par l'Urssaf dans Paramètres › Effectif et seuils.");
+    }
     const otherPunches = q.all(`SELECT DISTINCT e.first_name, e.last_name FROM punches p JOIN employees e ON e.id = p.employee_id
       WHERE p.company_id = ? AND p.other_site = 1 AND p.ts >= ?`, c.id, new Date(Date.now() - 7 * 86400000).toISOString());
     if (otherPunches.length) push('medium', 'Badgeages sur un autre site que le site de rattachement (7 derniers jours)', otherPunches.map((x) => `${x.first_name} ${x.last_name}`).join(', '));
