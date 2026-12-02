@@ -481,24 +481,27 @@ function register(app, ctx) {
     const c = req.user.company_id;
     if (String(req.body?.confirm || '').trim().toUpperCase() !== 'SUPPRIMER') throw bad('Tapez SUPPRIMER pour confirmer');
     const scope = req.body?.scope === 'tous' ? 'tous' : 'importes';
+    const empId = req.body?.employee_id ? Number(req.body.employee_id) : null; // un seul salarié (depuis le coffre-fort)
+    if (empId && !q.get('SELECT 1 FROM employees WHERE id = ? AND company_id = ?', empId, c)) throw bad('Salarié inconnu');
     markOld(c);
     const docs = q.all(`SELECT id, storage_key, employee_id FROM documents WHERE company_id = ? AND NOT (action = 'sign' AND action_done_at IS NOT NULL)
-      ${scope === 'tous' ? '' : 'AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))'}`, ...(scope === 'tous' ? [c] : [c, c]));
-    const kept = q.get("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL", c).n;
+      ${scope === 'tous' ? '' : 'AND (imported = 1 OR id IN (SELECT document_id FROM import_log WHERE company_id = ? AND document_id IS NOT NULL))'}${empId ? ' AND employee_id = ?' : ''}`,
+      ...(scope === 'tous' ? [c] : [c, c]), ...(empId ? [empId] : []));
+    const kept = q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND action = 'sign' AND action_done_at IS NOT NULL${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n;
     db.exec('BEGIN');
     try {
-      if (scope === 'tous') { try { q.run('DELETE FROM vault_folders WHERE company_id = ?', c); } catch { /* table absente */ } }
+      if (scope === 'tous' && !empId) { try { q.run('DELETE FROM vault_folders WHERE company_id = ?', c); } catch { /* table absente */ } }
       for (const d of docs) {
         // Lignes du Suivi RH créées par l'import à partir de ce document (SST, entretien) : retirées avec lui
         q.run("DELETE FROM employee_records WHERE document_id = ? AND ((kind = 'training' AND category = 'sst') OR (kind = 'interview' AND category = 'professionnel'))", d.id);
         q.run('DELETE FROM documents WHERE id = ?', d.id);
       }
-      if (req.body?.journal !== false) q.run('DELETE FROM import_log WHERE company_id = ?', c);
+      if (req.body?.journal !== false && !empId) q.run('DELETE FROM import_log WHERE company_id = ?', c);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     for (const d of docs) { try { fs.rmSync(vaultPath(d.storage_key), { force: true }); } catch { /* fichier déjà absent */ } }
-    audit(req, 'import.purge', { scope, deleted: docs.length, kept_signed: kept });
-    res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', c).n });
+    audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept });
+    res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
 
   app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {

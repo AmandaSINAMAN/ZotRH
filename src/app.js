@@ -59,6 +59,7 @@ const entretiens = require('./routes/entretiens');
 const pushRoutes = require('./routes/push');
 const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
+const rgpdRoutes = require('./routes/rgpd');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -1944,6 +1945,8 @@ function createApp(db, opts = {}) {
   importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
+  // RGPD : registre des traitements (Excel pré-rempli) et durées de conservation appliquées automatiquement
+  rgpdRoutes.register(app, { q, db, auth, role, audit, noTimer: Boolean(opts.noTimers) });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

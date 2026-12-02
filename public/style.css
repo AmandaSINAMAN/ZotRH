@@ -923,3 +923,4 @@ label.check { display: flex; flex-direction: row; gap: 8px; align-items: center;
 .viewer-body:has(.pdfpages) { align-items: flex-start; }
 details.danger-zone { border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); border-radius: 10px; padding: 8px 12px; margin: 10px 0; }
 details.danger-zone > summary { cursor: pointer; }
+button.danger-t, .btnlike.danger-t { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }

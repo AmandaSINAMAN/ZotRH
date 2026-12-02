@@ -1041,6 +1041,16 @@ function dispName(h) {
   if (u) { try { return decodeURIComponent(u); } catch { /* mal encodé */ } }
   return /filename="([^"]+)"/.exec(h || '')?.[1] || null;
 }
+/** Suppression en masse depuis le coffre-fort (tous les documents ou ceux d'un salarié), confirmation écrite. */
+async function purgeVault(employeeId, label) {
+  const typed = prompt(`${label}\n\nLes documents signés électroniquement sont conservés (preuves). Suppression définitive.\n\nTapez SUPPRIMER pour confirmer :`);
+  if (typed === null) return false;
+  try {
+    const r = await api('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: typed, ...(employeeId ? { employee_id: employeeId } : {}) });
+    toast(`${r.deleted} document(s) supprimé(s)${r.remaining ? ` ; ${r.remaining} conservé(s) car signé(s)` : ''}`);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
 async function previewDoc(url, title = 'Document') {
   const box = document.createElement('div'); box.className = 'overlay viewer';
   box.innerHTML = `<div class="card dialog viewer-d"><div class="row" style="justify-content:space-between"><strong>${esc(title)}</strong>
@@ -1139,7 +1149,7 @@ async function viewVault(v) {
         <form id="vff" class="row"><input name="path" required maxlength="200" placeholder="Nouveau dossier, ex. Formation/Attestations" style="flex:1;min-width:220px"><button type="submit">Créer</button></form>
         <div id="vflist" class="small"></div></div>
       </div>
-      <div class="vpane" data-vp="tous" ${VAULT_TAB === 'tous' ? '' : 'hidden'}><div class="card"><h2>Tous les documents déposés</h2><div id="alldocs" class="muted small">Chargement…</div></div></div>` : ''}
+      <div class="vpane" data-vp="tous" ${VAULT_TAB === 'tous' ? '' : 'hidden'}><div class="card"><div class="row" style="justify-content:space-between"><h2>Tous les documents déposés</h2><button type="button" class="ghost small danger-t" id="vpurgeall">Supprimer tous les documents</button></div><div id="alldocs" class="muted small">Chargement…</div></div></div>` : ''}
     ${ME.employee ? `<div class="card"><h2>${admin ? 'Mes propres documents' : 'Mes documents'}</h2>
       <p class="muted small">Votre coffre-fort est personnel : vos bulletins sont chiffrés et vous seul(e) y avez accès, en plus du service RH qui les dépose. Les responsables et les autres salariés n'y ont pas accès.</p>
       <div class="alert ${ME.employee.ebulletin_optout ? 'medium' : 'info'} row" style="justify-content:space-between">
@@ -1258,6 +1268,7 @@ async function viewVault(v) {
       try { await api('PUT', `/api/documents/${b.dataset.mv}/folder`, { folder: f }); toast('Document déplacé'); loadAllDocs(); } catch (e) { toast(e.message); }
     }));
     $('#alldocs').querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
+    if ($('#vpurgeall')) { $('#vpurgeall').hidden = !all.length; $('#vpurgeall').onclick = async () => { if (await purgeVault(null, `Supprimer tous les documents du coffre-fort (${all.length}) ?`)) viewVault(v); }; }
     $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
       await api('DELETE', `/api/documents/${b.dataset.del}`); toast('Bulletin retiré'); loadAllDocs();
@@ -1282,6 +1293,7 @@ async function viewVault(v) {
       <section class="vdetail">${e ? `<div class="vhead">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
           <small class="muted">${esc([e.job_title, e.site_name, CONTRACTS[e.contract_type]].filter(Boolean).join(' · '))}</small></div>
           <span class="vkpis"><span><strong>${docs.length}</strong><small>documents</small></span><span><strong>${docs.filter((d) => d.action && !d.action_done_at).length}</strong><small>en attente</small></span><span><strong>${docs.filter((d) => d.action === 'sign' && d.action_done_at).length}</strong><small>signés</small></span></span></div>
+        ${docs.length ? `<div class="row" style="justify-content:flex-end;margin:-4px 0 6px"><button type="button" class="ghost small danger-t" id="vpurgeemp">Retirer tous ses documents (${docs.length})</button></div>` : ''}
         <details class="vup"><summary><strong>＋ Déposer un document pour ${esc(e.first_name)}</strong></summary>
           <form id="vupf" class="grid"><label>Type<select name="kind">${Object.entries(KINDS).filter(([k]) => k !== 'bulletin').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
             <label>Titre<input name="title" maxlength="120"></label>
@@ -1295,6 +1307,7 @@ async function viewVault(v) {
     };
     $('#vsq').value = VAULT_EMP_Q; $('#vsq').addEventListener('input', () => { VAULT_EMP_Q = $('#vsq').value; filt(); }); $('#vss')?.addEventListener('change', filt); filt();
     box.querySelectorAll('[data-ve]').forEach((b) => b.addEventListener('click', () => { VAULT_EMP = Number(b.dataset.ve); renderSalaries(all, emps); }));
+    box.querySelector('#vpurgeemp')?.addEventListener('click', async () => { if (await purgeVault(e.id, `Retirer tous les documents de ${e.first_name} ${e.last_name} (${docs.length}) ?`)) viewVault(v); });
     bindDocActions(box);
     const f = $('#vupf');
     if (f) f.addEventListener('submit', async (ev) => {
@@ -4604,6 +4617,10 @@ async function viewSettings(v) {
     <div class="card" id="abocard"></div>
     <div class="card" id="sec2fa"></div>
     <div class="card" id="ctrlcard"></div>
+    <div class="card"><h2>RGPD : vos obligations d'employeur</h2>
+      <p class="small">ZotRH prépare les deux documents attendus, d'après ce que le logiciel fait réellement. Relisez-les et complétez les mentions « [à compléter] » (contact, sous-traitants).</p>
+      <div class="row"><a class="btnlike ghost" href="/api/rgpd/registre.xlsx">Télécharger le registre des traitements (Excel)</a><a class="btnlike ghost" href="#/modeles">Note d'information des salariés : galerie de modèles</a></div>
+      <p class="small muted">Dans la galerie, choisissez « Information des salariés sur leurs données (RGPD) », complétez-la puis envoyez-la à tous avec accusé de lecture. Les journaux techniques (connexions, e-mails, imports) sont effacés automatiquement après 1 an ; les candidatures après 2 ans.</p></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
       <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
       <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>

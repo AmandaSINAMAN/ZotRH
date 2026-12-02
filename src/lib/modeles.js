@@ -337,6 +337,7 @@ const PRESETS = {
   charte: { title: 'Charte informatique', action: 'sign', folder: 'Règlement et notes de service', body: CHARTE_INFORMATIQUE },
   droit_image: { title: "Autorisation de droit à l'image", action: 'sign', folder: 'Autorisations', body: DROIT_IMAGE },
   ...GALERIE,
+  info_rgpd: { title: 'Information des salariés sur leurs données (RGPD)', action: 'ack', folder: 'Règlement et notes de service', design: 'epure', body: require('./rgpd').NOTE_RGPD },
 };
 
 module.exports = { FIELDS, DESIGNS, fill, render, docxToText, REGLEMENT_INTERIEUR, CHARTE_INFORMATIQUE, DROIT_IMAGE, PRESETS, safe };
