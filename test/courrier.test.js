@@ -36,6 +36,6 @@ test('documents RH générés : entretien à signer, avertissement à accuser r�
   assert.equal(docs.filter((x) => x.action).length, 2);
   r = await lea('GET', `/api/documents/${entretienDoc}/file`);
   assert.equal(r.data.subarray(0, 5).toString(), '%PDF-');
-  r = await lea('POST', `/api/documents/${entretienDoc}/action`, { password: 'Zt-essai-2026!', consent: true });
+  r = await lea('POST', `/api/documents/${entretienDoc}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   assert.equal(r.status, 200); assert.equal(r.data.proof.type, 'Signature électronique simple');
 });

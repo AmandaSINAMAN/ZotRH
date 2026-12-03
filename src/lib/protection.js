@@ -73,4 +73,9 @@ function create({ q, db }) {
   return { onLogin, onFailure, idle, deviceLabel, IDLE_MIN };
 }
 
-module.exports = { create, weakPassword, deviceLabel, IDLE_MIN };
+/** Mention « Lu et approuvé » recopiée par le signataire (accents, majuscules et ponctuation ignorés). */
+const mentionOk = (m) => String(m || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim() === 'lu et approuve';
+/** Date du jour à La Réunion, au format JJ/MM/AAAA. */
+const dateRe = (d = new Date()) => d.toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion' });
+
+module.exports = { create, weakPassword, deviceLabel, IDLE_MIN, mentionOk, dateRe };

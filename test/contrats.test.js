@@ -68,11 +68,11 @@ test('contrat : projet, signature employeur, signature salarié, fiche mise à j
   assert.equal(prev.data.subarray(0, 5).toString(), '%PDF-');
   assert.equal((await ines('GET', '/api/documents')).data.length, 0, 'projet invisible du salarié');
 
-  assert.equal((await admin('POST', `/api/contrats/${id}/send`, { password: 'faux' })).status, 401);
+  assert.equal((await admin('POST', `/api/contrats/${id}/send`, { password: 'faux', mention: 'Lu et approuvé' })).status, 401);
   // Embauche : par défaut le contrat attend la mutuelle ; ici l'employeur l'envoie sans attendre
-  r = await admin('POST', `/api/contrats/${id}/send`, { password: 'Zt-essai-2026!' });
+  r = await admin('POST', `/api/contrats/${id}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé' });
   assert.equal(r.data.waiting_mutuelle, true);
-  r = await admin('POST', `/api/contrats/${id}/send`, { password: 'Zt-essai-2026!', sans_mutuelle: true });
+  r = await admin('POST', `/api/contrats/${id}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé', sans_mutuelle: true });
   assert.equal(r.status, 200);
   assert.equal((await admin('PUT', `/api/contrats/${id}`, { data })).status, 400, 'plus modifiable une fois envoyé');
   const docs = (await ines('GET', '/api/documents')).data;
@@ -82,7 +82,7 @@ test('contrat : projet, signature employeur, signature salarié, fiche mise à j
   // Le salarié lit puis signe : la fiche est mise à jour à la date d'effet
   await ines('GET', `/api/documents/${r.data.document_id}/file`);
   NOW = new Date('2027-01-04T08:00:00+04:00');
-  assert.equal((await ines('POST', `/api/documents/${r.data.document_id}/action`, { password: 'Zt-essai-2026!', consent: true })).status, 200);
+  assert.equal((await ines('POST', `/api/documents/${r.data.document_id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' })).status, 200);
   let e = db.prepare('SELECT * FROM employees WHERE id = ?').get(I.id);
   assert.deepEqual([e.contract_type, e.end_date, e.job_title, e.base_salary_cents, e.site_id], ['CDD', '2027-03-31', 'Chargée de relation apprenants', 195000, site.id]);
   assert.match(e.cdd_reason, /Accroissement/);
@@ -92,10 +92,10 @@ test('contrat : projet, signature employeur, signature salarié, fiche mise à j
   // Avenant de renouvellement signé avant le terme, effet au 1er avril : appliqué seulement à cette date
   r = await admin('POST', '/api/contrats', { employee_id: I.id, kind: 'avenant', data: { avenant_type: 'renouvellement', date_effet: '2027-03-20', date_fin: '2027-06-30' } });
   assert.equal(r.status, 201, JSON.stringify(r.data));
-  const av = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!' });
+  const av = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé' });
   await ines('GET', `/api/documents/${av.data.document_id}/file`);
   NOW = new Date('2027-03-10T08:00:00+04:00');
-  await ines('POST', `/api/documents/${av.data.document_id}/action`, { password: 'Zt-essai-2026!', consent: true });
+  await ines('POST', `/api/documents/${av.data.document_id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   assert.equal(db.prepare('SELECT end_date FROM employees WHERE id = ?').get(I.id).end_date, '2027-03-31', 'pas encore en vigueur');
   NOW = new Date('2027-03-20T08:00:00+04:00');
   await admin('GET', '/api/contrats');
@@ -133,7 +133,7 @@ test('apprentissage, stage, contrat aidé et transformation en CDI', async (t) =
   assert.equal(r.data.info.pct, 43);
   const fiche = await call('GET', `/api/contrats/${r.data.id}/preview.pdf`);
   assert.equal(fiche.data.subarray(0, 5).toString(), '%PDF-');
-  assert.equal((await call('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!' })).status, 400, 'se signe sur le Cerfa');
+  assert.equal((await call('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé' })).status, 400, 'se signe sur le Cerfa');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   assert.equal((await call('POST', `/api/contrats/${r.data.id}/officiel`, png, 'image/png')).status, 200);
   db.prepare("UPDATE contracts SET applied_at = NULL WHERE id = ?").run(r.data.id);

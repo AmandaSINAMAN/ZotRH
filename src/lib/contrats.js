@@ -322,7 +322,7 @@ async function render(kind, d, ctx) {
   y -= 8;
   const top = y;
   write("Pour l'employeur", { bold: true, width: 240 });
-  write(ctx.employerSigned ? `Signé électroniquement par ${ctx.employerSigned.name} le ${frDate(ctx.employerSigned.at.slice(0, 10))}` : 'Signature', { width: 240, size: 9, color: grey });
+  write(ctx.employerSigned ? `« Lu et approuvé » · Signé électroniquement par ${ctx.employerSigned.name} le ${frDate(ctx.employerSigned.at.slice(0, 10))}` : 'Signature', { width: 240, size: 9, color: grey });
   y = top;
   write('Le salarié', { bold: true, x: 320, width: 235 });
   write(kind === 'avenant' ? 'Signature électronique via ZotRH, précédée de « Lu et approuvé »' : 'Signature électronique via ZotRH, précédée de « Lu et approuvé, bon pour accord »', { x: 320, width: 235, size: 9, color: grey });

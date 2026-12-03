@@ -1824,7 +1824,9 @@ function actionDialog(v, id, kind, docs) {
     <p><strong>${esc(d.title)}</strong></p>
     ${kind === 'sign' ? `<form id="sg"><label class="row small" style="align-items:flex-start"><input type="checkbox" name="consent" required style="width:auto;margin-top:3px">
         <span>J'ai lu ce document et je le signe électroniquement. Je sais que cette signature a la même valeur que ma signature manuscrite pour ce document.</span></label>
-      <label>Mon mot de passe ZotRH (pour confirmer que c'est bien moi)<input type="password" name="password" required autocomplete="current-password"></label>
+<label>Recopiez « Lu et approuvé »<input name="mention" required autocomplete="off" placeholder="Lu et approuvé" spellcheck="false"></label>
+      <p class="small muted">Fait le <strong>${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion' })}</strong> : la date est ajoutée automatiquement.</p>
+            <label>Mon mot de passe ZotRH (pour confirmer que c'est bien moi)<input type="password" name="password" required autocomplete="current-password"></label>
       <div class="row"><button type="submit">Signer</button><button type="button" class="ghost" id="cx">Annuler</button></div></form>`
       : `<p class="small">En cliquant, vous confirmez avoir reçu ce document. La date et l'heure sont enregistrées.</p>
       <div class="row"><button id="ok">J'accuse réception</button><button type="button" class="ghost" id="cx">Annuler</button></div>`}</div>`;
@@ -1835,7 +1837,7 @@ function actionDialog(v, id, kind, docs) {
     try { await api('POST', `/api/documents/${id}/action`, body); close(); toast(kind === 'sign' ? 'Document signé' : 'Réception confirmée'); viewVault(v); }
     catch (e) { toast(e.message); }
   };
-  if (kind === 'sign') box.querySelector('#sg').addEventListener('submit', (e) => { e.preventDefault(); done({ consent: e.target.consent.checked, password: e.target.password.value }); });
+  if (kind === 'sign') box.querySelector('#sg').addEventListener('submit', (e) => { e.preventDefault(); done({ consent: e.target.consent.checked, mention: e.target.mention.value, password: e.target.password.value }); });
   else box.querySelector('#ok').addEventListener('click', () => done({}));
 }
 
@@ -1848,6 +1850,7 @@ async function showProof(id) {
       <tr><th>Document</th><td style="white-space:normal">${esc(p.document_title)}</td></tr>
       <tr><th>Salarié</th><td>${esc(p.employee)} (${esc(p.signer_email)})</td></tr>
       <tr><th>Date et heure</th><td>${dateTime(p.at)} (heure de La Réunion)</td></tr>
+      ${p.mention ? `<tr><th>Mention</th><td>« ${esc(p.mention)} », le ${esc(p.mention_date || '')}</td></tr>` : ''}
       <tr><th>Authentification</th><td>${esc(p.authentication)}</td></tr>
       <tr><th>Adresse IP</th><td>${esc(p.ip)}</td></tr>
       <tr><th>Empreinte du document</th><td style="white-space:normal;word-break:break-all;font-family:monospace;font-size:.75rem">${esc(p.document_sha256)}</td></tr>
@@ -6181,7 +6184,9 @@ function mutuelleSign(v, id, kind) {
   box.innerHTML = `<div class="card dialog"><h2>Signer ma demande ${kind === 'affiliation' ? "d'affiliation" : 'de dispense'}</h2>
     <form id="msg"><label class="row small" style="align-items:flex-start"><input type="checkbox" name="consent" required style="width:auto;margin-top:3px">
       <span>Je certifie l'exactitude de ces informations et je signe électroniquement cette demande. Cette signature a la même valeur que ma signature manuscrite.</span></label>
-      <label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
+<label>Recopiez « Lu et approuvé »<input name="mention" required autocomplete="off" placeholder="Lu et approuvé" spellcheck="false"></label>
+      <p class="small muted">Fait le <strong>${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion' })}</strong> : la date est ajoutée automatiquement.</p>
+            <label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
       <div class="row"><button type="submit">Signer et envoyer au service RH</button><button type="button" class="ghost" id="mcx">Annuler</button></div></form></div>`;
   document.body.appendChild(box);
   box.querySelector('#mcx').addEventListener('click', async () => { box.remove(); await api('DELETE', `/api/mutuelle/requests/${id}`).catch(() => {}); });
@@ -7306,7 +7311,9 @@ async function viewContrats(v) {
     const box = document.createElement('div'); box.className = 'overlay';
     box.innerHTML = `<div class="card dialog"><h2>Signer pour l'employeur</h2>
       <p class="small">Le document est signé électroniquement au nom de l'employeur, puis déposé dans le coffre-fort du salarié, qui est invité à le lire et à le signer. Vérifiez l'aperçu avant de signer.</p>
-      <form id="csg"><label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
+      <form id="csg"><label>Recopiez « Lu et approuvé »<input name="mention" required autocomplete="off" placeholder="Lu et approuvé" spellcheck="false"></label>
+      <p class="small muted">Fait le <strong>${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion' })}</strong> : la date est ajoutée automatiquement.</p>
+      <label>Mon mot de passe ZotRH<input type="password" name="password" required autocomplete="current-password"></label>
       <div class="row"><button type="submit">Signer et envoyer</button><button type="button" class="ghost" id="cx">Annuler</button></div></form></div>`;
     document.body.appendChild(box);
     box.querySelector('#cx').addEventListener('click', () => box.remove());

@@ -36,7 +36,7 @@ test('matériel : bons de remise et de restitution signés et rangés ; historiq
   assert.equal(bon.kind, 'materiel'); assert.equal(bon.folder, 'Matériel'); assert.equal(bon.action, 'sign'); assert.match(bon.title, /Bon de remise - Ordinateur portable/);
   const pdf = (await lea('GET', `/api/documents/${bon.id}/file`)).data;
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
-  assert.equal((await lea('POST', `/api/documents/${bon.id}/action`, { password: 'Zt-essai-2026!', consent: true })).status, 200);
+  assert.equal((await lea('POST', `/api/documents/${bon.id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' })).status, 200);
   assert.ok((await lea('GET', '/api/me/materiel')).data.find((m) => m.id === itemId).ack_at, 'réception confirmée par la signature');
   // Sans bon (reprise d'un matériel déjà remis)
   assert.equal((await admin('POST', '/api/materiel', { employee_id: L.id, title: 'Badge', bon: false })).data.document_id, null);
@@ -57,7 +57,7 @@ test('matériel : bons de remise et de restitution signés et rangés ; historiq
   // Historique mutuelle : demandes signées
   await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', champs: ['adresse'] });
   r = await lea('POST', '/api/mutuelle/requests', { kind: 'affiliation', infos: { adresse: '1 rue Fictive', cp: '97400', ville: 'Saint-Denis' } });
-  await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'Zt-essai-2026!', consent: true });
+  await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   const m = (await admin('GET', '/api/mutuelle/admin')).data;
   assert.equal(m.history.length, 1); assert.equal(m.history[0].kind, 'affiliation'); assert.equal(m.history[0].employee_id, L.id);
 

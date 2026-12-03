@@ -282,8 +282,9 @@ function register(app, ctx) {
     try {
       const r = ownRequest(req), e = me(req), c = company(req), info = infoOf(c);
       if (r.status !== 'draft') throw bad('Demande déjà signée');
-      const { password, consent } = req.body || {};
+      const { password, consent, mention } = req.body || {};
       if (!consent) throw bad('Cochez la case de consentement');
+      if (!require('../lib/protection').mentionOk(mention)) throw bad('Recopiez la mention « Lu et approuvé »');
       if (!verifyPassword(password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
       const k = r.dispense_case && M.CASES[r.dispense_case];
       if (k && k.proof && !r.proof_document_id) throw bad('Ajoutez votre justificatif avant de signer');
@@ -296,7 +297,8 @@ function register(app, ctx) {
       const title = r.kind === 'affiliation' ? 'Demande d\'affiliation à la mutuelle' : 'Demande de dispense de mutuelle';
       const docId = storeDocument(req, e.id, 'mutuelle', today().slice(0, 7), title, buf);
       const proof = { type: 'Signature électronique simple', at: signedAt, document_sha256: sha256(buf), document_title: title, signer_user_id: req.user.id,
-        signer_email: req.user.email, ip: req.ip, user_agent: String(req.get('user-agent') || '').slice(0, 300), authentication: 'session + mot de passe ressaisi' };
+        signer_email: req.user.email, ip: req.ip, user_agent: String(req.get('user-agent') || '').slice(0, 300), authentication: 'session + mot de passe ressaisi',
+        mention: 'Lu et approuvé', mention_date: require('../lib/protection').dateRe(new Date(signedAt)) };
       q.run("UPDATE documents SET action = 'sign', action_done_at = ?, action_proof = ?, first_viewed_at = datetime('now') WHERE id = ?", signedAt, JSON.stringify(proof), docId);
       const validUntil = k ? (k.until ? r.coverage_until : k.annual ? R.addDays(today(), 365) : null) : null;
       d.missing = missing;

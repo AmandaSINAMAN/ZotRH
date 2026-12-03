@@ -51,16 +51,19 @@ test('documents : dépôt, accusé de réception, signature avec mot de passe, p
   const reglement = docs.find((x) => x.kind === 'reglement');
   assert.equal(docs.length, 2);
 
-  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   assert.equal(r.status, 400, 'il faut ouvrir le document avant de signer');
   await lea.c('GET', `/api/documents/${contrat.id}/file`);
-  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'mauvais', consent: true });
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'mauvais', consent: true, mention: 'Lu et approuvé' });
   assert.equal(r.status, 401);
-  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'ok' });
+  assert.equal(r.status, 400, 'mention « Lu et approuvé » obligatoire');
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   assert.equal(r.status, 200);
   assert.equal(r.data.proof.type, 'Signature électronique simple');
+  assert.equal(r.data.proof.mention, 'Lu et approuvé'); assert.match(r.data.proof.mention_date, /^\d{2}\/\d{2}\/\d{4}$/);
   assert.equal(r.data.proof.document_sha256, contrat.sha256);
-  r = await noe.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
+  r = await noe.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true, mention: 'Lu et approuvé' });
   assert.equal(r.status, 404, 'personne ne signe à la place du salarié');
 
   await lea.c('GET', `/api/documents/${reglement.id}/file`);

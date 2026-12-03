@@ -374,6 +374,8 @@ function register(app, ctx) {
       if (c.status !== 'draft') throw bad('Contrat déjà envoyé');
       if (parcoursOf(c)?.waiting && !(req.body || {}).sans_mutuelle) throw bad('Contrat déjà signé : il attend le choix de mutuelle du salarié');
       if (OFFICIEL.includes(c.kind)) throw bad('Ce contrat se signe sur le formulaire officiel : déposez le document signé');
+      // Première signature de l'employeur : mention « Lu et approuvé » recopiée (l'envoi forcé d'un contrat déjà signé ne la redemande pas)
+      if (!c.employer_signed_at && !require('../lib/protection').mentionOk((req.body || {}).mention)) throw bad('Recopiez la mention « Lu et approuvé »');
       if (!verifyPassword((req.body || {}).password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
       const d = dataOf(c), e = employeeOf(req, c.employee_id);
       const me = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id || -1);

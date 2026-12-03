@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { openDb } = require('../src/db');
 const { createApp } = require('../src/app');
-const { weakPassword } = require('../src/lib/protection');
+const { weakPassword, mentionOk } = require('../src/lib/protection');
 
 test('mots de passe trop faibles refusés', () => {
   assert.match(weakPassword('court'), /10 caractères/);
@@ -12,6 +12,11 @@ test('mots de passe trop faibles refusés', () => {
   assert.match(weakPassword('aaaaaaaaaaaa'), /trop courant/);
   assert.match(weakPassword('camille.dupont1', 'camille.dupont@x.re'), /adresse e-mail/);
   assert.equal(weakPassword('Mon chat aime 3 mangues'), null);
+});
+
+test('mention « Lu et approuvé » : accents, majuscules et ponctuation ignorés', () => {
+  for (const ok of ['Lu et approuvé', 'lu et approuve', 'LU ET APPROUVÉ.', ' Lu, et approuvé ']) assert.equal(mentionOk(ok), true, ok);
+  for (const ko of ['', 'lu', 'approuvé', 'lu et vu']) assert.equal(mentionOk(ko), false, ko);
 });
 
 test('sécurité du compte : sessions, inactivité, nouvel appareil, changement et oubli du mot de passe', async (t) => {

@@ -34,11 +34,11 @@ test('recrutement et plan de formation', async (t) => {
   assert.equal((await pub('GET', '/api/public/carrieres/inconnu1234567')).status, 404);
   // Candidature publique avec CV
   assert.equal((await pub('POST', `/api/public/carrieres/${tok}/candidature`, { first_name: 'Noé', last_name: 'T', email: 'noe@x.re' })).status, 400, 'consentement obligatoire');
-  const cand = (await pub('POST', `/api/public/carrieres/${tok}/candidature`, { offer_id: o.id, first_name: 'Noé', last_name: 'Técher', email: 'noe@x.re', message: 'Motivé', consent: true })).data;
+  const cand = (await pub('POST', `/api/public/carrieres/${tok}/candidature`, { offer_id: o.id, first_name: 'Noé', last_name: 'Técher', email: 'noe@x.re', message: 'Motivé', consent: true, mention: 'Lu et approuvé' })).data;
   assert.equal((await pub('POST', `/api/public/carrieres/${tok}/candidature/${cand.id}/cv`, Buffer.from('%PDF-1.4 cv'), 'application/pdf', { 'X-Upload': 'faux' })).status, 403);
   assert.equal((await pub('POST', `/api/public/carrieres/${tok}/candidature/${cand.id}/cv?name=cv.pdf`, Buffer.from('%PDF-1.4 cv'), 'application/pdf', { 'X-Upload': cand.upload })).status, 200);
   // Robot (champ piège) : ignoré
-  await pub('POST', `/api/public/carrieres/${tok}/candidature`, { first_name: 'Bot', last_name: 'Bot', email: 'b@b.re', consent: true, website: 'http://spam' });
+  await pub('POST', `/api/public/carrieres/${tok}/candidature`, { first_name: 'Bot', last_name: 'Bot', email: 'b@b.re', consent: true, mention: 'Lu et approuvé', website: 'http://spam' });
   d = (await call('GET', '/api/recrutement')).data;
   assert.equal(d.candidates.length, 1); assert.equal(d.candidates[0].has_cv, true); assert.equal(d.candidates[0].source, 'site');
   const det = (await call('GET', `/api/recrutement/candidats/${cand.id}`)).data;

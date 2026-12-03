@@ -45,7 +45,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   await lea('POST', `/api/invitations/${r.data.invite_url.split('invitation=')[1]}`, { password: 'motdepasse-lea1' });
 
   // Signature employeur : le contrat attend la mutuelle
-  r = await admin('POST', `/api/contrats/${cid}/send`, { password: 'Zt-essai-2026!' });
+  r = await admin('POST', `/api/contrats/${cid}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé' });
   assert.equal(r.data.waiting_mutuelle, true); assert.equal(r.data.has_account, true);
   let c = (await admin('GET', '/api/contrats')).data.find((x) => x.id === cid);
   assert.equal(c.status, 'draft'); assert.equal(c.waiting_mutuelle, true);
@@ -56,13 +56,13 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   // Le salarié fait sa demande d'adhésion : le contrat part tout seul
   r = await lea('POST', '/api/mutuelle/requests', { kind: 'affiliation', infos: { nir: '', adresse: '1 rue Fictive', cp: '97400', ville: 'Saint-Denis' } });
   assert.equal(r.status, 201, 'mutuelle: ' + JSON.stringify(r.data));
-  assert.equal((await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'motdepasse-lea1', consent: true })).status, 200);
+  assert.equal((await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'motdepasse-lea1', consent: true, mention: 'Lu et approuvé' })).status, 200);
   const contrat = await until(async () => (await lea('GET', '/api/documents')).data.find((d) => d.kind === 'contrat'));
   assert.ok(contrat, 'contrat déposé après la mutuelle');
   assert.equal(contrat.action, 'sign');
   assert.equal((await lea('GET', '/api/me/parcours')).data.waiting_mutuelle, false);
 
-  const sign = async (id) => { await lea('GET', `/api/documents/${id}/file`); const x = await lea('POST', `/api/documents/${id}/action`, { password: 'motdepasse-lea1', consent: true }); assert.equal(x.status, 200, JSON.stringify(x.data)); };
+  const sign = async (id) => { await lea('GET', `/api/documents/${id}/file`); const x = await lea('POST', `/api/documents/${id}/action`, { password: 'motdepasse-lea1', consent: true, mention: 'Lu et approuvé' }); assert.equal(x.status, 200, JSON.stringify(x.data)); };
   // Le salarié signe son contrat : règlement intérieur et droit à l'image envoyés
   await sign(contrat.id);
   const after = await until(async () => { const d = (await lea('GET', '/api/documents')).data; return d.filter((x) => x.kind === 'modele').length === 2 ? d : null; });
@@ -78,7 +78,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   // Envoi sans attendre la mutuelle (choix de l'employeur)
   r = await admin('POST', '/api/contrats', { new_employee: { first_name: 'Kévin', last_name: 'Payet' }, kind: 'cdi', data });
   assert.equal(r.data.invite_url.length > 0, true);
-  r = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!', sans_mutuelle: true });
+  r = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!', mention: 'Lu et approuvé', sans_mutuelle: true });
   assert.ok(r.data.document_id, 'contrat envoyé directement');
 
   // Salarié déjà en poste (nouveau contrat) : la mutuelle ne bloque pas

@@ -153,6 +153,7 @@ async function renderRequest({ kind, company, info, employee, request, signedAt,
   if (request.comment) { y -= 4; write('Commentaire', { bold: true, color: bordeaux }); write(request.comment); }
   y -= 14;
   write(`Fait le ${frDate(signedAt.slice(0, 10))}.`);
+  write(`« Lu et approuvé », le ${frDate(signedAt.slice(0, 10))}.`, { size: 10 });
   write(`Signé électroniquement dans ZotRH par ${employee.first_name} ${employee.last_name} (${signerEmail}), après nouvelle saisie de son mot de passe, le ${frDate(signedAt.slice(0, 10))} à ${signedAt.slice(11, 16)} UTC.`, { size: 9, color: grey });
   page.drawText(safe('Document généré par ZotRH. La preuve de signature (date, heure, empreinte du document) est conservée dans le coffre-fort du salarié.'), { x: 40, y: 40, size: 7, font, color: grey });
   return Buffer.from(await pdf.save());

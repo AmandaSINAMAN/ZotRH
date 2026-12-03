@@ -1650,8 +1650,9 @@ function createApp(db, opts = {}) {
     if (d.action_done_at) throw bad('Déjà fait le ' + d.action_done_at);
     if (!d.first_viewed_at) throw bad("Ouvrez d'abord le document pour le lire");
     if (d.action === 'sign') {
-      const { password, consent } = req.body || {};
+      const { password, consent, mention } = req.body || {};
       if (!consent) throw bad('Cochez la case de consentement');
+      if (!protection.mentionOk(mention)) throw bad('Recopiez la mention « Lu et approuvé »');
       if (!verifyPassword(password || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
     }
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
@@ -1662,6 +1663,7 @@ function createApp(db, opts = {}) {
       document_sha256: d.sha256, document_title: d.title, signer_user_id: req.user.id, signer_email: req.user.email,
       ip: req.ip, user_agent: String(req.get('user-agent') || '').slice(0, 300),
       authentication: d.action === 'sign' ? 'session + mot de passe ressaisi' : 'session',
+      ...(d.action === 'sign' ? { mention: 'Lu et approuvé', mention_date: protection.dateRe(new Date(now)) } : {}),
     };
     q.run('UPDATE documents SET action_done_at = ?, action_proof = ? WHERE id = ?', now, JSON.stringify(proof), d.id);
     audit(req, d.action === 'sign' ? 'document.sign' : 'document.ack', { id: d.id, sha256: d.sha256 });
