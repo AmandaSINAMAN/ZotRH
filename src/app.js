@@ -65,6 +65,7 @@ const inscription = require('./routes/inscription');
 const apprendre = require('./routes/apprendre');
 const indicateurs = require('./routes/indicateurs');
 const bienetre = require('./routes/bienetre');
+const impact = require('./routes/impact');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -2046,6 +2047,7 @@ function createApp(db, opts = {}) {
   apprendre.register(app, { q, db, auth, role, audit, bad, HttpError });
   indicateurs.register(app, { q, auth, role, clock });
   bienetre.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
+  impact.register(app, { q, auth, role, clock });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { q, role, bad, audit, auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

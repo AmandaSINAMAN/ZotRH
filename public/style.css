@@ -1445,3 +1445,14 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .sos-num { font-size: 1.5rem; font-weight: 700; min-width: 64px; text-decoration: none; color: var(--accent); }
 .rbar i.mood-top { background: var(--mood-top); } .rbar i.mood-bien { background: var(--mood-bien); } .rbar i.mood-moyen { background: var(--mood-moyen); }
 .rbar i.mood-fatigue { background: var(--mood-fatigue); } .rbar i.mood-pasbien { background: var(--mood-pasbien); }
+
+/* Pilotage › Impact */
+.imp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-top: 16px; }
+.imp-card { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; padding: 0 20px 16px; }
+.imp-top { height: 14px; margin: 0 -20px 14px; background: var(--chart); }
+.imp-card h2 { text-align: center; color: var(--chart); margin: 4px 0 12px; }
+.imp-m { padding: 12px 0; border-top: 1px solid var(--line); }
+.imp-v { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+.imp-l { font-weight: 600; margin-top: 2px; }
+.imp-h { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.imp-na { color: var(--muted); }

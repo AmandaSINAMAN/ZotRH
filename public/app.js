@@ -131,6 +131,7 @@ const ROUTES = {
   '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { group: 'Pilotage', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
+  '#/impact': { group: 'Pilotage', label: 'Impact', section: 'RH', roles: ['admin'], view: viewImpact },
   '#/meteo': { group: 'Pilotage', label: "Météo de l'équipe", section: 'RH', roles: ['admin'], view: viewMeteoRh },
   '#/contacts': { group: 'Pilotage', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
@@ -354,6 +355,7 @@ const ICON_PATHS = {
   '#/conges': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M9 15l2 2 4-4"/>',
   '#/coffre': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   '#/bien-etre': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  '#/impact': '<path d="M12 21c-4-3-7-6.5-7-10.5A7 7 0 0 1 12 3a7 7 0 0 1 7 7.5c0 4-3 7.5-7 10.5z"/><path d="M12 7v8M9 10l3-3 3 3"/>',
   '#/meteo': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   '#/mutuelle': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
   '#/mutuelle-rh': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
@@ -6061,6 +6063,47 @@ async function viewMeteoRh(v) {
   $('#refform').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     try { await api('PUT', '/api/bienetre/referent', Object.fromEntries(new FormData(ev.target))); toast('Enregistré'); } catch (e) { toast(e.message); }
+  });
+}
+// Pilotage › Impact : 3 familles d'indicateurs mesurées dans l'appli, avec leur méthode de calcul
+async function viewImpact(v) {
+  const [d, ind] = await Promise.all([api('GET', '/api/impact'), api('GET', '/api/indicateurs').catch(() => null)]);
+  const S = d.social, T = d.societal, E = d.environmental, k = ind?.kpis || {};
+  const metric = (val, label, how) => `<div class="imp-m"><div class="imp-v">${val}</div><div class="imp-l">${label}</div>${how ? `<div class="imp-h">${how}</div>` : ''}</div>`;
+  const na = (txt) => `<span class="imp-na">${txt}</span>`;
+  const rows = [
+    ['Social et humain', 'Bien-être : réponses « Au top » ou « Bien »', S.wellbeing ? `${S.wellbeing.positive_pct} %` : ''],
+    ['Social et humain', 'Participation moyenne au baromètre', S.wellbeing?.participation_pct != null ? `${S.wellbeing.participation_pct} %` : ''],
+    ['Social et humain', 'Absentéisme (12 mois)', k.absenteeism12 != null ? `${num(k.absenteeism12)} %` : ''],
+    ['Social et humain', 'Heures de formation', S.training_hours], ['Social et humain', 'Salariés formés', S.trained_people],
+    ['Sociétal et territorial', 'Jeunes accueillis et formés (apprentis + stagiaires)', T.young_trained],
+    ['Sociétal et territorial', 'Salariés de moins de 26 ans', T.under26], ['Sociétal et territorial', 'Part de CDI', T.cdi_pct != null ? `${T.cdi_pct} %` : ''],
+    ['Sociétal et territorial', 'Emplois créés (embauches − départs)', T.net_jobs], ['Sociétal et territorial', 'Établissements', T.sites],
+    ['Environnemental', 'Feuilles de papier évitées (estimation prudente)', E.sheets_avoided], ['Environnemental', 'Documents dématérialisés', E.documents],
+    ['Environnemental', 'Bulletins de paie numériques', E.bulletins], ['Environnemental', 'Contrats signés en ligne', E.signed_contracts],
+    ['Environnemental', 'Demandes d\'absence en ligne', E.leave_requests], ['Environnemental', 'Notes de frais en ligne', E.expense_claims],
+  ];
+  v.innerHTML = `<h1>Impact</h1>
+    <p class="muted">3 familles d'indicateurs, mesurées directement dans ZotRH, du ${fr(d.period.from)} au ${fr(d.period.to)}. Chaque chiffre indique sa méthode de calcul : vous pouvez le reprendre tel quel dans un dossier (subvention, label, appel à projets, rapport RSE).</p>
+    <div class="imp-grid">
+      <div class="imp-card"><div class="imp-top"></div><h2>Social et humain</h2>
+        ${metric(S.wellbeing ? `${S.wellbeing.positive_pct} %` : na('—'), 'des réponses au baromètre bien-être sont « Au top » ou « Bien »', S.wellbeing ? `${S.wellbeing.answers} réponses anonymes sur ${S.wellbeing.weeks} semaine(s)${S.wellbeing.participation_pct != null ? `, participation moyenne ${S.wellbeing.participation_pct} %` : ''}. Semaines de moins de 5 réponses exclues.` : 'Apparaît dès qu\'une semaine compte 5 réponses (Mon espace › Bien-être).')}
+        ${metric(k.absenteeism12 != null ? `${num(k.absenteeism12)} %` : na('—'), "taux d'absentéisme sur 12 mois", 'Jours d\'arrêt et d\'absence (hors congés payés) ÷ jours de présence.')}
+        ${metric(`${num(S.training_hours)} h`, 'de formation', `${S.trained_people} salarié(s) formé(s), ${S.trainings} action(s) du plan de formation.`)}</div>
+      <div class="imp-card"><div class="imp-top"></div><h2>Sociétal et territorial</h2>
+        ${metric(T.young_trained, 'jeunes accueillis et formés', `${T.apprentices} apprenti(s) et ${T.interns} stagiaire(s) présents sur la période.${T.with_birth ? ` ${T.under26} salarié(s) ont moins de 26 ans.` : ''}`)}
+        ${metric(T.cdi_pct != null ? `${T.cdi_pct} %` : na('—'), 'des salariés en CDI', `Sur ${d.headcount} personne(s) dans l'effectif, stagiaires exclus.`)}
+        ${metric(`${T.net_jobs > 0 ? '+' : ''}${T.net_jobs}`, 'emploi(s) créé(s) sur 12 mois', `${T.hires} embauche(s), ${T.exits} départ(s), stages exclus${T.sites ? ` · ${T.sites} établissement(s)` : ''}.`)}</div>
+      <div class="imp-card"><div class="imp-top"></div><h2>Environnemental</h2>
+        ${metric(num(E.sheets_avoided), 'feuilles de papier évitées (estimation)', 'Hypothèse prudente : 1 feuille par document, demande ou note de frais, 2 par contrat signé (un exemplaire par partie). Les archives importées et les bulletins remis en papier ne comptent pas.')}
+        ${metric(E.documents, 'documents dématérialisés', `dont ${E.bulletins} bulletin(s) de paie : autant d'impressions et d'envois évités.`)}
+        ${metric(E.leave_requests + E.expense_claims + E.signed_contracts, 'démarches faites en ligne', `${E.leave_requests} demande(s) d'absence, ${E.expense_claims} note(s) de frais, ${E.signed_contracts} contrat(s) signé(s).`)}</div>
+    </div>
+    <div class="row" style="margin-top:12px"><button type="button" class="ghost" id="impcsv">Exporter les indicateurs (Excel / CSV)</button></div>`;
+  $('#impcsv').addEventListener('click', () => {
+    const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+    const csv = '﻿' + [['Famille', 'Indicateur', 'Valeur'], ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `impact-${d.period.to}.csv`; a.click();
   });
 }
 async function viewMutuelleRh(v) {
