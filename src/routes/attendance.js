@@ -499,12 +499,12 @@ function register(app, ctx) {
     res.json({ structures, sites: q.all('SELECT id, name, siret FROM sites WHERE company_id = ? ORDER BY name', c.id), company_siret: c.siret || null, views: orgViews(c) });
   });
   /** Vues de l'organigramme montrées à l'équipe, et vue par défaut (choix de l'administrateur). */
-  const ORG_VIEWS = ['officiel', 'tree', 'grid', 'etab'];
+  const ORG_VIEWS = ['officiel', 'grid', 'etab']; // la vue « Hiérarchie » a été retirée
   try { q.run('ALTER TABLE companies ADD COLUMN org_views TEXT'); } catch { /* déjà présente */ }
   function orgViews(c) {
     let v = {}; try { v = JSON.parse(c.org_views || '{}'); } catch { v = {}; }
     const visible = (Array.isArray(v.visible) ? v.visible : ORG_VIEWS).filter((x) => ORG_VIEWS.includes(x) && (x !== 'officiel' || c.orgchart_key));
-    const list = visible.length ? visible : ['tree'];
+    const list = visible.length ? visible : ['grid'];
     return { visible: list, default: list.includes(v.default) ? v.default : list[0] };
   }
   app.put('/api/orgchart-views', auth, role('admin'), (req, res) => {

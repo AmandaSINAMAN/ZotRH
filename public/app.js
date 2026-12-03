@@ -163,7 +163,7 @@ async function router() {
     }
   }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
-  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
+  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; return INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
@@ -188,7 +188,8 @@ async function router() {
   vb.hidden = !dual;
   if (dual) {
     vb.className = `viewbtn ${VIEW}`;
-    vb.innerHTML = VIEW === 'perso' ? '<span>Mon espace salarié</span><small>⇄ Administration</small>' : `<span>${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</span><small>⇄ Mon espace salarié</small>`;
+    vb.innerHTML = `<span class="vb-o ${VIEW === 'perso' ? '' : 'on'}">${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</span><span class="vb-o ${VIEW === 'perso' ? 'on' : ''}">Mon espace</span>`;
+    vb.setAttribute('aria-label', VIEW === 'perso' ? 'Passer à l\'administration' : 'Passer à mon espace salarié');
     vb.onclick = () => { VIEW = VIEW === 'perso' ? 'admin' : 'perso'; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } location.hash = VIEW === 'perso' ? '#/badger' : '#/tableau'; };
   }
   // Sélecteur de société (compte ayant accès à plusieurs sociétés)
@@ -202,6 +203,7 @@ async function router() {
   const parentOf = (r) => (typeof r.parent === 'function' ? r.parent() : r.parent);
   renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && navOk(r) && inView(r)), parentOf(ROUTES[hash]) || hash);
   refreshCommBadge();
+  shellChrome(hash);
   if (NAV_ROLE !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
@@ -217,6 +219,25 @@ async function router() {
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
+
+/** Carte de l'utilisateur (bas du menu) et fil d'Ariane en haut de page. */
+function shellChrome(hash) {
+  const e = ME.employee || {};
+  const name = e.first_name ? `${e.first_name} ${String(e.last_name || '').toUpperCase()}` : (ME.user.display_name || ME.user.email || '');
+  const av = avatar(name || '?', null, e.id);
+  const roleL = { admin: 'Administrateur', manager: 'Responsable', employee: ME.employee ? 'Salarié' : 'Gérant' }[ME.user.role] || '';
+  const uc = $('#usercard');
+  if (uc) uc.innerHTML = `<span class="uc-av">${av}</span><span class="uc-t"><strong>${esc(name)}</strong><small>${esc(roleL)} · ${esc(ME.company.name)}</small></span>`;
+  const r = ROUTES[hash] || {};
+  const sec = typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section;
+  const crumbs = [sec, r.group && r.group !== sec ? r.group : null, r.label].filter(Boolean);
+  const pb = $('#pagebar');
+  if (pb) {
+    pb.hidden = false;
+    pb.innerHTML = `<nav class="crumbs" aria-label="Vous êtes ici">${crumbs.map((c, i) => `<span class="${i === crumbs.length - 1 ? 'cur' : ''}">${esc(c)}</span>`).join('<span class="sep">›</span>')}</nav>
+      <span class="pb-r"><span class="pb-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }))}</span><a class="pb-help" href="#/apprendre" title="Apprendre : dictionnaire et micro-formations">?</a><span class="uc-av sm">${av}</span></span>`;
+  }
+}
 // Fond blanc par défaut ; « automatique » suit le réglage clair/sombre de l'appareil
 $('#themebtn')?.addEventListener('click', () => {
   const auto = document.documentElement.hasAttribute('data-theme');
@@ -1906,7 +1927,7 @@ async function viewOrg(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [nodes, layout] = await Promise.all([api('GET', '/api/orgchart'), api('GET', '/api/orgchart-layout')]);
   // Vues proposées : toutes pour l'administrateur (les masquées sont signalées), celles choisies pour l'équipe
-  const views = (admin ? ['officiel', 'tree', 'grid', 'etab'] : layout.views.visible).filter((k) => k !== 'officiel' || ME.company.orgchart_file);
+  const views = (admin ? ['officiel', 'grid', 'etab'] : layout.views.visible).filter((k) => k !== 'officiel' || ME.company.orgchart_file);
   if (!views.includes(ORG_VIEW)) ORG_VIEW = views.includes(layout.views.default) ? layout.views.default : views[0];
   if (ORG_VIEW === 'officiel' && ORG_EDIT) ORG_EDIT = false;
   const me = nodes.find((n) => n.id === ME.employee?.id);
@@ -1985,7 +2006,7 @@ async function viewOrg(v) {
   });
   $('#oviews')?.addEventListener('click', () => {
     const box = document.createElement('div'); box.className = 'overlay';
-    const all = ['officiel', 'tree', 'grid', 'etab'].filter((k) => k !== 'officiel' || ME.company.orgchart_file);
+    const all = ['officiel', 'grid', 'etab'].filter((k) => k !== 'officiel' || ME.company.orgchart_file);
     box.innerHTML = `<div class="card dialog"><h2>Vues de l'organigramme</h2><p class="small muted">Choisissez ce que voit l'équipe. Les vues masquées restent accessibles aux administrateurs pour travailler.</p>
       ${all.map((k) => `<label class="row small" style="gap:6px"><input type="checkbox" data-vv="${k}" ${layout.views.visible.includes(k) ? 'checked' : ''} style="width:auto"> ${OV_LABEL[k]}</label>`).join('')}
       <label>Vue affichée en premier<select id="ovdef">${all.map((k) => `<option value="${k}" ${layout.views.default === k ? 'selected' : ''}>${OV_LABEL[k]}</option>`).join('')}</select></label>
@@ -2005,7 +2026,7 @@ async function viewOrg(v) {
   if ($('#mc')) onSubmit($('#mc'), async (d) => { await api('PUT', '/api/me/contact', d); toast('Coordonnées enregistrées'); viewOrg(v); });
   v.querySelectorAll('[data-ov]').forEach((b) => b.addEventListener('click', () => { ORG_VIEW = b.dataset.ov; try { localStorage.setItem('zotrh-org-view', ORG_VIEW); } catch { /* */ } viewOrg(v); }));
   if (!admin) return;
-  $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; if (ORG_EDIT && ORG_VIEW === 'officiel') ORG_VIEW = 'tree'; viewOrg(v); });
+  $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; if (ORG_EDIT && ORG_VIEW === 'officiel') ORG_VIEW = 'grid'; viewOrg(v); });
   $('#oauto')?.addEventListener('click', async () => {
     const r = await api('POST', '/api/orgchart/auto', {});
     $('#oautores').innerHTML = r.changes.length ? `<div class="table-wrap"><table><thead><tr><th>Personne</th><th>Dépend aujourd'hui de</th><th>Dépendra de</th></tr></thead><tbody>
@@ -3689,7 +3710,7 @@ async function viewDashboard(v) {
   const lv = { high: 'Urgent', medium: 'À traiter', low: 'À surveiller' };
   const qa = [['#/salaries', 'Ajouter un salarié', ICON_PATHS['#/salaries']], ['#/coffre', 'Déposer des documents', ICON_PATHS['#/coffre']], ['#/variables', 'Préparer la paie', ICON_PATHS['#/variables']], ['#/planning', 'Voir le planning', ICON_PATHS['#/planning']]]
     .filter(([h]) => ROUTES[h] && ROUTES[h].roles.includes(ME.user.role));
-  v.innerHTML = `<section class="dash-hero"><div><span class="dash-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase()))}</span>
+  v.innerHTML = `<section class="dash-hero"><div>
       <h1>Bonjour${first ? ` ${esc(first)}` : ''}</h1><p class="muted">${alerts.length ? `${alerts.length} point${alerts.length > 1 ? 's' : ''} à regarder chez <strong>${esc(ME.company.name)}</strong>.` : `Tout est à jour chez <strong>${esc(ME.company.name)}</strong>.`}</p></div>
       <div class="qa">${qa.map(([h, l, ic]) => `<a class="qa-t" href="${h}"><span class="qa-i"><svg class="ic" viewBox="0 0 24 24">${ic || ''}</svg></span>${esc(l)}</a>`).join('')}</div></section>
     <div id="onb"></div>
