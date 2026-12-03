@@ -456,12 +456,28 @@ async function viewInvitation() {
     <form id="ivacc">${inv.email ? `<label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>` : '<label>Votre adresse e-mail de connexion <small class="muted">(personne d\'autre ne la verra)</small><input type="email" name="email" required autocomplete="email"></label>'}
       <label>Choisissez votre mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
       <label>Confirmez-le<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
+      <div id="iverr" class="alert high" role="alert" hidden></div>
       <button type="submit">Créer mon espace</button></form>
     <p class="small muted">Votre mot de passe n'est connu que de vous. Votre employeur ne peut pas le voir.</p></div>`;
-  onSubmit($('#ivacc'), async (d) => {
-    if (d.password !== d.password2) throw new Error('Les deux mots de passe sont différents');
-    await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password, email: d.email });
-    INVITE_TOKEN = null; ME = null; location.hash = ''; router();
+  // Les erreurs s'affichent dans la page, bien visibles, et non dans un bandeau qui disparaît
+  const form = $('#ivacc'), err = $('#iverr'), btn = form.querySelector('button[type=submit]');
+  form.noValidate = true;
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = formData(form);
+    const fail = (m, login) => { err.innerHTML = `${esc(m)}${login ? ' <a href="#/connexion" id="iv2login">Aller à la connexion</a>' : ''}`; err.hidden = false; $('#iv2login')?.addEventListener('click', () => { INVITE_TOKEN = null; }); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
+    err.hidden = true;
+    if (!inv.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(d.email || '').trim())) return fail('Indiquez une adresse e-mail valide.');
+    if (String(d.password || '').length < 10) return fail(`Le mot de passe doit faire au moins 10 caractères (il en fait ${String(d.password || '').length}).`);
+    if (d.password !== d.password2) return fail('Les deux mots de passe sont différents : retapez-les à l\'identique.');
+    btn.disabled = true; btn.textContent = 'Création en cours…';
+    try {
+      await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password, email: d.email });
+    } catch (e) {
+      btn.disabled = false; btn.textContent = 'Créer mon espace';
+      return fail(e.message || 'La création a échoué : réessayez dans un instant.', /existe déjà|déjà servi/.test(e.message || ''));
+    }
+    INVITE_TOKEN = null; ME = null; location.hash = ''; toast('Votre accès est créé.'); router();
   });
 }
 
