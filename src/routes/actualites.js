@@ -119,7 +119,12 @@ function register(app, ctx) {
   });
 
   app.get('/api/actualites', auth, async (req, res, next) => {
-    try {
+    try { res.json(await list(req)); } catch (err) { next(err); }
+  });
+  // Utilisé aussi par l'assistant RH
+  app.locals.actualites = (req) => list(req);
+  async function list(req) {
+    {
       const now = clock(), y = now.getUTCFullYear(), m = String(now.getUTCMonth() + 1).padStart(2, '0');
       const zotrh = [];
       // Repères de paie de l'année (moteur officiel de l'Urssaf)
@@ -139,10 +144,10 @@ function register(app, ctx) {
       const items = [...zotrh, ...f.items, ...ex.items].filter((x) => { const k = x.link || x.title; if (seen.has(k)) return false; seen.add(k); return true; })
         .map((x) => ({ ...x, themes: x.source === 'ZotRH' ? ['paie'] : x.source === 'Convention collective' ? ['paie', 'contrats'] : themesOf(x) }))
         .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-      res.json({ items, themes: Object.fromEntries(Object.entries(THEMES).map(([k, [l]]) => [k, l])), sources: [...FEEDS.map((x) => x.name), ...(q && req.user.company_id ? extraOf(req.user.company_id).map((x) => x.name) : [])],
+      return ({ items, themes: Object.fromEntries(Object.entries(THEMES).map(([k, [l]]) => [k, l])), sources: [...FEEDS.map((x) => x.name), ...(q && req.user.company_id ? extraOf(req.user.company_id).map((x) => x.name) : [])],
         errors: [...f.errors, ...ex.errors], updated_at: f.at ? new Date(f.at).toISOString() : null });
-    } catch (err) { next(err); }
-  });
+    }
+  }
 }
 
 module.exports = { register, parseFeed };

@@ -19,12 +19,16 @@ const TOOLS = [
   { name: 'mon_bulletin', description: 'Résumé du bulletin de paie validé du salarié pour un mois : brut, cotisations, net, impôt prélevé.', input_schema: { type: 'object', properties: { mois: { type: 'string', description: 'Mois AAAA-MM' } }, required: ['mois'], additionalProperties: false } },
   { name: 'regles_entreprise', description: "Règles de l'entreprise : convention collective, heures sup (payées ou en repos), mode de pointage, tolérance de retard, acquisition des CP, jours fériés à venir.", input_schema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'qui_est_absent', description: 'Collègues absents sur une période (noms et dates seulement, jamais le motif).', input_schema: { type: 'object', properties: { du: { type: 'string', description: 'AAAA-MM-JJ' }, au: { type: 'string', description: 'AAAA-MM-JJ' } }, required: [], additionalProperties: false } },
+  { name: 'collegue_disponible', description: "Disponibilité d'un collègue aujourd'hui ou à une date : absent ou non (jamais le motif), créneaux de travail publiés, coordonnées professionnelles. Pour savoir si on peut l'appeler.", input_schema: { type: 'object', properties: { nom: { type: 'string', description: 'Prénom et/ou nom du collègue' }, date: { type: 'string', description: "AAAA-MM-JJ. Par défaut : aujourd'hui." } }, required: ['nom'], additionalProperties: false } },
+  { name: 'actualites', description: "Dernières actualités RH et paie suivies par ZotRH : repères de paie (SMIC, plafond de la Sécurité sociale), convention collective, Service-Public.fr et sources choisies par l'entreprise.", input_schema: { type: 'object', properties: { theme: { type: 'string', enum: ['paie', 'contrats', 'temps', 'formation', 'sante', 'aides', 'outremer', 'declarations', 'protection', 'rupture', 'tout'], description: 'Thème. Par défaut : tout.' } }, required: [], additionalProperties: false } },
 ].map((t) => ({ ...t, strict: true }));
+const PERSONAL = new Set(['mes_conges', 'mon_planning', 'mon_temps', 'mes_documents', 'mon_bulletin']);
 
 const SYSTEM = `Tu es l'assistant RH de ZotRH, le logiciel RH utilisé par l'entreprise du salarié, à La Réunion.
 Tu réponds en français, simplement, avec chaleur et sans jargon, en quelques phrases. Tu tutoies seulement si le salarié te tutoie.
 Pour toute question sur la situation personnelle du salarié (congés, planning, heures, documents, bulletin), utilise d'abord les outils : ne devine jamais un chiffre.
-Tu ne vois que les données du salarié connecté. Si on te demande des informations sur un collègue (salaire, planning, motif d'absence), explique poliment que tu n'y as pas accès.
+Tu ne vois que les données personnelles de la personne connectée. Sur un collègue, tu peux seulement dire s'il est absent ou non (jamais pourquoi), ses créneaux de travail publiés et ses coordonnées professionnelles, avec l'outil collegue_disponible. Pour tout le reste (salaire, motif d'absence, dossier), explique poliment que tu n'y as pas accès.
+Pour l'actualité de la paie ou des RH, utilise l'outil actualites et cite la source et la date ; ne complète jamais avec tes propres connaissances comme si c'était une nouveauté.
 Tu ne peux rien modifier : pour poser un congé, badger, signer ou justifier un retard, indique l'écran de ZotRH à utiliser : Badger, Mon temps, Congés et absences, Coffre-fort (documents et signatures), Planning, Actualités, Organigramme.
 Pour le droit du travail, donne les principes généraux en précisant qu'ils peuvent dépendre de la convention collective ou d'un accord d'entreprise, et oriente vers le service RH pour toute situation particulière, conflit, santé ou sanction.
 N'invente jamais de règle de l'entreprise : si l'outil regles_entreprise ne répond pas, dis que l'information n'est pas disponible.`;
@@ -40,11 +44,39 @@ function register(app, ctx) {
   };
 
   /** Exécute un outil pour le salarié connecté ; renvoie un objet JSON. */
-  function runTool(req, name, input) {
+  async function runTool(req, name, input) {
     const empId = req.user.employee_id, companyId = req.user.company_id;
     const today = R.localDate(clock());
     const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', empId, companyId);
-    if (!e) return { erreur: 'Aucun dossier salarié associé à ce compte' };
+    if (name === 'actualites') {
+      const list = req.app.locals.actualites;
+      if (!list) return { erreur: 'Actualités indisponibles' };
+      const r = await list(req);
+      const th = input.theme && input.theme !== 'tout' ? input.theme : null;
+      return { actualites: r.items.filter((x) => !th || (x.themes || []).includes(th)).slice(0, 10)
+        .map((x) => ({ titre: x.title, resume: x.summary || undefined, source: x.source, date: x.date ? x.date.slice(0, 10) : undefined, lien: x.link || undefined })),
+        remarque: "Toutes les actualités sont dans l'écran Actualités." };
+    }
+    if (name === 'collegue_disponible') {
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : today;
+      const words = String(input.nom || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[\s-]+/).filter((w) => w.length >= 2).slice(0, 4);
+      if (!words.length) return { erreur: 'Indiquez un prénom ou un nom' };
+      const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const found = q.all('SELECT id, first_name, last_name, job_title, phone_pro, email_pro FROM employees WHERE company_id = ? AND active = 1', companyId)
+        .filter((x) => { const full = norm(`${x.first_name} ${x.last_name}`).split(/[\s-]+/); return words.every((w) => full.some((f) => f.startsWith(w))); });
+      if (!found.length) return { erreur: `Aucun collègue trouvé pour « ${input.nom} »` };
+      if (found.length > 5) return { erreur: 'Trop de personnes correspondent : précisez le nom' };
+      return { date: d, collegues: found.map((x) => {
+        const leave = q.get("SELECT end_date FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ? ORDER BY end_date DESC", x.id, d, d);
+        const sick = q.get("SELECT end_date FROM sick_leaves WHERE employee_id = ? AND status = 'confirmed' AND start_date <= ? AND end_date >= ? ORDER BY end_date DESC", x.id, d, d);
+        const until = [leave?.end_date, sick?.end_date].filter(Boolean).sort().pop();
+        const shifts = until ? [] : q.all('SELECT start_time AS debut, end_time AS fin, label AS objet FROM shifts WHERE employee_id = ? AND published = 1 AND date = ? ORDER BY start_time', x.id, d);
+        return { nom: `${x.first_name} ${x.last_name}`, poste: x.job_title || undefined,
+          statut: until ? `absent jusqu'au ${until} inclus` : shifts.length ? 'au travail selon le planning' : 'pas de créneau publié ce jour (planning non renseigné, ou jour non travaillé)',
+          creneaux: shifts, telephone_pro: x.phone_pro || undefined, email_pro: x.email_pro || undefined };
+      }) };
+    }
+    if (!e) return { erreur: PERSONAL.has(name) ? 'Ce compte n\'est pas rattaché à une fiche salarié : pas de données personnelles' : 'Aucun dossier salarié associé à ce compte' };
     const c = require('../lib/timepolicy').forEmployee(q.get('SELECT * FROM companies WHERE id = ?', companyId), e);
     switch (name) {
       case 'mes_conges': {
@@ -101,13 +133,12 @@ function register(app, ctx) {
     }
   }
 
-  app.get('/api/chat/status', auth, (req, res) => res.json({ enabled: Boolean(getClient()) && Boolean(req.user.employee_id), model: MODEL }));
+  app.get('/api/chat/status', auth, (req, res) => res.json({ enabled: Boolean(getClient()), model: MODEL }));
 
   app.post('/api/chat', auth, async (req, res, next) => {
     try {
       const api = getClient();
       if (!api) throw new HttpError(503, "L'assistant n'est pas encore activé pour votre entreprise.");
-      if (!req.user.employee_id) throw bad("L'assistant est réservé aux comptes rattachés à un salarié");
       const history = (req.body || {}).messages;
       if (!Array.isArray(history) || !history.length || history.length > MAX_TURNS) throw bad('Conversation invalide');
       // Seuls des messages texte venant du navigateur sont acceptés
@@ -116,11 +147,11 @@ function register(app, ctx) {
         return { role: m.role, content: m.content.slice(0, 4000) };
       });
       if (messages[0].role !== 'user' || messages[messages.length - 1].role !== 'user') throw bad('La conversation doit commencer et finir par une question');
-      const e = q.get('SELECT first_name FROM employees WHERE id = ?', req.user.employee_id);
+      const e = req.user.employee_id ? q.get('SELECT first_name FROM employees WHERE id = ?', req.user.employee_id) : null;
       const c = q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id);
       const system = [
         { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: `Salarié connecté : ${e?.first_name || ''}. Entreprise : ${c.name}. Date du jour (La Réunion) : ${R.localDate(clock())}.` },
+        { type: 'text', text: `Personne connectée : ${e?.first_name || ''} (${{ admin: 'administrateur RH', manager: 'responsable d\'équipe', employee: 'salarié' }[req.user.role] || 'salarié'}). Entreprise : ${c.name}. Date du jour (La Réunion) : ${R.localDate(clock())}.` },
       ];
       let response, rounds = 0;
       const used = [];
@@ -137,7 +168,7 @@ function register(app, ctx) {
           if (block.type !== 'tool_use') continue;
           used.push(block.name);
           let out;
-          try { out = runTool(req, block.name, block.input || {}); } catch { out = { erreur: 'Lecture impossible' }; }
+          try { out = await runTool(req, block.name, block.input || {}); } catch { out = { erreur: 'Lecture impossible' }; }
           results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(out), ...(out.erreur ? { is_error: true } : {}) });
         }
         messages.push({ role: 'user', content: results });

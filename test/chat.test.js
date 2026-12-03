@@ -93,3 +93,43 @@ test('assistant : validation des messages, refus et erreurs API', async (t) => {
   r = await lea('POST', '/api/chat', { messages: [{ role: 'user', content: 'Question' }] });
   assert.equal(r.status, 502);
 });
+
+test('assistant : disponibilité d\'un collègue, actualités, compte administrateur', async (t) => {
+  const feed = '<rss><channel><item><title>Hausse du SMIC au 1er janvier</title><link>https://exemple.fr/a</link><pubDate>Mon, 30 Nov 2026 08:00:00 GMT</pubDate><description>Nouveau taux horaire</description></item></channel></rss>';
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => feed, headers: { get: () => 'application/rss+xml' } });
+  const api = mockClient([
+    () => ({ stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 'a', name: 'collegue_disponible', input: { nom: 'kevin', date: '2026-12-07' } },
+      { type: 'tool_use', id: 'b', name: 'collegue_disponible', input: { nom: 'Kévin Payet', date: '2026-12-02' } },
+      { type: 'tool_use', id: 'c', name: 'actualites', input: { theme: 'paie' } },
+      { type: 'tool_use', id: 'd', name: 'mes_conges', input: {} },
+    ] }),
+    () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Kévin est absent.' }] }),
+  ]);
+  const server = createApp(openDb(':memory:'), { now: () => new Date('2026-12-01T09:00:00+04:00'), anthropic: api, fetchImpl }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const admin = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
+  await admin('PUT', `/api/employees/${K.id}`, { phone_pro: '0262 00 00 00' });
+  await admin('POST', '/api/shifts', { employee_id: K.id, date: '2026-12-02', start_time: '09:00', end_time: '17:00' });
+  await admin('POST', '/api/shifts/publish', { week: '2026-12-01' });
+  const lv = (await admin('POST', '/api/leaves', { employee_id: K.id, type: 'MALADIE', start_date: '2026-12-07', end_date: '2026-12-08' })).data;
+  await admin('POST', `/api/leaves/${lv.id}/decide`, { status: 'approved' });
+
+  const me = (await admin('GET', '/api/me')).data;
+  assert.equal((await admin('GET', '/api/chat/status')).data.enabled, true, 'ouvert aussi aux comptes RH');
+  const r = await admin('POST', '/api/chat', { messages: [{ role: 'user', content: 'Kévin est-il dispo ?' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const res = api.calls[1].messages.at(-1).content;
+  const absent = JSON.parse(res[0].content).collegues[0];
+  assert.match(absent.statut, /absent jusqu'au 2026-12-08/);
+  assert.ok(!res[0].content.includes('MALADIE'), 'jamais le motif');
+  const present = JSON.parse(res[1].content).collegues[0];
+  assert.equal(present.creneaux[0].debut, '09:00');
+  const actus = JSON.parse(res[2].content).actualites;
+  assert.ok(actus.some((a) => /SMIC/.test(a.titre)));
+  if (!me.employee) assert.equal(res[3].is_error, true, 'pas de données personnelles sans fiche salarié');
+});

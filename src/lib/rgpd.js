@@ -52,9 +52,9 @@ const TRAITEMENTS = [
     base: 'Mesures précontractuelles à la demande du candidat ; consentement pour conserver le CV au-delà du recrutement',
     personnes: 'Candidats', donnees: 'Identité, coordonnées, CV, lettre de motivation, notes d\'entretien (aucune note ou tri automatique par IA)',
     destinataires: 'Service RH et personnes chargées du recrutement', duree: '2 ans après le dernier contact, puis suppression automatique par ZotRH' },
-  { nom: 'Assistant RH (intelligence artificielle)', when: 'assistant', finalite: 'Répondre aux questions du salarié sur ses propres congés, planning, heures, documents et bulletins',
-    base: 'Intérêt légitime (information du salarié) ; usage facultatif', personnes: 'Salariés qui l\'utilisent',
-    donnees: 'Questions posées et données du salarié lues pour y répondre (soldes, planning, résumé de bulletin) ; aucune donnée de collègue sauf noms et dates d\'absence',
+  { nom: 'Assistant RH (intelligence artificielle)', when: 'assistant', finalite: 'Répondre aux questions des utilisateurs sur leurs propres congés, planning, heures, documents et bulletins, sur la disponibilité d\'un collègue et sur l\'actualité RH et paie',
+    base: 'Intérêt légitime (information du salarié) ; usage facultatif', personnes: 'Salariés et administrateurs qui l\'utilisent ; collègues dont la disponibilité est demandée',
+    donnees: 'Questions posées et données du salarié lues pour y répondre (soldes, planning, résumé de bulletin) ; pour un collègue : seulement nom, poste, absent ou non (jamais le motif), créneaux de travail publiés et coordonnées professionnelles',
     destinataires: 'Anthropic (sous-traitant, fournisseur du modèle Claude)', transfert: 'États-Unis : encadré par l\'accord de traitement d\'Anthropic (clauses contractuelles types de la Commission européenne / cadre UE–États-Unis) — à vérifier et à joindre',
     duree: 'Non conservé par ZotRH (la conversation reste dans le navigateur) ; durée de conservation chez Anthropic selon son accord de traitement' },
   { nom: 'Sécurité et journalisation', finalite: 'Authentification, double authentification des administrateurs, journal des accès et des actions, sauvegardes',
@@ -96,7 +96,7 @@ Ces traitements reposent sur nos obligations légales d'employeur et sur l'exéc
 Quand vous badgez avec votre téléphone, ZotRH vérifie seulement que vous êtes à proximité de votre site, au moment du badgeage. Votre position n'est pas suivie en continu et vos coordonnées GPS ne sont pas enregistrées : seule la distance au site est gardée avec l'heure. [à compléter : si une autre façon de badger est possible, indiquez-la.]
 
 # L'assistant RH
-L'espace salarié peut proposer un assistant à intelligence artificielle (Claude, de la société Anthropic, aux États-Unis) qui répond à vos questions sur vos congés, votre planning ou vos documents. Son usage est facultatif. Il ne voit que vos propres données, ne décide rien et ne garde pas vos conversations dans ZotRH. [à compléter ou supprimer selon que l'assistant est activé.]
+L'espace salarié peut proposer un assistant à intelligence artificielle (Claude, de la société Anthropic, aux États-Unis) qui répond à vos questions sur vos congés, votre planning ou vos documents, et peut indiquer à un collègue si vous êtes absent ou au travail (jamais le motif), vos horaires publiés et vos coordonnées professionnelles. Son usage est facultatif. Il ne voit que vos propres données, ne décide rien et ne garde pas vos conversations dans ZotRH. [à compléter ou supprimer selon que l'assistant est activé.]
 
 # Qui reçoit vos données
 Le service RH et la direction ; votre responsable pour ce qui concerne votre équipe ; les organismes sociaux et fiscaux (Urssaf, caisses de retraite, mutuelle, prévoyance, administration fiscale) ; la médecine du travail ; notre banque pour le virement de votre salaire ; notre expert-comptable. Vos collègues ne voient que les informations de l'annuaire et les dates de vos absences, jamais leur motif.

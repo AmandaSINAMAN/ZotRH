@@ -333,8 +333,8 @@ async function setupChat() {
   const box = document.createElement('section');
   box.className = 'chatbox card'; box.hidden = true; box.setAttribute('aria-label', 'Assistant RH');
   box.innerHTML = `<header><strong>Assistant RH</strong><button type="button" class="ghost" data-x aria-label="Fermer">✕</button></header>
-    <div class="chatlog" aria-live="polite"><p class="bot">Bonjour ${esc(ME.employee?.first_name || '')} ! Je peux vous renseigner sur vos congés, votre planning, vos heures, vos documents ou les règles de l'entreprise.</p>
-    <div class="chips">${['Combien me reste-t-il de congés ?', 'Mon planning de la semaine', 'Ai-je un document à signer ?', 'Qui est absent cette semaine ?'].map((x) => `<button type="button" class="pill" data-s>${x}</button>`).join('')}</div></div>
+    <div class="chatlog" aria-live="polite"><p class="bot">Bonjour ${esc(ME.employee?.first_name || '')} ! Je peux vous renseigner sur ${ME.employee ? 'vos congés, votre planning, vos documents, ' : ''}la disponibilité d'un collègue, l'actualité de la paie ou les règles de l'entreprise.</p>
+    <div class="chips">${(ME.employee ? ['Mon dernier bulletin est-il arrivé ?', 'Combien me reste-t-il de congés ?', 'Quelle est la dernière actualité de la paie ?', 'Qui est absent cette semaine ?'] : ['Quelle est la dernière actualité de la paie ?', 'Qui est absent cette semaine ?', 'Quels sont les prochains jours fériés ?']).map((x) => `<button type="button" class="pill" data-s>${x}</button>`).join('')}</div></div>
     <form><input name="q" maxlength="1000" autocomplete="off" placeholder="Votre question…" required><button>Envoyer</button></form>
     <p class="muted small">Vous échangez avec une <strong>intelligence artificielle</strong> (Claude, d'Anthropic), pas avec une personne. Ses réponses peuvent contenir des erreurs : pour toute décision, vérifiez auprès du service RH. Vos questions ne sont pas conservées par ZotRH ; l'assistant ne voit que vos propres données et ne modifie rien.</p>`;
   document.body.append(btn, box);
