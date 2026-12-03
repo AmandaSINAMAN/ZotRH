@@ -3527,7 +3527,13 @@ async function dupPanel(box, reload) {
   box.innerHTML = `<div class="card alertcard"><h2>Fiches en double</h2><p class="small">Ces fiches portent le même nom. Souvent, l'une a été créée à votre inscription (compte administrateur) et l'autre reprise de votre tableau : gardez la plus complète, l'autre est fusionnée dedans (documents, pointages, congés, suivi RH et compte de connexion compris). L'effectif ne compte plus qu'une personne.</p>
     ${groups.map((g, gi) => `<div class="dupg">${g.map((e, i) => `<label class="row small" style="gap:6px"><input type="radio" name="dupk${gi}" value="${e.id}" ${i === g.reduce((b, x, j) => (x.items > g[b].items ? j : b), 0) ? 'checked' : ''} style="width:auto">
       <span><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong> · ${esc(e.job_title || 'sans poste')}${e.start_date ? ` · entrée le ${fr(e.start_date)}` : ''} · ${e.items} élément(s)${e.account ? ' · <span class="pill">compte de connexion</span>' : ''}${e.hors_effectif ? ' · <span class="pill">hors effectif</span>' : ''}</span></label>`).join('')}
-      <button type="button" class="small" data-dupgo="${gi}">Garder la fiche cochée et fusionner</button></div>`).join('')}</div>`;
+      <div class="row"><button type="button" class="small" data-dupgo="${gi}">Garder la fiche cochée et fusionner</button>
+      ${g.filter((e) => e.account && !e.items).map((e) => `<button type="button" class="ghost small" data-dupadm="${e.id}" title="Le compte d'administration devient un compte de gestion seul, sans fiche salarié">Retirer le compte d'administration des salariés (${esc(e.last_name)} ${esc(e.first_name)})</button>`).join('')}</div></div>`).join('')}
+    <p class="small muted">Deux choix : <strong>fusionner</strong> (votre compte d'administration devient aussi celui de votre fiche salarié, vous passez de l'un à l'autre avec « Administration ⇄ Mon espace salarié »), ou <strong>retirer le compte d'administration des salariés</strong> (il reste un compte de gestion seul ; pour votre espace salarié, invitez votre vraie fiche avec une autre adresse).</p></div>`;
+  box.querySelectorAll('[data-dupadm]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm("Retirer le compte d'administration des salariés ? La fiche vide disparaît ; votre compte reste un compte de gestion.")) return;
+    try { await api('POST', `/api/employees/${b.dataset.dupadm}/retirer-admin`); toast("Compte d'administration retiré des salariés"); DIR = null; ME = null; reload(); } catch (e) { toast(e.message); }
+  }));
   box.querySelectorAll('[data-dupgo]').forEach((b) => b.addEventListener('click', async () => {
     const g = groups[Number(b.dataset.dupgo)], keep = Number(box.querySelector(`[name="dupk${b.dataset.dupgo}"]:checked`).value);
     if (!confirm('Fusionner ces fiches ? La fiche non cochée disparaît, tout ce qui lui était rattaché passe sur la fiche gardée.')) return;

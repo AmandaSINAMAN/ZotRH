@@ -97,6 +97,35 @@ function register(app, ctx) {
     res.json({ ok: true });
   });
 
+  /**
+   * Compte d'administration retiré des salariés : le compte (administrateur ou responsable) n'est plus relié à cette
+   * fiche, qui disparaît si elle est vide (sinon elle passe hors effectif et inactive). Le compte reste un compte de
+   * gestion ; la personne garde, si elle est salariée, sa vraie fiche (avec son propre espace salarié sur invitation).
+   */
+  app.post('/api/employees/:id/retirer-admin', auth, role('admin'), (req, res) => {
+    const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!e) throw new HttpError(404, 'Fiche introuvable');
+    const accounts = q.all("SELECT id, role FROM users WHERE employee_id = ?", e.id);
+    const mem = q.all("SELECT user_id, role FROM memberships WHERE employee_id = ? AND company_id = ?", e.id, req.user.company_id);
+    if (![...accounts, ...mem].some((x) => ['admin', 'manager'].includes(x.role))) throw bad("Cette fiche n'est pas reliée à un compte d'administration");
+    if ([...accounts, ...mem].some((x) => x.role === 'employee')) throw bad('Cette fiche est aussi le compte salarié de quelqu\'un : utilisez « Fusionner »');
+    const used = ['payslips', 'documents', 'punches', 'leave_requests', 'employee_records', 'contracts', 'sick_leaves', 'expense_claims'].some((t) => { try { return q.get(`SELECT 1 FROM ${t} WHERE employee_id = ? LIMIT 1`, e.id); } catch { return false; } });
+    db.exec('BEGIN');
+    try {
+      q.run("UPDATE users SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", e.id);
+      q.run("UPDATE memberships SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", e.id);
+      if (used) q.run('UPDATE employees SET hors_effectif = 1, active = 0 WHERE id = ?', e.id);
+      else {
+        for (const [t, c] of refs()) if (t !== 'employees') q.run(`DELETE FROM "${t}" WHERE "${c}" = ?`, e.id);
+        q.run('UPDATE employees SET manager_id = NULL WHERE manager_id = ?', e.id);
+        q.run('DELETE FROM employees WHERE id = ?', e.id);
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'employee.retirer_admin', { id: e.id, kept: used });
+    res.json({ ok: true, removed: !used });
+  });
+
   app.post('/api/employees/fusion', auth, role('admin'), (req, res) => {
     const keep = Number(req.body?.keep_id), drop = Number(req.body?.drop_id);
     if (!keep || !drop || keep === drop) throw bad('Choisissez la fiche à garder et celle à retirer');
