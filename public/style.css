@@ -978,3 +978,14 @@ button.linklike { background: none; border: 0; color: var(--bordeaux); padding: 
 .nav-grp.open > .nav-grp-btn .nbadge { display: none; }
 @media (min-width: 1024px) { #nav .nav-grp-items a { padding: 7px 10px; font-size: .95em; } }
 :root[data-theme="dark"] .nav-grp-btn { color: #d6cbc5; }
+/* Organigramme : zoom et plein écran */
+.orgtools { justify-content: flex-end; gap: 6px; margin: 4px 0 8px; }
+.orgzoom { zoom: var(--orgz, 1); }
+.orgstage.org-full { position: fixed; inset: 0; z-index: 60; background: var(--bg, #f4f1ee); overflow: auto; padding: 14px 18px; }
+.orgstage.org-full .org-editor { grid-template-columns: 340px 1fr; }
+.orgstage.org-full .org-todo { max-height: calc(100vh - 90px); }
+body.noscroll { overflow: hidden; }
+.org-wrap { overflow: auto; }
+.org-todo-item .row { flex-wrap: wrap; }
+.org-todo-item select { max-width: 100%; min-width: 0; width: 100%; }
+#oofficial canvas { max-width: 100%; height: auto; }

@@ -496,7 +496,24 @@ function register(app, ctx) {
   app.get('/api/orgchart-layout', auth, (req, res) => {
     const c = company(req.user.company_id);
     let structures = {}; try { structures = JSON.parse(c.org_structures || '{}'); } catch { /* vide */ }
-    res.json({ structures, sites: q.all('SELECT id, name, siret FROM sites WHERE company_id = ? ORDER BY name', c.id), company_siret: c.siret || null });
+    res.json({ structures, sites: q.all('SELECT id, name, siret FROM sites WHERE company_id = ? ORDER BY name', c.id), company_siret: c.siret || null, views: orgViews(c) });
+  });
+  /** Vues de l'organigramme montrées à l'équipe, et vue par défaut (choix de l'administrateur). */
+  const ORG_VIEWS = ['officiel', 'tree', 'grid', 'etab'];
+  try { q.run('ALTER TABLE companies ADD COLUMN org_views TEXT'); } catch { /* déjà présente */ }
+  function orgViews(c) {
+    let v = {}; try { v = JSON.parse(c.org_views || '{}'); } catch { v = {}; }
+    const visible = (Array.isArray(v.visible) ? v.visible : ORG_VIEWS).filter((x) => ORG_VIEWS.includes(x) && (x !== 'officiel' || c.orgchart_key));
+    const list = visible.length ? visible : ['tree'];
+    return { visible: list, default: list.includes(v.default) ? v.default : list[0] };
+  }
+  app.put('/api/orgchart-views', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const visible = (Array.isArray(b.visible) ? b.visible : []).filter((x) => ORG_VIEWS.includes(x));
+    if (!visible.length) throw bad('Gardez au moins une vue visible');
+    q.run('UPDATE companies SET org_views = ? WHERE id = ?', JSON.stringify({ visible, default: visible.includes(b.default) ? b.default : visible[0] }), req.user.company_id);
+    audit(req, 'orgchart.views', { visible });
+    res.json(orgViews(company(req.user.company_id)));
   });
   app.put('/api/orgchart-layout', auth, role('admin'), (req, res) => {
     const b = (req.body || {}).structures || {};

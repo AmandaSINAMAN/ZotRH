@@ -1747,9 +1747,15 @@ function orgEtab(all, layout, edit) {
 }
 
 const LV_ORDER = { direction: 0, responsable: 1, referent: 2, salarie: 3 };
+const OV_LABEL = { officiel: 'Organigramme officiel', tree: 'Hiérarchie', grid: 'Services × sites', etab: 'Par établissement' };
+let ORG_ZOOM = 1;
 async function viewOrg(v) {
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [nodes, layout] = await Promise.all([api('GET', '/api/orgchart'), api('GET', '/api/orgchart-layout')]);
+  // Vues proposées : toutes pour l'administrateur (les masquées sont signalées), celles choisies pour l'équipe
+  const views = (admin ? ['officiel', 'tree', 'grid', 'etab'] : layout.views.visible).filter((k) => k !== 'officiel' || ME.company.orgchart_file);
+  if (!views.includes(ORG_VIEW)) ORG_VIEW = views.includes(layout.views.default) ? layout.views.default : views[0];
+  if (ORG_VIEW === 'officiel' && ORG_EDIT) ORG_EDIT = false;
   const me = nodes.find((n) => n.id === ME.employee?.id);
   const kids = (id) => nodes.filter((n) => n.manager_id === id);
   const edit = admin && ORG_EDIT;
@@ -1765,10 +1771,13 @@ async function viewOrg(v) {
   const pb = me ? photoBlock(`${me.first_name} ${me.last_name}`, () => viewOrg(v)) : null;
   v.innerHTML = `<h1>Organigramme</h1>
     <div class="card row" style="justify-content:space-between"><span class="muted small">${nodes.length} personne(s) en poste. ${admin ? 'Les recrutements apparaissent dès la création de la fiche, les départs disparaissent à la sortie.' : ''}</span>
-      <span class="row"><div class="seg"><button type="button" class="small ${ORG_VIEW === 'grid' ? '' : 'ghost'}" data-ov="grid">Services × sites</button><button type="button" class="small ${ORG_VIEW === 'etab' ? '' : 'ghost'}" data-ov="etab">Par établissement</button><button type="button" class="small ${ORG_VIEW === 'tree' ? '' : 'ghost'}" data-ov="tree">Hiérarchie</button></div>
+      <span class="row"><div class="seg">${views.map((k) => `<button type="button" class="small ${ORG_VIEW === k ? '' : 'ghost'}" data-ov="${k}">${OV_LABEL[k]}${admin && !layout.views.visible.includes(k) ? ' <small>(masqué)</small>' : ''}</button>`).join('')}</div>${admin ? '<button type="button" class="ghost small" id="oviews">Vues visibles…</button>' : ''}
       ${admin ? `<button class="${edit ? '' : 'ghost'}" id="oedit">${edit ? 'Terminer la modification' : 'Modifier l\'organigramme'}</button>` : ''}
-      ${ME.company.orgchart_file ? '<button class="ghost" id="ofile">Organigramme officiel</button>' : ''}<button class="ghost" id="dl">Télécharger (PDF)</button></span></div>
-    ${ORG_VIEW === 'etab' ? `<div class="card">${orgEtab(nodes, layout, edit)}</div>` : ORG_VIEW === 'grid' ? `${edit ? '<div class="alert info">Cliquez sur une carte pour changer le service, le site, le niveau (responsable, référent, salarié) ou le poste de la personne.</div>' : ''}
+<button class="ghost" id="dl">Télécharger (PDF)</button></span></div>
+    <div id="orgstage" class="orgstage"><div class="orgtools row"><button type="button" class="ghost small" data-oz="-1" title="Réduire">−</button><span class="small muted" id="ozlbl">${Math.round(ORG_ZOOM * 100)} %</span><button type="button" class="ghost small" data-oz="1" title="Agrandir">+</button><button type="button" class="ghost small" data-oz="0">Taille normale</button><button type="button" class="ghost small" id="ofull">Plein écran</button></div>
+    <div class="orgzoom" style="--orgz:${ORG_ZOOM}">
+    ${ORG_VIEW === 'officiel' ? '<div class="card"><div id="oofficial" class="muted small">Chargement de l\'organigramme officiel…</div></div>' : ''}
+    ${ORG_VIEW === 'officiel' ? '' : ORG_VIEW === 'etab' ? `<div class="card">${orgEtab(nodes, layout, edit)}</div>` : ORG_VIEW === 'grid' ? `${edit ? '<div class="alert info">Cliquez sur une carte pour changer le service, le site, le niveau (responsable, référent, salarié) ou le poste de la personne.</div>' : ''}
       <div class="card">${nodes.length ? orgGrid(nodes, layout, edit) : '<p class="muted">Aucun salarié</p>'}</div>
       ${edit ? `<div class="card"><details><summary><strong>Regrouper les services par structure</strong> <small class="muted">ex. Service commercial → Centre de formation d'apprentis</small></summary>
         <form id="ostf" class="grid">${[...new Set(nodes.map((n) => n.department).filter(Boolean))].sort().map((s) => `<label>${esc(s)}<input name="${esc(s)}" value="${esc(layout.structures[s] || '')}" placeholder="Structure (facultatif)" data-allow-empty="1"></label>`).join('') || '<p class="muted small">Renseignez d\'abord le service de chaque personne.</p>'}
@@ -1783,6 +1792,7 @@ async function viewOrg(v) {
         ${!edit && unplaced.length ? `<div class="org-unplaced"><small class="muted">Pas encore rattaché(e)s (${unplaced.length})</small><div class="org-leaves">${unplaced.map(box).join('')}</div></div>` : ''}
         <div class="og-legend"><span><i class="lvl-direction"></i>Direction</span><span><i class="lvl-responsable"></i>Responsable</span><span><i class="lvl-referent"></i>Référent(e)</span><span><i class="lvl-salarie"></i>Salarié(e)</span></div></div>
     </div>`}
+    </div></div>
     ${edit ? `<div class="card"><h2>Règles de rattachement</h2>
       <p class="small">ZotRH peut rattacher chacun automatiquement d'après son <strong>niveau</strong>, son <strong>service</strong> et son <strong>site</strong> :</p>
       <ul class="small"><li>un salarié dépend du référent de son service sur son site, sinon du responsable de son service (celui de son site d'abord) ;</li>
@@ -1802,6 +1812,39 @@ async function viewOrg(v) {
 
       <div><button type="submit">Enregistrer</button></div></form></div>` : ''}`;
   $('#dl').addEventListener('click', () => download('/api/orgchart.pdf', 'organigramme.pdf'));
+  // Organigramme officiel affiché dans la page (PDF ou image), à la taille de l'écran
+  if (ORG_VIEW === 'officiel' && $('#oofficial')) (async () => {
+    const box = $('#oofficial');
+    try {
+      const r = await fetch('/api/orgchart/file'); if (!r.ok) throw new Error((await r.json()).error);
+      const blob = await r.blob();
+      if (/pdf/.test(blob.type)) { box.innerHTML = ''; box.classList.remove('muted', 'small'); await renderPdfInto(box, blob, 'Organigramme'); }
+      else box.innerHTML = `<img src="${URL.createObjectURL(blob)}" alt="Organigramme officiel" style="max-width:100%;display:block;margin:auto">`;
+    } catch (e) { box.textContent = e.message; }
+  })();
+  // Zoom et plein écran
+  const applyZoom = () => { const z = v.querySelector('.orgzoom'); if (z) z.style.setProperty('--orgz', ORG_ZOOM); const l = $('#ozlbl'); if (l) l.textContent = `${Math.round(ORG_ZOOM * 100)} %`; };
+  v.querySelectorAll('[data-oz]').forEach((b) => b.addEventListener('click', () => { const d = Number(b.dataset.oz); ORG_ZOOM = d === 0 ? 1 : Math.min(2.5, Math.max(0.4, Math.round((ORG_ZOOM + d * 0.15) * 100) / 100)); applyZoom(); }));
+  $('#ofull')?.addEventListener('click', () => {
+    const st = $('#orgstage'), on = !st.classList.contains('org-full');
+    st.classList.toggle('org-full', on); $('#ofull').textContent = on ? 'Fermer le plein écran' : 'Plein écran';
+    document.body.classList.toggle('noscroll', on);
+  });
+  $('#oviews')?.addEventListener('click', () => {
+    const box = document.createElement('div'); box.className = 'overlay';
+    const all = ['officiel', 'tree', 'grid', 'etab'].filter((k) => k !== 'officiel' || ME.company.orgchart_file);
+    box.innerHTML = `<div class="card dialog"><h2>Vues de l'organigramme</h2><p class="small muted">Choisissez ce que voit l'équipe. Les vues masquées restent accessibles aux administrateurs pour travailler.</p>
+      ${all.map((k) => `<label class="row small" style="gap:6px"><input type="checkbox" data-vv="${k}" ${layout.views.visible.includes(k) ? 'checked' : ''} style="width:auto"> ${OV_LABEL[k]}</label>`).join('')}
+      <label>Vue affichée en premier<select id="ovdef">${all.map((k) => `<option value="${k}" ${layout.views.default === k ? 'selected' : ''}>${OV_LABEL[k]}</option>`).join('')}</select></label>
+      ${ME.company.orgchart_file ? '' : '<p class="small muted">Pour proposer votre organigramme officiel, déposez-le d\'abord (bas de page : « Importer un organigramme existant »).</p>'}
+      <div class="row"><button type="button" id="ovsave">Enregistrer</button><button type="button" class="ghost" id="ovx">Annuler</button></div></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#ovx').addEventListener('click', () => box.remove());
+    box.querySelector('#ovsave').addEventListener('click', async () => {
+      const visible = [...box.querySelectorAll('[data-vv]:checked')].map((x) => x.dataset.vv);
+      try { await api('PUT', '/api/orgchart-views', { visible, default: box.querySelector('#ovdef').value }); box.remove(); toast('Vues enregistrées'); viewOrg(v); } catch (e) { toast(e.message); }
+    });
+  });
   $('#ofile')?.addEventListener('click', async () => {
     try { const r = await fetch('/api/orgchart/file'); if (!r.ok) throw new Error((await r.json()).error); window.open(URL.createObjectURL(await r.blob()), '_blank'); } catch (e) { toast(e.message); }
   });
@@ -1809,7 +1852,7 @@ async function viewOrg(v) {
   if ($('#mc')) onSubmit($('#mc'), async (d) => { await api('PUT', '/api/me/contact', d); toast('Coordonnées enregistrées'); viewOrg(v); });
   v.querySelectorAll('[data-ov]').forEach((b) => b.addEventListener('click', () => { ORG_VIEW = b.dataset.ov; try { localStorage.setItem('zotrh-org-view', ORG_VIEW); } catch { /* */ } viewOrg(v); }));
   if (!admin) return;
-  $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; viewOrg(v); });
+  $('#oedit').addEventListener('click', () => { ORG_EDIT = !ORG_EDIT; if (ORG_EDIT && ORG_VIEW === 'officiel') ORG_VIEW = 'tree'; viewOrg(v); });
   $('#oauto')?.addEventListener('click', async () => {
     const r = await api('POST', '/api/orgchart/auto', {});
     $('#oautores').innerHTML = r.changes.length ? `<div class="table-wrap"><table><thead><tr><th>Personne</th><th>Dépend aujourd'hui de</th><th>Dépendra de</th></tr></thead><tbody>
