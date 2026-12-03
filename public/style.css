@@ -1552,3 +1552,12 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .vf-item > div:first-child { flex: 1 1 280px; min-width: 0; }
 .vf-act { gap: 6px; flex-wrap: wrap; align-items: center; }
 .vf-act select, .vf-act input { width: auto; max-width: 220px; }
+
+/* Catalogue détaillé */
+.fb-det ul { margin: 0 0 6px; padding-left: 1.2em; line-height: 1.5; font-size: clamp(.8rem, 1.2vw, .95rem); }
+.fb-det h3 { color: #7a1f33; font-size: clamp(.95rem, 1.5vw, 1.1rem) !important; margin-top: 4px !important; }
+.fb-det ul.gains, .guide-det ul.gains { list-style: none; padding-left: 0; }
+.fb-det ul.gains li::before, .guide-det ul.gains li::before { content: "✓"; color: #2f7a4b; font-weight: 700; margin-right: 8px; }
+.guide-det { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 4px 20px; margin-top: 6px; font-size: .9rem; }
+.guide-det em { font-style: normal; font-weight: 600; font-size: .82rem; color: var(--muted); }
+.guide-det ul { margin: 2px 0 6px; padding-left: 1.1em; }
