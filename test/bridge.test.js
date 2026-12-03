@@ -56,9 +56,17 @@ test('banque connectée : choix de la banque, paiement groupé, suivi du statut'
   assert.equal(r.data.provider.name, 'Demo bank');
 
   r = await call('POST', '/api/payroll/2026-11/bank-payment', {});
+  assert.equal(r.status, 401, 'mot de passe redemandé avant tout virement');
+  r = await call('POST', '/api/payroll/2026-11/bank-payment', { password: 'Zt-essai-2026!' });
   assert.equal(r.status, 400, 'aucun net à payer');
   await call('PUT', '/api/payroll/2026-11', { items: [{ employee_id: e.id, net: '1500,50' }] });
-  r = await call('POST', '/api/payroll/2026-11/bank-payment', { executionDate: '2026-11-30' });
+  r = await call('POST', '/api/payroll/2026-11/bank-payment', { executionDate: '2026-11-30', password: 'Zt-essai-2026!' });
+  assert.equal(r.status, 400, 'RIB nouveau : à confirmer auprès du salarié');
+  assert.match(r.data.error, /Léa Hoarau/);
+  r = await call('GET', '/api/payroll/2026-11/controle');
+  assert.equal(r.data.to_confirm.length, 1);
+  await call('POST', `/api/employees/${e.id}/iban-confirme`, { how: 'appel' });
+  r = await call('POST', '/api/payroll/2026-11/bank-payment', { executionDate: '2026-11-30', password: 'Zt-essai-2026!' });
   assert.equal(r.status, 201);
   assert.equal(r.data.consent_url, 'https://bank.example/consent/pr_123');
   const sent = JSON.parse(fb.calls.find((c) => c.init.method === 'POST').init.body);
@@ -68,7 +76,7 @@ test('banque connectée : choix de la banque, paiement groupé, suivi du statut'
   assert.equal(sent.transactions[0].execution_date, '2026-11-30');
   assert.match(sent.callback_url, /\/bridge\/retour$/);
 
-  r = await call('POST', '/api/payroll/2026-11/bank-payment', {});
+  r = await call('POST', '/api/payroll/2026-11/bank-payment', { password: 'Zt-essai-2026!' });
   assert.equal(r.status, 400, 'pas de double paiement des salaires du même mois');
 
   r = await call('GET', '/api/payroll/2026-11/bank-payments');

@@ -1565,3 +1565,16 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .fb-story p { font-size: clamp(.8rem, 1.2vw, .95rem); line-height: 1.5; margin: 0 0 4px; }
 .guide-story .lead { font-style: italic; }
 .guide-story h3 { margin: 14px 0 4px; color: #7a1f33; }
+.fb-cat { gap: 6px; padding: 6% 7% 8%; overflow-y: auto; }
+.fb-cat h2 { font-size: clamp(1rem, 1.9vw, 1.35rem); color: #7a1f33; }
+.fb-fn { border-top: 1px solid #eadfd5; padding-top: 6px; }
+.fb-fn h3 { font-size: clamp(.9rem, 1.45vw, 1.05rem) !important; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.fb-fn h3 .fb-open { font-size: .72rem; font-weight: 500; white-space: nowrap; }
+.fb-fn > p { font-size: clamp(.74rem, 1.1vw, .86rem) !important; color: #6b5e57; margin: 1px 0 3px !important; }
+.fb-cols em { display: block; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: #8a6d5a; font-style: normal; margin-top: 2px; }
+.fb-cols ul { margin: 0; padding-left: 1.1em; font-size: clamp(.72rem, 1.05vw, .84rem); line-height: 1.38; }
+.fb-cols ul.gains { list-style: none; padding-left: 0; }
+.fb-cols ul.gains li::before { content: "✓"; color: #2f7a4b; font-weight: 700; margin-right: 6px; }
+.fb-story { gap: 6px; }
+.fb-story p { font-size: clamp(.76rem, 1.12vw, .9rem) !important; line-height: 1.42 !important; }
+.fb-story h3 { margin: 6px 0 1px !important; }

@@ -109,11 +109,19 @@ test('parcours complet : entreprise, site, salarié, badgeage, congés, variable
   // Virement des salaires
   r = await admin('PUT', '/api/payroll/2026-11', { items: [{ employee_id: empId, net: '1520,45' }] });
   assert.equal(r.status, 200);
+  const pw = { executionDate: '2026-11-30', password: 'Zt-essai-2026!' };
   r = await admin('POST', '/api/payroll/2026-11/sepa', { executionDate: '2026-11-30' });
+  assert.equal(r.status, 401, 'mot de passe redemandé');
+  r = await admin('POST', '/api/payroll/2026-11/sepa', pw);
+  assert.equal(r.status, 400, 'RIB nouveau à confirmer');
+  await admin('POST', `/api/employees/${empId}/iban-confirme`, {});
+  r = await admin('POST', '/api/payroll/2026-11/sepa', pw);
+  assert.equal(r.status, 400, 'compte de l\'entreprise modifié récemment : case de vérification');
+  r = await admin('POST', '/api/payroll/2026-11/sepa', { ...pw, reviewed: true });
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('x-transfer-total'), '1520.45');
   assert.match(r.data, /pain\.001\.001\.03/);
-  r = await emp('POST', '/api/payroll/2026-11/sepa', { executionDate: '2026-11-30' });
+  r = await emp('POST', '/api/payroll/2026-11/sepa', { ...pw, reviewed: true });
   assert.equal(r.status, 403, 'virement réservé à l’administrateur');
 });
 

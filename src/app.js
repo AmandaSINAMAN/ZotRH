@@ -371,7 +371,16 @@ function createApp(db, opts = {}) {
     let ibanEnc = c.iban_enc;
     if (b.iban) {
       if (!isValidIban(b.iban)) throw bad('IBAN invalide');
-      ibanEnc = encrypt(normalizeIban(b.iban));
+      const before = c.iban_enc ? decrypt(c.iban_enc) : null, after = normalizeIban(b.iban);
+      if (before !== after) {
+        ibanEnc = encrypt(after);
+        q.run("UPDATE companies SET iban_changed_at = datetime('now') WHERE id = ?", c.id);
+        audit(req, 'company.iban_change', { avant: before ? maskIban(before) : null, apres: maskIban(after) });
+        for (const to of adminEmails(c.id)) {
+          mail.send(c.id, { to, subject: 'Compte bancaire de l\'entreprise modifié', title: 'Compte bancaire de l\'entreprise modifié', category: 'securite', force: true,
+            lines: [`Le compte qui paie les salaires a été modifié par ${whoIs(req)}, le ${nowRe()} (nouveau compte : ${maskIban(after)}).`, 'Si vous n\'êtes pas à l\'origine de ce changement, vérifiez-le sans attendre.'] }).catch(() => {});
+        }
+      }
     }
     if (b.bic && !isValidBic(b.bic)) throw bad('BIC invalide');
     if (b.geoloc_mode && !['required', 'optional', 'off'].includes(b.geoloc_mode)) throw bad('Mode de géolocalisation inconnu');
@@ -627,6 +636,42 @@ function createApp(db, opts = {}) {
     res.json(rows.map((e) => publicEmployee(e, req.user.role === 'admin')));
   });
 
+  // ---------- Protection des RIB (fraude au changement de coordonnées bancaires) ----------
+  // Tout changement de RIB est daté, tracé, signalé par e-mail aux administrateurs (et au salarié),
+  // et doit être confirmé auprès du salarié avant le prochain virement.
+  const adminEmails = (companyId) => [...new Set([
+    ...q.all("SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = ? AND m.role = 'admin'", companyId).map((x) => x.email),
+    ...q.all("SELECT email FROM users WHERE company_id = ? AND role = 'admin'", companyId).map((x) => x.email),
+  ].filter(Boolean).map((x) => x.toLowerCase()))];
+  const whoIs = (req) => { const e = req.user.employee_id ? q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id) : null; return e ? `${e.first_name} ${e.last_name}` : req.user.email; };
+  const nowRe = () => new Date().toLocaleString('fr-FR', { timeZone: 'Indian/Reunion', dateStyle: 'long', timeStyle: 'short' });
+  function ibanChanged(req, empId, oldIban, newIban) {
+    if ((oldIban || null) === (newIban || null)) return;
+    q.run("UPDATE employees SET iban_changed_at = datetime('now'), iban_changed_by = ?, iban_checked_at = NULL WHERE id = ?", req.user.id, empId);
+    const e = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', empId);
+    audit(req, 'employee.iban_change', { id: empId, avant: oldIban ? maskIban(oldIban) : null, apres: newIban ? maskIban(newIban) : null });
+    const who = whoIs(req), name = `${e.first_name} ${e.last_name}`;
+    for (const to of adminEmails(req.user.company_id)) {
+      mail.send(req.user.company_id, { to, subject: `RIB modifié : ${name}`, title: 'Coordonnées bancaires modifiées', category: 'securite', force: true,
+        lines: [`Le RIB de ${name} a été ${oldIban ? 'modifié' : 'ajouté'} par ${who}, le ${nowRe()}.`, `Nouveau compte : ${newIban ? maskIban(newIban) : 'supprimé'}.`,
+          'Avant le prochain virement, confirmez ce changement directement auprès du salarié (de vive voix ou au numéro que vous connaissez déjà, jamais à un numéro donné dans un e-mail).',
+          'Si vous n\'êtes pas à l\'origine de ce changement, vérifiez-le sans attendre : la fraude au changement de RIB est fréquente.'] }).catch(() => {});
+    }
+    const u = q.get('SELECT email FROM users WHERE employee_id = ? AND company_id = ?', empId, req.user.company_id);
+    if (u && oldIban) {
+      mail.send(req.user.company_id, { to: u.email, subject: 'Votre RIB a été modifié dans ZotRH', title: 'Vos coordonnées bancaires ont changé', category: 'securite', force: true,
+        lines: [`Bonjour ${e.first_name},`, `Le compte sur lequel votre salaire est versé a été modifié le ${nowRe()} (nouveau compte : ${newIban ? maskIban(newIban) : 'supprimé'}).`,
+          'Si vous êtes à l\'origine de cette demande, il n\'y a rien à faire.', 'Sinon, prévenez immédiatement votre service RH.'] }).catch(() => {});
+    }
+  }
+  app.post('/api/employees/:id/iban-confirme', auth, role('admin'), (req, res) => {
+    const cur = ownEmployee(req, req.params.id);
+    if (!cur.iban_enc) throw bad('Aucun RIB enregistré');
+    q.run("UPDATE employees SET iban_checked_at = datetime('now') WHERE id = ?", cur.id);
+    audit(req, 'employee.iban_confirm', { id: cur.id, iban: maskIban(decrypt(cur.iban_enc)), how: String((req.body || {}).how || '').slice(0, 100) });
+    res.json({ ok: true });
+  });
+
   app.post('/api/employees', auth, role('admin'), (req, res) => {
     const e = validateEmployee(req.body || {}, { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter' });
     if (e.site_id && !q.get('SELECT 1 FROM sites WHERE id=? AND company_id=?', e.site_id, req.user.company_id)) throw bad('Site inconnu');
@@ -642,6 +687,7 @@ function createApp(db, opts = {}) {
     checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, 'all',
     e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate), e.classification || null, e.base_salary_cents ?? null);
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
+    if (e.iban_enc) ibanChanged(req, Number(r.lastInsertRowid), null, decrypt(e.iban_enc));
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
   });
 
@@ -661,7 +707,8 @@ function createApp(db, opts = {}) {
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
     q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,
       e.cp_ref_days === '' || e.cp_ref_days == null ? null : Number(e.cp_ref_days), cur.id);
-    audit(req, 'employee.update', { id: cur.id, iban_changed: req.body.iban !== undefined });
+    audit(req, 'employee.update', { id: cur.id });
+    if (req.body.iban !== undefined) ibanChanged(req, cur.id, cur.iban_enc ? decrypt(cur.iban_enc) : null, e.iban_enc ? decrypt(e.iban_enc) : null);
     res.json(publicEmployee(ownEmployee(req, cur.id), true));
   });
 
@@ -1306,9 +1353,54 @@ function createApp(db, opts = {}) {
     } catch (err) { next(err); }
   });
 
+  /** Contrôles avant virement : RIB récemment modifiés, RIB partagés, écarts de net, compte de l'entreprise. */
+  function transferChecks(companyId, period) {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.iban_enc, e.iban_changed_at, e.iban_checked_at, p.net_cents
+      FROM payroll_nets p JOIN employees e ON e.id = p.employee_id WHERE p.company_id = ? AND p.period = ? AND p.net_cents > 0 ORDER BY e.last_name`, companyId, period);
+    const since = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+    const name = (r) => `${r.first_name} ${r.last_name}`;
+    const to_confirm = rows.filter((r) => r.iban_enc && r.iban_changed_at && r.iban_changed_at >= since && !(r.iban_checked_at && r.iban_checked_at >= r.iban_changed_at))
+      .map((r) => ({ employee_id: r.id, name: name(r), iban_masked: maskIban(decrypt(r.iban_enc)), changed_at: r.iban_changed_at }));
+    const byIban = {};
+    for (const r of rows) if (r.iban_enc) (byIban[decrypt(r.iban_enc)] ||= []).push(name(r));
+    const shared = Object.entries(byIban).filter(([, n]) => n.length > 1).map(([iban, names]) => ({ iban_masked: maskIban(iban), names }));
+    const prev = (() => { const [y, m] = period.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.toISOString().slice(0, 7); })();
+    const variations = [], mismatches = [];
+    for (const r of rows) {
+      const before = q.get('SELECT net_cents FROM payroll_nets WHERE employee_id = ? AND period = ?', r.id, prev)?.net_cents;
+      if (before > 0 && Math.abs(r.net_cents - before) > 15000 && Math.abs(r.net_cents - before) / before > 0.3) variations.push({ name: name(r), before, now: r.net_cents });
+      const slip = q.get("SELECT net_paid_cents FROM payslips WHERE employee_id = ? AND period = ? AND status = 'validated'", r.id, period)?.net_paid_cents;
+      if (slip != null && slip !== r.net_cents) mismatches.push({ name: name(r), bulletin: slip, virement: r.net_cents });
+    }
+    const company_iban_recent = Boolean(c.iban_changed_at && c.iban_changed_at >= since);
+    return { count: rows.length, total_cents: rows.reduce((t, r) => t + r.net_cents, 0), to_confirm, shared, variations, mismatches, company_iban_recent,
+      warnings: shared.length + variations.length + mismatches.length + (company_iban_recent ? 1 : 0) };
+  }
+  app.get('/api/payroll/:period/controle', auth, role('admin'), (req, res) => {
+    if (!isPeriod(req.params.period)) throw bad('Période invalide');
+    res.json(transferChecks(req.user.company_id, req.params.period));
+  });
+  /** Avant tout ordre de virement : mot de passe ressaisi, RIB modifiés confirmés, points signalés relus. */
+  function guardTransfer(req, period) {
+    const b = req.body || {};
+    if (!verifyPassword(String(b.password || ''), req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect : il est demandé avant chaque virement');
+    const ck = transferChecks(req.user.company_id, period);
+    if (ck.to_confirm.length) throw bad(`RIB modifié récemment, à confirmer auprès du salarié avant de payer : ${ck.to_confirm.map((x) => x.name).join(', ')}`);
+    if (ck.warnings && b.reviewed !== true) throw bad('Des points sont signalés dans le contrôle avant virement : relisez-les et cochez la case de vérification');
+    return ck;
+  }
+  function transferMail(req, what, ck, period) {
+    for (const to of adminEmails(req.user.company_id)) {
+      mail.send(req.user.company_id, { to, subject: `Virement des salaires ${period} préparé`, title: 'Virement des salaires préparé', category: 'securite', force: true,
+        lines: [`${what} pour ${ck.count} salarié(s), total ${(ck.total_cents / 100).toFixed(2).replace('.', ',')} €, par ${whoIs(req)} le ${nowRe()}.`, 'Si vous n\'êtes pas au courant, vérifiez avant que la banque ne l\'exécute.'] }).catch(() => {});
+    }
+  }
+
   app.post('/api/payroll/:period/sepa', auth, role('admin'), (req, res) => {
     const period = req.params.period;
     if (!isPeriod(period)) throw bad('Période invalide');
+    const ck = guardTransfer(req, period);
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const rows = q.all(`SELECT e.*, p.net_cents FROM payroll_nets p JOIN employees e ON e.id = p.employee_id
       WHERE p.company_id = ? AND p.period = ? AND p.net_cents > 0`, c.id, period);
@@ -1324,6 +1416,7 @@ function createApp(db, opts = {}) {
       executionDate: exec, label: `Salaire ${period}`, messageId: `ZOTRH-${c.id}-${period}-${Date.now()}`,
     });
     audit(req, 'payroll.sepa', { period, count, totalCents, executionDate: exec });
+    transferMail(req, 'Un fichier de virement SEPA a été généré', ck, period);
     res.set('Content-Type', 'application/xml; charset=utf-8')
       .set('Content-Disposition', `attachment; filename="virements-salaires-${period}.xml"`)
       .set('X-Transfer-Count', String(count)).set('X-Transfer-Total', (totalCents / 100).toFixed(2))
@@ -1935,6 +2028,7 @@ function createApp(db, opts = {}) {
       if (!isPeriod(period)) throw bad('Période invalide');
       const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
       if (!c.bank_provider_id) throw bad('Choisissez d’abord votre banque dans les paramètres');
+      const ck = guardTransfer(req, period);
       const exec = (req.body || {}).executionDate;
       if (exec && !isDate(exec)) throw bad("Date d'exécution invalide");
       const rows = q.all(`SELECT e.*, p.net_cents FROM payroll_nets p JOIN employees e ON e.id = p.employee_id
@@ -1956,6 +2050,7 @@ function createApp(db, opts = {}) {
       q.run(`INSERT INTO bank_payments (company_id, period, provider_id, bridge_id, status, count, total_cents, created_by)
         VALUES (?,?,?,?,?,?,?,?)`, c.id, period, c.bank_provider_id, String(pr.id), pr.status || 'CREA', rows.length, total, req.user.id);
       audit(req, 'bank.payment.create', { period, count: rows.length, total_cents: total, bridge_id: String(pr.id) });
+      transferMail(req, 'Un paiement des salaires a été préparé dans votre banque', ck, period);
       res.status(201).json({ consent_url: pr.consent_url, count: rows.length, total_cents: total });
     } catch (err) { next(err); }
   });

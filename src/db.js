@@ -749,6 +749,10 @@ function migrate(db) {
   add('employees', 'cp_ref_start', 'TEXT'); // reprise congés payés : début de la période de référence (ex. 2025-06-01)
   add('employees', 'cp_ref_gross_cents', 'INTEGER'); // brut de cette période (bulletins du cabinet)
   add('employees', 'cp_ref_days', 'REAL'); // jours de congés acquis sur cette période
+  add('employees', 'iban_changed_at', 'TEXT'); // changement de RIB : contrôle avant virement (fraude au changement de RIB)
+  add('employees', 'iban_changed_by', 'INTEGER');
+  add('employees', 'iban_checked_at', 'TEXT'); // RIB confirmé auprès du salarié (appel, rencontre)
+  add('companies', 'iban_changed_at', 'TEXT');
   add('users', 'totp_secret_enc', 'TEXT'); // double authentification : clé de l'application (chiffrée)
   add('users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
   add('users', 'totp_last_step', 'INTEGER');
