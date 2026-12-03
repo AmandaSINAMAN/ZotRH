@@ -127,3 +127,23 @@ test('coffre-fort : renommer un document (nom téléchargé, type, mois)', async
   const f = await call('GET', `/api/documents/${id}/file`);
   assert.match(decodeURIComponent(f.headers.get('content-disposition')), /Bulletin de paie juin 2026 - Léa HOARAU\.pdf/);
 });
+
+test("import : bulletins renommés « Paie mois année » d'après le nom du fichier", async (t) => {
+  const { periodInName, periodInText } = require('../src/routes/importer');
+  assert.equal(periodInName('Juillet 2026 - Quentin HIVANHOE'), '2026-07');
+  assert.equal(periodInName('Bulletin de paie - 04 - avril 2026 - Quentin'), '2026-04');
+  assert.equal(periodInText('Entrée le 01/09/2020 Période du 01/04/2026 au 30/04/2026'), '2026-04');
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', Cookie: cookie }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/employees', { first_name: 'Quentin', last_name: 'HIVANOHE', start_date: '2026-01-05' });
+  const r = await call('POST', `/api/import/fichier?filename=${encodeURIComponent('Juillet 2026 - Quentin HIVANHOE.pdf')}&path=${encodeURIComponent('STAGES/Quentin HIVANOHE/Bulletin de paie/Juillet 2026 - Quentin HIVANHOE.pdf')}`, null, Buffer.from('%PDF-1.4\n%x\n'));
+  assert.equal(r.data.stored, true, JSON.stringify(r.data)); assert.equal(r.data.kind, 'bulletin'); assert.equal(r.data.folder, 'Bulletin de paie');
+  const d = db.prepare('SELECT title, period, original_name FROM documents WHERE id = ?').get(r.data.document_id);
+  assert.deepEqual({ ...d }, { title: 'Paie juillet 2026', period: '2026-07', original_name: 'Paie juillet 2026.pdf' });
+  assert.equal((await call('POST', '/api/import/bulletins/renommer')).data.renamed, 0, 'déjà renommé');
+});

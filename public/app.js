@@ -3408,6 +3408,7 @@ async function bulkImportPanel(box, onDone) {
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
       <label class="ghost-file"><input type="file" id="bfiles" multiple hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
     <div id="bprog"></div><div id="bres"></div>
+    <div class="row small" style="margin:8px 0"><button type="button" class="ghost small" id="brenpaie">Renommer les bulletins déjà importés (« Paie mois année »)</button><span class="muted">Les bulletins sont renommés automatiquement à l'import, d'après le mois lu dans le nom du fichier ou dans le bulletin.</span></div>
     <details class="small danger-zone" id="breset"><summary><strong>Recommencer l'import</strong> <small class="muted">retirer les documents déjà importés</small></summary><div id="brbox"><p class="muted">Chargement…</p></div></details>
     <details class="small" id="bjour"><summary><strong>Journal des imports</strong> <small class="muted">ce qui a été rangé, ignoré ou refusé, fichier par fichier</small></summary><div id="bjbox"><p class="muted">Chargement…</p></div></details>
     <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
@@ -3541,6 +3542,11 @@ async function bulkImportPanel(box, onDone) {
       } catch (e) { toast(e.message); go.disabled = false; }
     });
   };
+  box.querySelector('#brenpaie').addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Lecture des bulletins…';
+    try { const r = await api('POST', '/api/import/bulletins/renommer'); toast(`${r.renamed} bulletin(s) renommé(s)${r.missing.length ? ` ; ${r.missing.length} sans mois lisible (à renommer à la main dans le coffre-fort)` : ''}`); } catch (e) { toast(e.message); }
+    ev.target.disabled = false; ev.target.textContent = 'Renommer les bulletins déjà importés (« Paie mois année »)';
+  });
   box.querySelector('#breset').addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
   box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
   box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));

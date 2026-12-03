@@ -51,6 +51,35 @@ function toDate(v) {
   return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
 const { splitFull: splitName, capFirst } = require('../lib/noms');
+const { decryptBuffer } = require('../lib/secret');
+
+// Mois d'un bulletin de paie, lu dans le nom du fichier ou du dossier, puis dans le texte du bulletin
+const MOIS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
+const MOIS_RE = '(janv(?:ier)?|f[eé]v(?:r(?:ier)?)?|mars|avr(?:il)?|mai|juin|juil(?:let)?|ao[uû]t?|sept(?:embre)?|oct(?:obre)?|nov(?:embre)?|d[eé]c(?:embre)?)';
+const monthNum = (w) => { const k = key(w).replace(/[^a-z]/g, ''); return k.length < 3 ? 0 : MOIS.findIndex((m) => m.startsWith(k) || k.startsWith(m)) + 1; };
+const pad = (n) => String(n).padStart(2, '0');
+/** « avril 2026 », « 04-2026 », « 2026-04 », « 202604 » dans un nom de fichier ou de dossier. */
+function periodInName(txt) {
+  const t = key(txt);
+  let m = new RegExp(`(?:^|[^a-z])${MOIS_RE}[\\s._-]*(20\\d{2})(?!\\d)`).exec(t);
+  if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
+  m = /(?:^|\D)(20\d{2})[\s._-]?(0[1-9]|1[0-2])(?!\d)/.exec(t); if (m) return `${m[1]}-${m[2]}`;
+  m = /(?:^|\D)(0[1-9]|1[0-2])[\s._/-](20\d{2})(?!\d)/.exec(t); if (m) return `${m[2]}-${m[1]}`;
+  return null;
+}
+/** Dans le bulletin : « Période du 01/04/2026 au 30/04/2026 », « Période : avril 2026 », « Paie d'avril 2026 ». */
+function periodInText(txt) {
+  const t = key(txt).replace(/\s+/g, ' ');
+  let m = /p[eé]riode[^0-9a-z]{0,20}(?:du\s*)?(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})/.exec(t);
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[3]}-${pad(m[2])}`;
+  m = new RegExp(`(?:p[eé]riode|paie|mois|bulletin)[^0-9]{0,30}?${MOIS_RE}[\\s._-]*(20\\d{2})`).exec(t);
+  if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
+  m = new RegExp(`(?:^|[^a-z])${MOIS_RE}\\s+(20\\d{2})(?!\\d)`).exec(t);
+  if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
+  return null;
+}
+const paieTitle = (period) => `Paie ${MOIS_FR[Number(period.slice(5)) - 1]} ${period.slice(0, 4)}`;
+const MOIS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const contractOf = (s) => { const k = key(s); return k.startsWith('apprenti') ? 'APPRENTISSAGE' : k.startsWith('cdd') ? 'CDD' : k.startsWith('stag') ? 'STAGE' : k.startsWith('cdi') ? 'CDI' : null; };
 const okStatus = (s) => { const k = key(s); if (!k) return null; if (k.startsWith('ok') || k === 'oui' || k.startsWith('a deja')) return 'ok'; if (k.startsWith('refus') || k === 'non') return 'refus'; return 'a_discuter'; };
 
@@ -443,14 +472,18 @@ function register(app, ctx) {
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
       const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
-      const pm = /(20\d{2})[\s-]?(0[1-9]|1[0-2])(?!\d)/.exec(low);
+      // Mois : nom du fichier, puis dossiers, puis contenu (bulletins)
+      let period = periodInName(clean) || periodInName(dirs.slice(depth + 1).join(' '));
+      if (!period && kind === 'bulletin' && text) period = periodInText(text);
       // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
       const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
       // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
       const original = filename.normalize('NFC');
-      const title = original.replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 200) || 'Document importé';
-      const id = storeDocument(req, emp.id, kind, pm ? `${pm[1]}-${pm[2]}` : null, title, buf, { notify: false }); // reprise d'historique : pas de notification
-      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, original.slice(0, 250), id);
+      // Bulletin de paie dont le mois est connu : renommé « Paie avril 2026 » (le nom d'origine reste dans le journal)
+      const ext = (/\.([a-z0-9]{2,5})$/i.exec(original) || [])[1];
+      const title = kind === 'bulletin' && period ? paieTitle(period) : (original.replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 200) || 'Document importé');
+      const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
+      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
       // Informations lues dans le contenu : classification, formation SST, entretien professionnel
       const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
@@ -529,6 +562,28 @@ function register(app, ctx) {
     res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
 
+  /** Bulletins déjà dans le coffre-fort sans mois ou mal nommés : mois retrouvé (nom, dossier, contenu) et renommés « Paie mois année ». */
+  async function renameBulletins(companyId) {
+    const docs = q.all("SELECT id, title, original_name, folder, period, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %') AND COALESCE(imported, 0) = 1", companyId);
+    let renamed = 0; const missing = [];
+    for (const d of docs) {
+      let period = d.period || periodInName(String(d.original_name || d.title || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+      if (!period && (d.mime || 'application/pdf') === 'application/pdf') {
+        try { const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); period = periodInText(await textOf(buf, 'application/pdf')); } catch { /* fichier illisible */ }
+      }
+      if (!period) { missing.push(d.original_name || d.title); continue; }
+      const title = paieTitle(period), ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || 'pdf';
+      q.run('UPDATE documents SET period = ?, title = ?, original_name = ? WHERE id = ?', period, title, `${title}.${ext}`, d.id);
+      renamed++;
+    }
+    return { renamed, missing };
+  }
+  // Au démarrage : bulletins déjà importés renommés automatiquement (en arrière-plan)
+  setTimeout(async () => { try { for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin' AND COALESCE(imported, 0) = 1 AND (period IS NULL OR title NOT LIKE 'Paie %')")) await renameBulletins(c.company_id); } catch { /* base fermée */ } }, 4000).unref();
+  app.post('/api/import/bulletins/renommer', auth, role('admin'), async (req, res, next) => {
+    try { const r = await renameBulletins(req.user.company_id); audit(req, 'import.bulletins_renommes', { renamed: r.renamed, missing: r.missing.length }); res.json(r); } catch (err) { next(err); }
+  });
+
   /** Fiche créée depuis l'import : stagiaire (en cours ou terminé), ancien salarié, salarié actuel. */
   app.post('/api/import/fiche', auth, role('admin'), (req, res) => {
     const b = req.body || {};
@@ -592,4 +647,4 @@ function zipName(bytes) {
   return out;
 }
 
-module.exports = { register, splitName, toDate, zipName };
+module.exports = { register, splitName, toDate, zipName, periodInName, periodInText };
