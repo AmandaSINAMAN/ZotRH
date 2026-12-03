@@ -1526,3 +1526,21 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .fb-back p { max-width: 34ch; line-height: 1.5; opacity: .92; margin: 0; }
 @media (max-width: 820px) { .fb-nav { display: none; } .fb-in { padding: 8% 7% 11%; } }
 @media (prefers-reduced-motion: reduce) { .fb-leaf { transition: none; } }
+
+/* Scanner un justificatif */
+.scan-btn { margin: 6px 0 0 8px; }
+.scan-dlg { border: 0; border-radius: 18px; padding: 20px; width: min(94vw, 520px); background: var(--surface); color: var(--text); }
+.scan-dlg::backdrop { background: rgba(20,12,12,.5); }
+.scan-pages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0; }
+.scan-pages figure { margin: 0; display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.scan-pages img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+
+/* RGPD : démarches restantes */
+.rg-todo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; align-items: start; margin: 8px 0 16px; }
+.rg-step { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.rg-step:empty { display: none; }
+.rg-step h2 { font-size: 1rem; margin: 0; }
+.rg-form { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.rg-check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.rg-check input { width: 20px !important; height: 20px; margin-top: 2px; flex: none; }
+.rg-check span { display: flex; flex-direction: column; gap: 2px; }

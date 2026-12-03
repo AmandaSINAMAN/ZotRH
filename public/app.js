@@ -700,7 +700,7 @@ async function twoFaCard(box) {
       <div class="row"><button type="button" class="ghost" id="tfnew">Nouveaux codes de secours</button>${st.required ? '' : '<button type="button" class="ghost" id="tfoff">Désactiver</button>'}</div>`
     : `<p class="small">Protégez l'accès aux salaires, IBAN et données des salariés : en plus du mot de passe, un code à 6 chiffres de votre téléphone est demandé à la connexion. Gratuit, sans SMS.</p>
       <button type="button" id="tfon">Activer la double authentification</button>`}
-    ${admin ? `<label class="row small" style="margin-top:12px"><input type="checkbox" id="tfpol" ${ME.company.require_2fa ? 'checked' : ''} style="width:auto"> Obligatoire pour tous les administrateurs de l'entreprise (recommandé)</label>` : ''}`;
+    ${admin ? `<label class="rg-check small" style="margin-top:12px"><input type="checkbox" id="tfpol" ${ME.company.require_2fa ? 'checked' : ''}><span>Obligatoire pour tous les administrateurs de l'entreprise (recommandé)</span></label>` : ''}`;
   box.querySelector('#tfon')?.addEventListener('click', () => twoFaSetup(box, () => twoFaCard(box)).catch((e) => toast(e.message)));
   box.querySelector('#tfnew')?.addEventListener('click', async () => {
     const code = prompt("Code à 6 chiffres de votre application d'authentification :"); if (!code) return;
@@ -4021,10 +4021,16 @@ async function viewRgpd(v) {
       '<strong>En cas de fuite ou de perte de données</strong> (ordinateur volé, e-mail envoyé à la mauvaise personne…), notez-la dans le registre des violations ; si elle présente un risque pour les personnes, déclarez-la à la CNIL sous 72 heures.'])}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Êtes-vous dans les règles ? ${done}/${d.checks.length}</h2><span class="row"><a class="btnlike ghost small" href="/api/rgpd/registre.xlsx">Registre des traitements (Excel)</a><a class="btnlike ghost small" href="#/modeles">Note d'information (galerie)</a></span></div>
       ${d.checks.map((c) => `<div class="absent"><span><strong>${esc(c.label)}</strong><small class="muted" style="display:block">${esc(c.help)}</small></span><span class="pill ${c.ok ? 'ok' : c.partial ? 'warn' : 'bad'}">${c.ok ? 'Fait' : c.partial ? 'En cours' : 'À faire'}</span></div>`).join('')}
-      <form id="rgset" class="grid" style="margin-top:12px"><label>Contact RGPD (nom ou service, e-mail)<input name="contact" value="${esc(d.settings.contact || '')}" placeholder="Service RH, rh@…" data-allow-empty="1"></label>
-        <label class="row small"><input type="checkbox" name="geoloc_ok" ${d.settings.geoloc_ok ? 'checked' : ''} style="width:auto"> Badgeage avec position justifié et annoncé</label>
-        <label class="row small"><input type="checkbox" name="ia_ok" ${d.settings.ia_ok ? 'checked' : ''} style="width:auto"> Accord de traitement de l'assistant IA conservé</label>
-        <label class="row small"><input type="checkbox" name="dpa_ok" ${d.settings.dpa_ok ? 'checked' : ''} style="width:auto"> Contrats des sous-traitants conservés</label>
+      <h3 style="margin-top:18px">Ce qui reste à faire, ici même</h3>
+      <div class="rg-todo">
+        ${d.checks.find((c) => c.key === 'note' && !c.ok) ? `<div class="rg-step"><strong>Note d'information aux salariés</strong><span class="small muted">ZotRH l'envoie dans le coffre-fort de chaque salarié qui ne l'a pas encore reçue, avec accusé de lecture.</span><button type="button" id="rgnote">Envoyer la note maintenant</button></div>` : ''}
+        <div class="rg-step" id="rg2fa"></div>
+      </div>
+      <form id="rgset" class="rg-form">
+        <label>Contact RGPD : nom ou service, et e-mail<input name="contact" value="${esc(d.settings.contact || '')}" placeholder="ex. Service RH, rh@monentreprise.re" data-allow-empty="1"></label>
+        <label class="rg-check"><input type="checkbox" name="geoloc_ok" ${d.settings.geoloc_ok ? 'checked' : ''}><span><strong>Badgeage avec position justifié et annoncé</strong><small class="muted">Cochez si les salariés sont informés que le badgeage vérifie la distance au site.</small></span></label>
+        <label class="rg-check"><input type="checkbox" name="dpa_ok" ${d.settings.dpa_ok ? 'checked' : ''}><span><strong>Contrats des sous-traitants conservés</strong><small class="muted">Conditions RGPD d'OVH (hébergeur), de Brevo (e-mails), de votre expert-comptable et de la mutuelle, classées dans vos dossiers.</small></span></label>
+        <label class="rg-check"><input type="checkbox" name="ia_ok" ${d.settings.ia_ok ? 'checked' : ''}><span><strong>Accord de traitement de l'assistant IA conservé</strong><small class="muted">Seulement si l'assistant est activé ; sinon, rien à faire.</small></span></label>
         <div><button type="submit">Enregistrer</button></div></form></div>
     <div class="grid2">
       <div class="card"><h2>Demandes des salariés sur leurs données</h2><p class="small muted">Réponse obligatoire sous 1 mois.</p>
@@ -4039,6 +4045,22 @@ async function viewRgpd(v) {
           <label class="row small"><input type="checkbox" name="cnil" style="width:auto"> Déclarée à la CNIL</label><label class="row small"><input type="checkbox" name="info_personnes" style="width:auto"> Personnes informées</label><div><button type="submit">Ajouter</button></div></form></details></div>
     </div>`;
   const reload = () => viewRgpd(v);
+  if ($('#rg2fa')) twoFaCard($('#rg2fa'));
+  $('#rgnote')?.addEventListener('click', async (ev) => {
+    if (!confirm("Envoyer la note d'information RGPD à chaque salarié qui ne l'a pas encore reçue (avec accusé de lecture) ?")) return;
+    ev.target.disabled = true;
+    try {
+      const m = await api('GET', '/api/modeles');
+      const title = m.galerie.info_rgpd?.title || 'Information des salariés sur leurs données (RGPD)';
+      const id = m.templates.find((t) => t.title === title)?.id || (await api('POST', '/api/modeles', { preset: 'info_rgpd' })).id;
+      const docs = await api('GET', '/api/documents?scope=all');
+      const have = new Set(docs.filter((x) => String(x.title || '').startsWith('Information des salariés sur leurs données')).map((x) => x.employee_id));
+      const ids = emps.filter((e) => e.active !== 0 && !e.hors_effectif && !have.has(e.id)).map((e) => e.id);
+      if (!ids.length) { toast('Tous les salariés ont déjà reçu la note'); return reload(); }
+      const r = await api('POST', `/api/modeles/${id}/envoyer`, { employee_ids: ids, action: 'ack', force: true });
+      toast(`Note envoyée à ${r.sent} salarié(s)`); reload();
+    } catch (e) { toast(e.message); ev.target.disabled = false; }
+  });
   onSubmit($('#rgset'), async (x) => { await api('PUT', '/api/rgpd/reglages', { contact: x.contact, geoloc_ok: Boolean(x.geoloc_ok), ia_ok: Boolean(x.ia_ok), dpa_ok: Boolean(x.dpa_ok) }); toast('Enregistré'); reload(); });
   onSubmit($('#rgdem'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'demande', ...x }); reload(); });
   onSubmit($('#rgvio'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'violation', ...x, cnil: Boolean(x.cnil), info_personnes: Boolean(x.info_personnes) }); reload(); });
@@ -7283,3 +7305,97 @@ async function planningTypes(box, v) {
     });
   }));
 }
+
+// ---------- Scanner un justificatif avec l'appareil photo (téléphone) ----------
+// Sur chaque dépôt qui accepte une photo ou un PDF, un bouton « Scanner » ouvre l'appareil photo : une ou
+// plusieurs pages, nettoyées comme un scan (niveaux de gris, contraste), réunies en un seul PDF qui remplace
+// le fichier du champ (le dépôt continue comme d'habitude).
+async function scanPage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+    const k = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+    const d = cx.getImageData(0, 0, w, h), px = d.data;
+    // Niveaux : le 2e et le 98e centile de luminosité deviennent noir et blanc (papier blanc, texte net)
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < px.length; i += 4) hist[(px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114) | 0]++;
+    const n = w * h; let lo = 0, hi = 255, acc = 0;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.02) { lo = v; break; } }
+    acc = 0; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.02) { hi = v; break; } }
+    const span = Math.max(40, hi - lo);
+    for (let i = 0; i < px.length; i += 4) {
+      const y = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+      const v = Math.max(0, Math.min(255, ((y - lo) / span) * 255));
+      px[i] = px[i + 1] = px[i + 2] = v;
+    }
+    cx.putImageData(d, 0, 0);
+    const blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.82));
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w, h, preview: cv.toDataURL('image/jpeg', 0.4) };
+  } finally { URL.revokeObjectURL(url); }
+}
+/** PDF minimal : une page A4 par image JPEG, image centrée et ajustée. */
+function jpegsToPdf(pages) {
+  const enc = new TextEncoder(), parts = [], offsets = [];
+  let len = 0; const add = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (id, body, stream) => { offsets[id] = len; add(`${id} 0 obj\n${body}\n`); if (stream) { add('stream\n'); add(stream); add('\nendstream\n'); } add('endobj\n'); };
+  add('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const W = 595.28, H = 841.89, n = pages.length;
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] >>`);
+  pages.forEach((p, i) => {
+    const pg = 3 + i * 3, im = pg + 1, ct = pg + 2;
+    const s = Math.min((W - 40) / p.w, (H - 40) / p.h), dw = p.w * s, dh = p.h * s;
+    const draw = enc.encode(`q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${((W - dw) / 2).toFixed(2)} ${((H - dh) / 2).toFixed(2)} cm /Im0 Do Q`);
+    obj(pg, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`);
+    obj(im, `<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.bytes.length} >>`, p.bytes);
+    obj(ct, `<< /Length ${draw.length} >>`, draw);
+  });
+  const total = 3 + n * 3, xref = len;
+  add(`xref\n0 ${total}\n0000000000 65535 f \n${Array.from({ length: total - 1 }, (_, i) => `${String(offsets[i + 1]).padStart(10, '0')} 00000 n \n`).join('')}`);
+  add(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+function scanDialog(target) {
+  const pages = [];
+  const dlg = document.createElement('dialog'); dlg.className = 'scan-dlg';
+  const cam = document.createElement('input'); cam.type = 'file'; cam.accept = 'image/*'; cam.capture = 'environment'; cam.hidden = true;
+  const draw = () => {
+    dlg.innerHTML = `<h2>Scanner un document</h2>
+      <p class="small muted">${pages.length ? `${pages.length} page(s). Ajoutez une page ou terminez : un PDF est créé.` : 'Posez le document à plat, bien éclairé, et prenez-le en photo.'}</p>
+      <div class="scan-pages">${pages.map((p, i) => `<figure><img src="${p.preview}" alt="Page ${i + 1}"><button type="button" class="ghost small" data-sdel="${i}">Retirer</button></figure>`).join('')}</div>
+      <div class="row"><button type="button" id="scadd">${pages.length ? 'Ajouter une page' : 'Prendre la photo'}</button>${pages.length ? '<button type="button" id="scok">Terminer</button>' : ''}<button type="button" class="ghost" id="scx">Annuler</button></div>`;
+    dlg.querySelector('#scadd').onclick = () => cam.click();
+    dlg.querySelector('#scx').onclick = () => { dlg.close(); dlg.remove(); };
+    dlg.querySelectorAll('[data-sdel]').forEach((b) => { b.onclick = () => { pages.splice(Number(b.dataset.sdel), 1); draw(); }; });
+    const ok = dlg.querySelector('#scok');
+    if (ok) ok.onclick = () => {
+      const file = new File([jpegsToPdf(pages)], `scan-${new Date().toISOString().slice(0, 10)}.pdf`, { type: 'application/pdf' });
+      try { const dt = new DataTransfer(); dt.items.add(file); target.files = dt.files; } catch { toast('Votre navigateur ne permet pas le scan : choisissez une photo.'); return; }
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+      dlg.close(); dlg.remove(); toast(`Document scanné (${pages.length} page${pages.length > 1 ? 's' : ''})`);
+    };
+  };
+  cam.addEventListener('change', async () => {
+    const f = cam.files[0]; cam.value = ''; if (!f) return;
+    try { pages.push(await scanPage(f)); } catch { toast('Photo illisible, réessayez'); }
+    draw();
+  });
+  dlg.appendChild(cam); document.body.append(dlg, cam); draw(); dlg.showModal(); cam.click();
+}
+/** Ajoute « Scanner » à côté des dépôts de justificatifs (photo ou PDF acceptés), sur téléphone et tablette. */
+function addScanButtons(root = document) {
+  if (!matchMedia('(pointer: coarse)').matches || typeof DataTransfer === 'undefined') return;
+  root.querySelectorAll('input[type="file"]:not([data-scan])').forEach((inp) => {
+    const acc = inp.accept || '';
+    if (!/pdf/.test(acc) || !/image/.test(acc) || inp.multiple) return;
+    inp.dataset.scan = '1';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost small scan-btn'; b.textContent = 'Scanner';
+    b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); scanDialog(inp); });
+    const host = inp.hidden ? inp.closest('label') || inp : inp;
+    host.after(b);
+  });
+}
+new MutationObserver(() => addScanButtons()).observe(document.documentElement, { childList: true, subtree: true });
