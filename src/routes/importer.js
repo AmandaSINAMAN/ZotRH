@@ -450,6 +450,47 @@ function register(app, ctx) {
     });
   });
 
+  /**
+   * Retrouver un document où qu'il soit : tous les coffres-forts de l'entreprise (fiches masquées, sorties ou en double
+   * comprises), par intitulé, nom de fichier d'origine, dossier, mois ou nom du salarié ; plus le journal des imports
+   * (fichiers jamais rangés, doublons et ce qu'ils doublent).
+   */
+  app.get('/api/documents/retrouver', auth, role('admin'), (req, res) => {
+    const c = req.user.company_id;
+    const words = key(req.query.q).replace(/[_\-./]+/g, ' ').split(' ').filter((w) => w.length >= 2);
+    if (!words.length) throw bad('Tapez au moins un mot (nom du salarié, mois, nom du fichier)');
+    const monthWords = (p) => (p ? `${MOIS_FR[Number(p.slice(5)) - 1]} ${p.slice(0, 4)} ${p.slice(5)}/${p.slice(0, 4)}` : '');
+    const hit = (txt) => { const t = key(txt).replace(/[_\-./]+/g, ' '); return words.every((w) => t.includes(w)); };
+    // Nom du fichier importé (tel qu'il apparaît dans le journal) : on retrouve aussi le document par ce nom
+    const srcName = new Map();
+    try { for (const l of q.all('SELECT document_id, path, filename FROM import_log WHERE company_id = ? AND document_id IS NOT NULL', c)) srcName.set(l.document_id, `${srcName.get(l.document_id) || ''} ${l.path || l.filename}`); } catch { /* journal absent */ }
+    const docs = q.all(`SELECT d.id, d.employee_id, d.kind, d.period, d.title, d.original_name, d.folder, d.uploaded_at, d.imported,
+        e.first_name, e.last_name, e.active, e.hors_effectif, e.exit_date
+      FROM documents d JOIN employees e ON e.id = d.employee_id WHERE d.company_id = ? ORDER BY d.uploaded_at DESC`, c)
+      .filter((d) => hit(`${d.title} ${d.original_name || ''} ${srcName.get(d.id) || ''} ${d.folder || ''} ${monthWords(d.period)} ${d.first_name} ${d.last_name} ${d.kind}`))
+      .slice(0, 150)
+      .map((d) => ({ ...d, hidden: !!(d.hors_effectif || !d.active), homonyms: q.get(`SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND id <> ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?)`, c, d.employee_id, d.first_name, d.last_name).n }));
+    let log = [];
+    try {
+      log = q.all(`SELECT l.id, l.filename, l.path, l.result, l.reason, l.employee_id, l.document_id, l.created_at, e.first_name, e.last_name
+        FROM import_log l LEFT JOIN employees e ON e.id = l.employee_id WHERE l.company_id = ? ORDER BY l.id DESC LIMIT 5000`, c)
+        .filter((l) => hit(`${l.path || ''} ${l.filename} ${l.first_name || ''} ${l.last_name || ''}`)).slice(0, 100)
+        .map((l) => ({ ...l, still_there: l.document_id ? !!q.get('SELECT 1 FROM documents WHERE id = ? AND company_id = ?', l.document_id, c) : false }));
+    } catch { /* journal absent */ }
+    res.json({ documents: docs, journal: log });
+  });
+
+  /** Remettre un document sur la bonne fiche (salarié de la même entreprise). */
+  app.put('/api/documents/:id/salarie', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT id, employee_id FROM documents WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    const e = q.get('SELECT id FROM employees WHERE id = ? AND company_id = ?', Number(req.body?.employee_id), req.user.company_id);
+    if (!e) throw bad('Choisissez le salarié');
+    q.run('UPDATE documents SET employee_id = ? WHERE id = ?', e.id, d.id);
+    audit(req, 'document.move', { id: d.id, from: d.employee_id, to: e.id });
+    res.json({ ok: true });
+  });
+
   /** Traite un fichier (rangement, doublons, informations lues). Renvoie le résultat sans lever d'erreur métier. */
   async function processFile(req, buf, filename, relPath, opts = {}) {
       const mime = detectType(buf, filename);

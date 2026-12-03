@@ -1544,3 +1544,11 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .rg-check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .rg-check input { width: 20px !important; height: 20px; margin-top: 2px; flex: none; }
 .rg-check span { display: flex; flex-direction: column; gap: 2px; }
+
+/* Coffre-fort : retrouver un document */
+.vfind summary { cursor: pointer; }
+.vf-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.vf-item { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.vf-item > div:first-child { flex: 1 1 280px; min-width: 0; }
+.vf-act { gap: 6px; flex-wrap: wrap; align-items: center; }
+.vf-act select, .vf-act input { width: auto; max-width: 220px; }

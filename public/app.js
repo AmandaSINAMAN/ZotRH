@@ -1421,13 +1421,52 @@ function bulletinCheck(box) {
   });
 }
 
+/** « Retrouver un document » (admin) : résultats de recherche avec déplacement vers la bonne fiche et correction du mois. */
+async function vaultFinder(v) {
+  const form = $('#vfindf'); if (!form) return;
+  const emps = (await api('GET', '/api/employees')).filter((e) => e.active !== 0 && !e.hors_effectif);
+  const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
+  const RES = { range: 'rangé', doublon: 'déjà présent (identique)', a_rattacher: 'salarié non reconnu', refuse: 'format refusé', erreur: 'erreur' };
+  const run = async (qs) => {
+    const box = $('#vfindres'); box.innerHTML = '<p class="muted small">Recherche…</p>';
+    let r; try { r = await api('GET', `/api/documents/retrouver?q=${encodeURIComponent(qs)}`); } catch (e) { box.innerHTML = `<p class="alert warn">${esc(e.message)}</p>`; return; }
+    const docRow = (d) => `<li class="vf-item"><div><strong>${esc(docName(d))}</strong> <small class="muted">${esc(KINDS[d.kind] || d.kind)}${d.folder ? ` · ${esc(d.folder)}` : ''} · déposé le ${fr(d.uploaded_at)}</small>
+        <small style="display:block">Rangé chez <strong>${pn(d)}</strong>${d.hidden ? ' <span class="pill warn">fiche masquée ou sortie : invisible dans « Par salarié »</span>' : ''}${d.homonyms ? ` <span class="pill warn">${d.homonyms + 1} fiches à ce nom</span>` : ''}</small>
+        ${d.original_name && d.original_name !== d.title ? `<small class="muted" style="display:block">Fichier d'origine : ${esc(d.original_name)}</small>` : ''}</div>
+      <div class="row vf-act"><button type="button" class="ghost small" data-fv="${d.id}" data-t="${esc(d.title)}">Voir</button>
+        <select data-fe="${d.id}"><option value="">Déplacer vers…</option>${opts}</select>
+        ${d.kind === 'bulletin' ? `<input type="month" data-fp="${d.id}" value="${esc(d.period || '')}" title="Mois du bulletin" aria-label="Mois du bulletin">` : ''}</div></li>`;
+    const logRow = (l) => `<li class="vf-item"><div><strong>${esc(l.path || l.filename)}</strong> <small class="muted">importé le ${dateTime(l.created_at + 'Z')}</small>
+        <small style="display:block"><span class="pill ${l.result === 'range' ? 'ok' : l.result === 'doublon' ? '' : 'warn'}">${esc(RES[l.result] || l.result)}</span>${l.employee_id ? ` pour ${pn(l)}` : ''}
+        ${l.result === 'range' && !l.still_there ? ' <span class="pill bad">retiré du coffre-fort depuis : à redéposer</span>' : ''}${l.result !== 'range' && l.reason ? ` · ${esc(l.reason)}` : ''}</small></div></li>`;
+    box.innerHTML = `<h3 style="margin:14px 0 6px">Dans les coffres-forts (${r.documents.length})</h3>
+      ${r.documents.length ? `<ul class="vf-list">${r.documents.map(docRow).join('')}</ul>` : '<p class="muted small">Aucun document ne correspond. Essayez moins de mots (par exemple seulement le nom).</p>'}
+      <h3 style="margin:14px 0 6px">Dans le journal des imports (${r.journal.length})</h3>
+      ${r.journal.length ? `<ul class="vf-list">${r.journal.map(logRow).join('')}</ul>` : '<p class="muted small">Aucun fichier importé ne correspond.</p>'}
+      <p class="small muted">Un fichier « retiré du coffre-fort depuis », « non reconnu » ou « refusé » n'est nulle part : redéposez-le (onglet Déposer, en choisissant le salarié).</p>`;
+    box.querySelectorAll('[data-fv]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/documents/${b.dataset.fv}/file`, b.dataset.t)));
+    box.querySelectorAll('[data-fe]').forEach((sel) => sel.addEventListener('change', async () => {
+      if (!sel.value) return;
+      if (!confirm(`Déplacer ce document dans le coffre-fort de ${sel.selectedOptions[0].textContent} ?`)) { sel.value = ''; return; }
+      try { await api('PUT', `/api/documents/${sel.dataset.fe}/salarie`, { employee_id: Number(sel.value) }); toast('Document déplacé'); run(qs); } catch (e) { toast(e.message); }
+    }));
+    box.querySelectorAll('[data-fp]').forEach((inp) => inp.addEventListener('change', async () => {
+      if (!/^\d{4}-\d{2}$/.test(inp.value)) return;
+      try { await api('PUT', `/api/documents/${inp.dataset.fp}/titre`, { title: `Paie ${monthLabel(inp.value)}`, period: inp.value, kind: 'bulletin' }); toast('Mois corrigé'); run(qs); } catch (e) { toast(e.message); }
+    }));
+  };
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); const qs = new FormData(form).get('q'); if (qs) run(String(qs)); });
+}
+
 async function viewVault(v) {
   parcoursBanner(v);
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
   KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
-    ${admin ? `<div class="tabs vtabs">${[['salaries', `${ICO.users} Par salarié`], ['signatures', `${ICO.pen} Signatures en attente <span class="nbadge" id="vsigc" hidden></span>`], ['deposer', `${ICO.upload} Déposer`], ['tous', `${ICO.file} Tous les documents`]].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
+    ${admin ? `<details class="card vfind" id="vfind"><summary><strong>Retrouver un document</strong> <small class="muted">cherche partout, y compris sur les fiches masquées, sorties ou en double, et dans le journal des imports</small></summary>
+      <form id="vfindf" class="row" style="margin-top:10px"><input type="search" name="q" placeholder="ex. Amanda novembre 2026" style="flex:1;min-width:200px" required><button type="submit">Chercher</button></form><div id="vfindres"></div></details>
+    <div class="tabs vtabs">${[['salaries', `${ICO.users} Par salarié`], ['signatures', `${ICO.pen} Signatures en attente <span class="nbadge" id="vsigc" hidden></span>`], ['deposer', `${ICO.upload} Déposer`], ['tous', `${ICO.file} Tous les documents`]].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
       <div class="vpane" data-vp="salaries" ${VAULT_TAB === 'salaries' ? '' : 'hidden'}><div class="card" id="vsal"><p class="muted small">Chargement…</p></div></div>
       <div class="vpane" data-vp="signatures" ${VAULT_TAB === 'signatures' ? '' : 'hidden'}><div class="card" id="vsig"><p class="muted small">Chargement…</p></div></div>
       <div class="vpane" data-vp="deposer" ${VAULT_TAB === 'deposer' ? '' : 'hidden'}>
@@ -1489,6 +1528,7 @@ async function viewVault(v) {
   }));
   const empsP = api('GET', '/api/employees');
   loadAllDocs();
+  vaultFinder(v).catch(() => {});
   const loadFolders = async () => {
     const fl = await api('GET', '/api/vault/folders');
     VAULT_FOLDERS = [...new Set([...Object.values(DEFAULT_FOLDER), ...fl])].sort((a, b) => a.localeCompare(b, 'fr'));
