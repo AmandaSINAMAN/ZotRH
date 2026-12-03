@@ -60,3 +60,13 @@ test('bulletins : le contenu fait foi (salarié, mois), vérification et correct
   assert.equal(db.prepare('SELECT matricule FROM employees WHERE id = ?').get(K.id).matricule, '000123');
   assert.equal((await call('GET', '/api/import/bulletins/verifier')).data.problems.length, 0);
 });
+
+test('bulletins : mois lu dans « 03 - mars 26 », titres homogènes, fiche en double départagée', async () => {
+  const { periodInName } = require('../src/routes/importer');
+  assert.equal(periodInName('Bulletin de paie   03   mars 26   Léa TESTA'), '2026-03');
+  assert.equal(periodInName('Facture 26 mars'), null);
+  const { matchPage } = require('../src/lib/payslips');
+  const emps = [{ id: 1, first_name: 'Léa', last_name: 'Testa', active: 1, hors_effectif: 0 }, { id: 2, first_name: 'Léa', last_name: 'Testa', active: 0, hors_effectif: 1 }];
+  assert.equal(matchPage('Madame Léa TESTA', emps).employee_id, 1, 'la fiche en poste est retenue');
+  assert.equal(matchPage('Madame Léa TESTA', emps.map((e) => ({ ...e, active: 1, hors_effectif: 0 }))).ambiguous, true);
+});

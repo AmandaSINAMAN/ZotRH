@@ -1374,8 +1374,9 @@ document.addEventListener('click', (ev) => {
   document.querySelectorAll('details.kebab[open]').forEach((k) => { if (!k.contains(ev.target) || ev.target.closest('.kebab-menu button, .kebab-menu a')) k.open = false; });
 });
 /** Nom affiché d'un document : son intitulé (nom d'origine ou renommé) ; à défaut, « Bulletin de paie — mois ». */
-const docName = (d) => d.title || (d.kind === 'bulletin' ? `Bulletin de paie${d.period ? ` — ${monthLabel(d.period)}` : ''}` : 'Document');
-const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.kind === 'bulletin' && d.period ? ` <span class="pill">${esc(monthLabel(d.period))}</span>` : ''}</strong>
+// Bulletin dont le mois est connu : toujours « Paie mois année », pour une liste homogène
+const docName = (d) => (d.kind === 'bulletin' && d.period ? `Paie ${monthLabel(d.period)}${/remis en papier/.test(d.title || '') ? ' (remis en papier)' : ''}` : d.title || (d.kind === 'bulletin' ? 'Bulletin de paie' : 'Document'));
+const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}</strong>
     ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
     ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'signature attendue' : 'lecture attendue'}</span>` : ''}
     ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'lu'} le ${fr(d.action_done_at)}</span>` : ''}
@@ -1396,14 +1397,17 @@ function bulletinCheck(box) {
     <button type="button" id="bcgo">Lancer la vérification</button><div id="bcres"></div>`;
   const show = (r, done) => {
     const nb = r.problems.length;
-    $('#bcres').innerHTML = `${done ? `<div class="alert info">${r.fixed} bulletin(s) corrigé(s)${r.matricules ? `, ${r.matricules} matricule(s) enregistré(s) sur les fiches` : ''}.</div>` : ''}
+    $('#bcres').innerHTML = `${done ? `<div class="alert info">${r.fixed} bulletin(s) corrigé(s)${r.renamed ? `, ${r.renamed} renommé(s) « Paie mois année »` : ''}${r.matricules ? `, ${r.matricules} matricule(s) enregistré(s) sur les fiches` : ''}.</div>` : ''}
       <p class="small"><strong>${r.checked}</strong> bulletin(s) relu(s)${r.unreadable ? ` · ${r.unreadable} illisible(s) (scan sans texte : non vérifiable)` : ''}.</p>
       ${nb ? `<h3>${nb} bulletin(s) mal rangé(s)</h3><div class="table-wrap"><table><thead><tr><th>Bulletin</th><th>Problème</th></tr></thead><tbody>
         ${r.problems.map((p) => `<tr><td><strong>${esc(p.title || 'Bulletin')}</strong><small class="muted" style="display:block">${esc(p.employee)}</small></td><td class="small">${p.issues.map((i) => esc(i.text)).join('<br>')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="alert info">Aucun bulletin mal rangé : chacun est chez le bon salarié et au bon mois.</div>'}
       ${r.duplicates.length ? `<h3>Doublons</h3><ul class="small">${r.duplicates.map((d) => `<li>${esc(d.employee)} : ${d.n} bulletins pour ${esc(d.label)} (rectificatif, ou même bulletin déposé deux fois)</li>`).join('')}</ul>` : ''}
+      ${r.not_filed?.length ? `<h3>${r.not_filed.length} fichier(s) de bulletin importé(s) mais jamais rangé(s)</h3><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Raison</th></tr></thead><tbody>
+        ${r.not_filed.map((f) => `<tr><td><strong>${esc(f.filename)}</strong>${f.period ? ` <span class="pill">${esc(monthLabel(f.period))}</span>` : ''}<small class="muted" style="display:block">${esc(f.path || '')}</small></td><td class="small">${esc(f.reason || '')}</td></tr>`).join('')}</tbody></table></div>
+        <p class="small muted">Redéposez ces fichiers ci-dessous en choisissant le salarié : ils seront rangés au bon mois.</p>` : ''}
       ${r.missing.length ? `<h3>Bulletins manquants</h3><ul class="small">${r.missing.map((m) => `<li><strong>${esc(m.label)}</strong> : ${m.names.map(esc).join(', ')}</li>`).join('')}</ul>
         <p class="small muted">Un salarié peut manquer parce que sa page n'a pas été attribuée au dépôt, que son bulletin est rangé sur une autre fiche (fiche en double), ou qu'il est payé par une autre société du groupe.</p>` : ''}
-      ${!done && (r.problems.some((p) => p.issues.some((i) => i.type !== 'homonyme')) || r.matricules) ? `<button type="button" id="bcfix">Corriger automatiquement${r.matricules ? ` et enregistrer ${r.matricules} matricule(s)` : ''}</button>` : ''}`;
+      ${!done ? `<button type="button" id="bcfix">Corriger automatiquement${r.matricules ? ` et enregistrer ${r.matricules} matricule(s)` : ''}</button>` : ''}`;
     $('#bcfix')?.addEventListener('click', async (ev) => {
       if (!confirm('Ranger chaque bulletin chez le salarié et au mois écrits dessus ?')) return;
       ev.target.disabled = true;

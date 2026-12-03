@@ -59,6 +59,10 @@ function matchPage(text, employees) {
   const t = ` ${norm(text)} `;
   const found = employees.filter((e) => t.includes(` ${norm(e.last_name)} `) && t.includes(` ${norm(e.first_name)} `));
   if (found.length === 1) return { employee_id: found[0].id, method: 'nom', ambiguous: false, matricule: mat };
+  // Même nom sur plusieurs fiches (fiche en double, ancienne fiche) : on retient la seule fiche « vivante »
+  // (en poste, dans l'effectif) s'il n'y en a qu'une ; sinon, choix laissé à l'administrateur
+  const live = found.filter((e) => e.active !== 0 && !e.hors_effectif && !e.exit_date);
+  if (found.length > 1 && live.length === 1) return { employee_id: live[0].id, method: 'nom', ambiguous: false, matricule: mat };
   return { employee_id: null, method: null, ambiguous: found.length > 1, matricule: mat };
 }
 

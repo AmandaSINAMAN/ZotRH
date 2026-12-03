@@ -1425,7 +1425,7 @@ function createApp(db, opts = {}) {
       let pages;
       try { pages = await extractPages(buf); } catch { throw bad('PDF illisible'); }
       if (pages.length > 500) throw bad('500 pages maximum par dépôt');
-      const emps = q.all(`SELECT id, first_name, last_name, matricule, ebulletin_optout, ebulletin_info_at, start_date
+      const emps = q.all(`SELECT id, first_name, last_name, matricule, ebulletin_optout, ebulletin_info_at, start_date, active, hors_effectif, exit_date
         FROM employees WHERE company_id = ? AND active = 1`, req.user.company_id);
       const id = token();
       fs.writeFileSync(vaultPath(`imports/${id}.bin`), encryptBuffer(buf), { mode: 0o600 });
@@ -1513,8 +1513,8 @@ function createApp(db, opts = {}) {
     if (req.user.role === 'manager' && req.query.scope === 'all') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
     const rows = req.user.role === 'admin' && req.query.scope === 'all'
       ? q.all(`SELECT ${DOC_COLS}, e.first_name, e.last_name FROM documents d JOIN employees e ON e.id = d.employee_id
-          WHERE d.company_id = ? ORDER BY d.uploaded_at DESC, e.last_name`, req.user.company_id)
-      : q.all(`SELECT ${DOC_COLS} FROM documents d WHERE d.employee_id = ? ORDER BY d.uploaded_at DESC, d.id DESC`, req.user.employee_id || -1);
+          WHERE d.company_id = ? ORDER BY COALESCE(d.period, substr(d.uploaded_at, 1, 7)) DESC, d.uploaded_at DESC, e.last_name`, req.user.company_id)
+      : q.all(`SELECT ${DOC_COLS} FROM documents d WHERE d.employee_id = ? ORDER BY COALESCE(d.period, substr(d.uploaded_at, 1, 7)) DESC, d.uploaded_at DESC, d.id DESC`, req.user.employee_id || -1);
     res.json(rows);
   });
 

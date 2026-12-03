@@ -65,6 +65,9 @@ function periodInName(txt) {
   if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
   m = /(?:^|\D)(20\d{2})[\s._-]?(0[1-9]|1[0-2])(?!\d)/.exec(t); if (m) return `${m[1]}-${m[2]}`;
   m = /(?:^|\D)(0[1-9]|1[0-2])[\s._/-](20\d{2})(?!\d)/.exec(t); if (m) return `${m[2]}-${m[1]}`;
+  // Année sur 2 chiffres : « 03 - mars 26 », « mars 26 », « mars-26 » (années 2020 à 2039)
+  m = new RegExp(`(?:^|[^a-z])${MOIS_RE}[\\s._-]*([23]\\d)(?!\\d)`).exec(t);
+  if (m && monthNum(m[1])) return `20${m[2]}-${pad(monthNum(m[1]))}`;
   return null;
 }
 /** Dans le bulletin : « Période du 01/04/2026 au 30/04/2026 », « Période : avril 2026 », « Paie d'avril 2026 ». */
@@ -614,10 +617,7 @@ function register(app, ctx) {
       const owner = sure ? m.employee_id : d.employee_id;
       if (fix) {
         if (sure && m.employee_id !== d.employee_id) q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.employee_id, d.id);
-        if (cPeriod && cPeriod !== d.period) {
-          const auto = !d.title || /^Paie |^Bulletin de paie/.test(d.title);
-          q.run('UPDATE documents SET period = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?', cPeriod, auto ? 1 : 0, paieTitle(cPeriod), d.id);
-        }
+        if (cPeriod && cPeriod !== d.period) q.run('UPDATE documents SET period = ?, title = ? WHERE id = ?', cPeriod, paieTitle(cPeriod) + (/remis en papier/.test(d.title || '') ? ' (remis en papier)' : ''), d.id);
         if (issues.some((x) => x.type !== 'homonyme')) fixed++;
         if (sure && saveMatricule(companyId, owner, m.matricule)) matricules++;
       } else if (sure && m.matricule && !byId.get(owner)?.matricule) matricules++;
@@ -639,19 +639,25 @@ function register(app, ctx) {
         if (names.length) missing.push({ period: p, label: paieTitle(p).slice(5), names });
       }
     }
-    return { checked: docs.length, unreadable, problems, duplicates, missing, matricules, fixed: fix ? fixed : 0 };
+    // Fichiers de bulletins déposés à l'import mais jamais rangés (salarié non reconnu, refusé, erreur) : dernier essai de chaque fichier
+    const tried = q.all(`SELECT l.filename, l.path, l.result, l.reason, l.created_at FROM import_log l WHERE l.company_id = ? AND l.id IN (SELECT MAX(id) FROM import_log WHERE company_id = ? GROUP BY filename, path)
+      AND l.result NOT IN ('range', 'doublon') ORDER BY l.id DESC LIMIT 500`, companyId, companyId)
+      .filter((l) => /bulletin|paie|salaire/i.test(`${l.filename} ${l.path}`))
+      .filter((l) => !q.get('SELECT 1 FROM import_log WHERE company_id = ? AND filename = ? AND result IN (\'range\', \'doublon\')', companyId, l.filename))
+      .map((l) => ({ filename: l.filename, path: l.path, reason: l.reason, period: periodInName(String(l.filename).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ')), at: l.created_at }));
+    return { checked: docs.length, unreadable, problems, duplicates, missing, not_filed: tried, matricules, fixed: fix ? fixed : 0 };
   }
   app.get('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, false)); } catch (err) { next(err); } });
-  app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, true)); } catch (err) { next(err); } });
+  app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { const r = await checkBulletins(req, true); const n = await renameBulletins(req.user.company_id); res.json({ ...r, renamed: n.renamed }); } catch (err) { next(err); } });
 
   /** Bulletins déjà dans le coffre-fort sans mois ou mal nommés : mois retrouvé (nom, dossier, contenu) et renommés « Paie mois année ». */
   async function renameBulletins(companyId) {
-    const docs = q.all("SELECT id, title, original_name, folder, period, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %') AND COALESCE(imported, 0) = 1", companyId);
+    const docs = q.all("SELECT id, title, original_name, folder, period, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')", companyId);
     let renamed = 0; const missing = [];
     for (const d of docs) {
       let period = d.period || periodInName(String(d.original_name || d.title || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
       if (!period && (d.mime || 'application/pdf') === 'application/pdf') {
-        try { const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); period = periodInText(await textOf(buf, 'application/pdf')); } catch { /* fichier illisible */ }
+        try { const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); const txt = await textOf(buf, 'application/pdf'); period = findPeriod(txt) || periodInText(txt); } catch { /* fichier illisible */ }
       }
       if (!period) { missing.push(d.original_name || d.title); continue; }
       const title = paieTitle(period), ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || 'pdf';
@@ -660,8 +666,8 @@ function register(app, ctx) {
     }
     return { renamed, missing };
   }
-  // Au démarrage : bulletins déjà importés renommés automatiquement (en arrière-plan)
-  setTimeout(async () => { try { for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin' AND COALESCE(imported, 0) = 1 AND (period IS NULL OR title NOT LIKE 'Paie %')")) await renameBulletins(c.company_id); } catch { /* base fermée */ } }, 4000).unref();
+  // Au démarrage : tous les bulletins renommés « Paie mois année » et rattachés à leur mois (en arrière-plan)
+  setTimeout(async () => { try { for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')")) await renameBulletins(c.company_id); } catch { /* base fermée */ } }, 4000).unref();
   app.post('/api/import/bulletins/renommer', auth, role('admin'), async (req, res, next) => {
     try { const r = await renameBulletins(req.user.company_id); audit(req, 'import.bulletins_renommes', { renamed: r.renamed, missing: r.missing.length }); res.json(r); } catch (err) { next(err); }
   });
