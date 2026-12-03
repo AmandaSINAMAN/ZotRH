@@ -24,6 +24,12 @@ test('fiches en double fusionnées ; coordonnées « OK » nettoyées ; tableau 
   assert.equal((await call('GET', '/api/employees/doublons')).data.length, 0);
   assert.equal(db.prepare('SELECT employee_id FROM users WHERE id = ?').get(me.user.id).employee_id, dup.id);
   assert.ok((await call('GET', `/api/suivi/${dup.id}`)).data.records.some((r) => r.title === 'Note sur la fiche retirée'));
+  // Doublon avec un prénom composé, et suppression d'une fiche vide (refusée si elle porte des données)
+  const a1 = (await call('POST', '/api/employees', { first_name: 'Inès Marie', last_name: 'Grondin', start_date: '2024-01-08' })).data;
+  const a2 = (await call('POST', '/api/employees', { first_name: 'Inès', last_name: 'GRONDIN', start_date: '2024-01-08' })).data;
+  assert.ok((await call('GET', '/api/employees/doublons')).data.some((g) => g.some((x) => x.id === a1.id) && g.some((x) => x.id === a2.id)));
+  assert.equal((await call('DELETE', `/api/employees/${a2.id}/fiche`)).status, 200);
+  assert.equal((await call('DELETE', `/api/employees/${dup.id}/fiche`)).status, 400, 'fiche reliée à un compte : fusion seulement');
   // Coordonnées : « OK » refusé, numéro accepté
   assert.equal((await call('POST', '/api/employees/coordonnees', { rows: [{ id: dup.id, phone_pro: 'OK' }] })).status, 400);
   assert.equal((await call('POST', '/api/employees/coordonnees', { rows: [{ id: dup.id, phone_pro: '0262 12 34 56', email_pro: 'lea@cfa.re' }] })).data.updated, 1);
@@ -38,7 +44,7 @@ test('fiches en double fusionnées ; coordonnées « OK » nettoyées ; tableau 
   assert.equal(g.souris.state, 'oui');
   // Tableau complet du Suivi RH et export Excel
   const full = (await call('GET', '/api/suivi/tableau')).data;
-  assert.equal(full[0].ordinateur.ref, 'S4N0CX00V25714D'); assert.match(full[0].contact, /0262/);
+  assert.equal(full.find((r) => r.id === dup.id).ordinateur.ref, 'S4N0CX00V25714D'); assert.match(full.find((r) => r.id === dup.id).contact, /0262/);
   const x = await fetch(`${base}/api/suivi/tableau.xlsx`, { headers: { Cookie: cookie } }); assert.equal(x.status, 200);
   assert.deepEqual(Object.keys(E.otherCell('à tout')).length, 6);
   // Fiche récapitulative du matériel envoyée à signer : la signature confirme tous les objets

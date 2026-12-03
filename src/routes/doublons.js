@@ -64,11 +64,37 @@ function register(app, ctx) {
 
   app.get('/api/employees/doublons', auth, role('admin'), (req, res) => {
     const emps = q.all('SELECT id, first_name, last_name, job_title, start_date, active, hors_effectif FROM employees WHERE company_id = ?', req.user.company_id);
+    // Même personne : mêmes mots (ordre et accents ignorés), ou même nom et même premier prénom
+    const parent = new Map(emps.map((e) => [e.id, e.id]));
+    const find = (x) => (parent.get(x) === x ? x : find(parent.get(x)));
+    const union = (a, b) => parent.set(find(a), find(b));
+    const keys = new Map();
+    for (const e of emps) {
+      const first = norm(e.first_name).split(' ')[0], last = norm(e.last_name);
+      for (const k of [nameKey(e), first && last ? `${last}|${first}` : '', first && last ? `${first}|${last}` : ''].filter(Boolean)) {
+        if (keys.has(k)) union(e.id, keys.get(k)); else keys.set(k, e.id);
+      }
+    }
+    // Nom et prénom inversés (« SINAMAN Amanda » saisi prénom = SINAMAN) : déjà couverts par nameKey
     const groups = new Map();
-    for (const e of emps) { const k = nameKey(e); if (!k) continue; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    for (const e of emps) { const r = find(e.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(e); }
     const count = (id) => ['documents', 'punches', 'leave_requests', 'employee_records'].reduce((s, t) => { try { return s + q.get(`SELECT COUNT(*) AS n FROM ${t} WHERE employee_id = ?`, id).n; } catch { return s; } }, 0);
     const linked = (id) => Boolean(q.get('SELECT 1 FROM users WHERE employee_id = ?', id) || q.get('SELECT 1 FROM memberships WHERE employee_id = ?', id));
     res.json([...groups.values()].filter((g) => g.length > 1).map((g) => g.map((e) => ({ ...e, items: count(e.id), account: linked(e.id) }))));
+  });
+
+  /** Supprimer une fiche vide (créée par erreur) : refusé si elle porte des données (bulletins, documents, pointages…). */
+  app.delete('/api/employees/:id/fiche', auth, role('admin'), (req, res) => {
+    const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!e) throw new HttpError(404, 'Fiche introuvable');
+    if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id) || q.get('SELECT 1 FROM memberships WHERE employee_id = ?', e.id)) throw bad("Cette fiche est reliée à un compte de connexion : utilisez plutôt « Fusionner » avec la bonne fiche");
+    const used = ['payslips', 'documents', 'punches', 'leave_requests', 'employee_records', 'contracts', 'sick_leaves', 'expense_claims'].filter((t) => { try { return q.get(`SELECT 1 FROM ${t} WHERE employee_id = ? LIMIT 1`, e.id); } catch { return false; } });
+    if (used.length) throw bad("Cette fiche contient déjà des données (bulletins, documents, pointages…) : utilisez « Fusionner » pour les garder sur la bonne fiche");
+    db.exec('BEGIN');
+    try { for (const [t, c] of refs()) if (t !== 'employees') q.run(`DELETE FROM "${t}" WHERE "${c}" = ?`, e.id); q.run('UPDATE employees SET manager_id = NULL WHERE manager_id = ?', e.id); q.run('DELETE FROM employees WHERE id = ?', e.id); db.exec('COMMIT'); }
+    catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'employee.delete_empty', { id: e.id });
+    res.json({ ok: true });
   });
 
   app.post('/api/employees/fusion', auth, role('admin'), (req, res) => {

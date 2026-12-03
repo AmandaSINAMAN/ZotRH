@@ -3568,7 +3568,7 @@ async function viewEmployees(v) {
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
-          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}` : ''}</span></td>
+          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}<button class="ghost small" data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Doublon…</button>` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
@@ -3649,6 +3649,26 @@ async function viewEmployees(v) {
   }
   v.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(b.dataset.e)), sites, emps)));
   v.querySelectorAll('[data-out]').forEach((b) => b.addEventListener('click', () => sortieDialog(emps.find((e) => e.id === Number(b.dataset.out)))));
+  v.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', () => {
+    const e = emps.find((x) => x.id === Number(b.dataset.merge));
+    const box = document.createElement('div'); box.className = 'overlay';
+    box.innerHTML = `<div class="card dialog"><h2>Fiche en double : ${esc(e.last_name)} ${esc(e.first_name)}</h2>
+      <p class="small">Cette fiche n'est pas la bonne ? Choisissez la fiche à <strong>garder</strong> : tout ce qui est rattaché à celle-ci (documents, pointages, congés, suivi, compte de connexion) y est transféré, puis cette fiche disparaît.</p>
+      <label>Fiche à garder<select id="mgsel"><option value="">— Choisir —</option>${emps.filter((x) => x.id !== e.id).sort((a, c) => a.last_name.localeCompare(c.last_name, 'fr')).map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
+      <div class="row"><button type="button" id="mggo">Fusionner dans la fiche choisie</button><button type="button" class="ghost" id="mgx">Annuler</button></div>
+      <hr><p class="small muted">Fiche créée par erreur et vide (aucun document, bulletin ni pointage) ?</p><button type="button" class="ghost danger-t small" id="mgdel">Supprimer cette fiche</button></div>`;
+    document.body.appendChild(box);
+    box.querySelector('#mgx').addEventListener('click', () => box.remove());
+    box.querySelector('#mggo').addEventListener('click', async () => {
+      const keep = Number(box.querySelector('#mgsel').value); if (!keep) { toast('Choisissez la fiche à garder'); return; }
+      if (!confirm('Fusionner ? Cette fiche disparaît, ses données passent sur la fiche gardée.')) return;
+      try { await api('POST', '/api/employees/fusion', { keep_id: keep, drop_id: e.id }); box.remove(); toast('Fiches fusionnées'); DIR = null; ME = null; router(); } catch (err) { toast(err.message); }
+    });
+    box.querySelector('#mgdel').addEventListener('click', async () => {
+      if (!confirm('Supprimer définitivement cette fiche vide ?')) return;
+      try { await api('DELETE', `/api/employees/${e.id}/fiche`); box.remove(); toast('Fiche supprimée'); DIR = null; router(); } catch (err) { toast(err.message); }
+    });
+  }));
   v.querySelectorAll('[data-fctu]').forEach((b) => b.addEventListener('click', () => fctuDialog(Number(b.dataset.fctu))));
 }
 
