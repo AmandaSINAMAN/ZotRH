@@ -2105,7 +2105,7 @@ function createApp(db, opts = {}) {
       if (e.contract_type === 'CDD' && !e.cdd_reason) push('medium', 'CDD sans motif renseigné', name, e.id);
       const medDoc = !e.medical_visit_date && q.get("SELECT 1 FROM documents WHERE employee_id = ? AND kind = 'medecine'", e.id);
       if (medDoc) push('low', 'Date de visite médicale à compléter', `${name} — l'attestation est dans le coffre-fort`, e.id);
-      else if (!e.medical_visit_date && e.contract_type !== 'STAGE') {
+      else if (!e.medical_visit_date && e.contract_type !== 'STAGE' && !q.get("SELECT 1 FROM employee_records WHERE employee_id = ? AND kind = 'checklist' AND category = 'medecine' AND status IN ('ok', 'non_concerne')", e.id)) {
         const months = e.contract_type === 'APPRENTISSAGE' ? 2 : 3;
         const deadline = addMonths(e.start_date, months);
         const left = daysBetween(today, deadline);

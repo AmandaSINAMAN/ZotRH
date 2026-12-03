@@ -219,7 +219,14 @@ function register(app, ctx) {
   function companyStats(c) {
     const t = today();
     const emps = q.all('SELECT * FROM employees WHERE company_id = ?', c.id);
-    const active = emps.filter((e) => e.active);
+    // Effectif : fiches en poste, hors fiches masquées (compte administrateur, hors effectif)
+    const active = emps.filter((e) => e.active && !e.hors_effectif && !(e.exit_date && e.exit_date < t));
+    // Visite médicale faite : date saisie, document « visite médicale » rangé, ou case « faite » du Suivi RH (comme dans le Suivi RH)
+    const medDone = new Set([
+      ...q.all("SELECT DISTINCT employee_id AS id FROM documents WHERE company_id = ? AND kind = 'medecine'", c.id).map((r) => r.id),
+      ...(() => { try { return q.all("SELECT DISTINCT employee_id AS id FROM employee_records WHERE company_id = ? AND kind = 'checklist' AND category = 'medecine' AND status IN ('ok', 'non_concerne')", c.id).map((r) => r.id); } catch { return []; } })(),
+    ]);
+    const ending = active.filter((e) => e.contract_type !== 'CDI' && e.end_date && e.end_date >= t && e.end_date <= R.addDays(t, 45));
     const lastPeriod = q.get("SELECT period FROM payslips WHERE company_id = ? AND status = 'validated' ORDER BY period DESC LIMIT 1", c.id)?.period;
     const pay = lastPeriod ? q.all("SELECT data FROM payslips WHERE company_id = ? AND period = ? AND status = 'validated'", c.id, lastPeriod).map((p) => JSON.parse(p.data)) : [];
     const sinceYear = R.addDays(t, -365);
@@ -227,11 +234,14 @@ function register(app, ctx) {
       id: c.id, name: c.name, siren: c.siret ? c.siret.slice(0, 9) : null, region: c.region, sites: q.get('SELECT COUNT(*) AS n FROM sites WHERE company_id = ?', c.id).n,
       headcount: active.length, etp: Math.round(active.reduce((s, e) => s + Number(e.weekly_hours || 35) / 35, 0) * 10) / 10,
       apprentices: active.filter((e) => e.contract_type === 'APPRENTISSAGE').length,
-      cdd_ending: active.filter((e) => e.end_date && e.end_date >= t && e.end_date <= R.addDays(t, 45)).length,
+      // Contrats qui se terminent dans les 45 jours : à renouveler, prolonger ou préparer (documents de fin de contrat)
+      cdd_ending: ending.length,
+      ending_detail: { cdd: ending.filter((e) => e.contract_type === 'CDD').length, apprentissage: ending.filter((e) => e.contract_type === 'APPRENTISSAGE').length, stage: ending.filter((e) => e.contract_type === 'STAGE').length },
       departures_12m: emps.filter((e) => (e.exit_date || (!e.active && e.end_date)) && (e.exit_date || e.end_date) >= sinceYear).length,
       pending_leaves: q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE company_id = ? AND status = 'pending'", c.id).n,
       pending_time: q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", c.id).n,
-      medical_todo: active.filter((e) => !e.medical_visit_date && e.contract_type !== 'STAGE').length,
+      // Les stagiaires ne passent pas de visite d'information et de prévention
+      medical_todo: active.filter((e) => e.contract_type !== 'STAGE' && !e.medical_visit_date && !medDone.has(e.id)).length,
       payroll: lastPeriod ? { period: lastPeriod, gross: Math.round(pay.reduce((s, p) => s + p.brut, 0) * 100) / 100, cost: Math.round(pay.reduce((s, p) => s + p.totals.employer_cost, 0) * 100) / 100, net: Math.round(pay.reduce((s, p) => s + p.totals.net_paid, 0) * 100) / 100 } : null,
       cyclone_level: c.cyclone_level,
       // Salariés actifs par établissement (SIRET) ; le site principal de chaque salarié fait foi
