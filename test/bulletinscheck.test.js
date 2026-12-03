@@ -70,3 +70,24 @@ test('bulletins : mois lu dans « 03 - mars 26 », titres homogènes, fiche en d
   assert.equal(matchPage('Madame Léa TESTA', emps).employee_id, 1, 'la fiche en poste est retenue');
   assert.equal(matchPage('Madame Léa TESTA', emps.map((e) => ({ ...e, active: 1, hors_effectif: 0 }))).ambiguous, true);
 });
+
+test('fiche masquée (compte admin retiré) : ses bulletins reviennent sur la fiche en poste du même nom', async () => {
+  const db = openDb(':memory:');
+  let server = createApp(db).listen(0);
+  let base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Léa', lastName: 'Testa', email: 'a@d.re', password: 'motdepasse123' });
+  const adminFiche = db.prepare('SELECT id FROM employees').get().id;
+  const real = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'TESTA', start_date: '2024-01-08' })).data;
+  db.prepare("INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256) VALUES (1, ?, 'bulletin', '2026-11', 'Paie novembre 2026', 'k-nov', 10, 'x')").run(adminFiche);
+  const r = await call('POST', `/api/employees/${adminFiche}/retirer-admin`);
+  assert.equal(r.status, 200);
+  assert.equal(db.prepare("SELECT employee_id FROM documents WHERE storage_key = 'k-nov'").get().employee_id, real.id, 'bulletin replacé sur la vraie fiche');
+  server.close();
+  // Cas déjà présent en base (avant cette correction) : replacé au démarrage
+  db.prepare("UPDATE documents SET employee_id = ? WHERE storage_key = 'k-nov'").run(adminFiche);
+  server = createApp(db).listen(0);
+  assert.equal(db.prepare("SELECT employee_id FROM documents WHERE storage_key = 'k-nov'").get().employee_id, real.id, 'replacé au démarrage');
+  server.close();
+});

@@ -12,6 +12,26 @@ const isMail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || ''));
 
 function register(app, ctx) {
   const { q, db, auth, role, audit, bad, HttpError } = ctx;
+  const nk = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  /**
+   * Fiche masquée (compte d'administration retiré des salariés : hors effectif et inactive, sans compte relié) qui
+   * porte le même nom qu'une seule fiche en poste : c'est la même personne. Ses documents et bulletins sont replacés
+   * sur la fiche en poste, sinon ils restent invisibles dans le coffre-fort.
+   */
+  function rehomeHidden(companyId) {
+    const all = q.all(`SELECT id, company_id, first_name, last_name, active, hors_effectif FROM employees${companyId ? ' WHERE company_id = ?' : ''}`, ...(companyId ? [companyId] : []));
+    let moved = 0;
+    for (const h of all.filter((e) => e.hors_effectif && !e.active)) {
+      if (q.get('SELECT 1 FROM users WHERE employee_id = ?', h.id)) continue;
+      try { if (q.get('SELECT 1 FROM memberships WHERE employee_id = ?', h.id)) continue; } catch { /* table absente */ }
+      const live = all.filter((e) => e.company_id === h.company_id && e.id !== h.id && e.active && !e.hors_effectif && nk(e.first_name) === nk(h.first_name) && nk(e.last_name) === nk(h.last_name));
+      if (live.length !== 1) continue;
+      moved += Number(q.run('UPDATE documents SET employee_id = ? WHERE employee_id = ?', live[0].id, h.id).changes || 0);
+      try { moved += Number(q.run('UPDATE OR IGNORE payslips SET employee_id = ? WHERE employee_id = ?', live[0].id, h.id).changes || 0); } catch { /* */ }
+    }
+    return moved;
+  }
+  try { const n = rehomeHidden(); if (n) console.log(`${n} document(s) replacé(s) depuis des fiches masquées vers la fiche en poste`); } catch { /* base en cours de création */ }
 
   /** Tables et colonnes qui désignent un salarié (relu à chaque fusion : les modules ajoutent leurs tables). */
   function refs() {
@@ -136,7 +156,7 @@ function register(app, ctx) {
     try {
       q.run("UPDATE users SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", e.id);
       q.run("UPDATE memberships SET employee_id = NULL WHERE employee_id = ? AND role IN ('admin','manager')", e.id);
-      if (used) q.run('UPDATE employees SET hors_effectif = 1, active = 0 WHERE id = ?', e.id);
+      if (used) { q.run('UPDATE employees SET hors_effectif = 1, active = 0 WHERE id = ?', e.id); rehomeHidden(req.user.company_id); }
       else {
         for (const [t, c] of refs()) if (t !== 'employees') q.run(`DELETE FROM "${t}" WHERE "${c}" = ?`, e.id);
         q.run('UPDATE employees SET manager_id = NULL WHERE manager_id = ?', e.id);

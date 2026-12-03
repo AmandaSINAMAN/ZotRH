@@ -3738,9 +3738,12 @@ async function bulkImportPanel(box, onDone) {
         ${j.batches.map((b) => `<tr><td>${dateTime(b.at + 'Z')}</td><td class="num">${b.n}</td><td class="num">${b.ranges}</td><td class="num">${b.doublons}</td><td class="num">${b.a_rattacher}</td><td class="num">${b.refuses}</td></tr>`).join('')}</tbody></table></div>
       <div class="table-wrap"><table id="bjtab"><thead><tr><th>Fichier</th><th>Salarié</th><th>Résultat</th><th>Le</th></tr></thead><tbody>
         ${j.rows.map((r) => `<tr data-emp="${r.employee_id || ''}" data-status="${r.result}" data-from="${r.created_at.slice(0, 10)}" data-name="${esc(`${r.path || r.filename} ${r.first_name || ''} ${r.last_name || ''}`)}">
-          <td>${esc(r.path || r.filename)}</td><td>${r.employee_id ? `${pn(r)}` : '—'}</td><td><span class="pill ${r.result === 'range' ? 'ok' : r.result === 'doublon' ? '' : 'warn'}">${esc(RES[r.result] || r.result)}</span>${r.reason && r.result !== 'range' ? `<small class="muted" style="display:block;white-space:normal">${esc(r.reason)}</small>` : ''}</td><td>${dateTime(r.created_at + 'Z')}</td></tr>`).join('')}</tbody></table></div>
+          <td>${esc(r.path || r.filename)}</td><td>${r.employee_id ? `${pn(r)}` : '—'}${r.result === 'range' ? (r.doc_id
+            ? `<small class="muted" style="display:block;white-space:normal">Aujourd'hui : ${esc(docName({ kind: 'bulletin', period: r.doc_period, title: r.doc_title }))} chez ${esc(pn({ first_name: r.now_first, last_name: r.now_last }))}${r.now_hidden || !r.now_active ? ' <span class="pill warn">fiche masquée ou sortie</span>' : ''} · <a href="#" data-jview="${r.doc_id}" data-t="${esc(r.doc_title || '')}">Voir</a></small>`
+            : '<small class="pill warn" style="display:inline-block;margin-top:4px">retiré du coffre-fort depuis</small>') : ''}</td><td><span class="pill ${r.result === 'range' ? 'ok' : r.result === 'doublon' ? '' : 'warn'}">${esc(RES[r.result] || r.result)}</span>${r.reason && r.result !== 'range' ? `<small class="muted" style="display:block;white-space:normal">${esc(r.reason)}</small>` : ''}</td><td>${dateTime(r.created_at + 'Z')}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted">Astuce : tapez le nom d'un salarié dans la recherche pour voir tous les fichiers qui le concernent, y compris ceux qui n'ont pas été rangés (nom de dossier différent de la fiche, format refusé, fichier trop lourd, doublon).</p>`;
     if ($('#bjtab')) tableFilters($('#bjtab'), { name: 'import-journal', statuses: RES });
+    box.querySelectorAll('[data-jview]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.jview}/file`, a.dataset.t); }));
   };
   box.querySelector('#bjour').addEventListener('toggle', (ev) => { if (ev.target.open) journal(); });
   // Remise à zéro : retire les documents importés (ou tous) pour recommencer proprement
@@ -6118,12 +6121,12 @@ const GUIDE = {
   salarie: {
     label: 'Salarié', intro: 'Votre espace personnel : vos horaires, vos absences, vos documents et la vie de l\'équipe, depuis un ordinateur ou votre téléphone.',
     steps: [
-      'Ouvrez le lien d\'invitation reçu par e-mail et choisissez votre mot de passe (8 caractères minimum).',
-      'Sur téléphone, installez l\'application : Mon espace › Application et notifications, puis « Ajouter à l\'écran d\'accueil ». Activez les notifications.',
-      'Vérifiez vos informations dans Mes coordonnées et dites si vous souhaitez recevoir vos bulletins dans ZotRH ou en papier.',
-      'Chaque jour : badgez votre arrivée et votre départ (Badger). Votre compteur d\'heures se met à jour dans Mon temps.',
-      'Pour un congé ou une récupération : Absences › nouvelle demande. Vous êtes prévenu dès qu\'elle est validée.',
-      'Vos bulletins, contrats et attestations arrivent dans le Coffre-fort. Les documents à signer ou à lire y sont signalés.',
+      ['Ouvrez le lien d\'invitation reçu par e-mail et choisissez votre mot de passe (8 caractères minimum). Vous arrivez sur l\'accueil : chaque tuile ouvre une rubrique.', '#/accueil'],
+      ['Sur téléphone, installez l\'application : Mon espace › Application et notifications, puis « Ajouter à l\'écran d\'accueil ». Activez les notifications.', '#/appli'],
+      ['Vérifiez vos informations dans Mes coordonnées et dites si vous souhaitez recevoir vos bulletins dans ZotRH ou en papier.', '#/mes-coordonnees'],
+      ['Chaque jour : badgez votre arrivée et votre départ (Badger). Votre compteur d\'heures se met à jour dans Mon temps.', '#/badger'],
+      ['Pour un congé ou une récupération : Absences › nouvelle demande. Vous êtes prévenu dès qu\'elle est validée.', '#/conges'],
+      ['Vos bulletins, contrats et attestations arrivent dans le Coffre-fort. Les documents à signer ou à lire y sont signalés.', '#/coffre'],
     ],
     cat: [
       ['Mon temps de travail', [['#/badger', 'Badger', 'Pointer votre arrivée, vos pauses et votre départ, sur place.'], ['#/temps', 'Mon temps', 'Heures faites, heures supplémentaires, compteur de récupération (RCC) et demande de récupération.'], ['#/planning', 'Planning', 'Vos horaires de la semaine ; saisie de votre semaine de travail habituelle, validée par les RH.']]],
@@ -6136,11 +6139,11 @@ const GUIDE = {
   gerant: {
     label: 'Gérant', intro: 'Une vue d\'ensemble, en lecture, sur la société ou le groupe : effectifs par établissement, indicateurs, vie de l\'équipe. La gestion au quotidien reste faite par l\'administrateur.',
     steps: [
-      'Ouvrez le lien d\'invitation envoyé par l\'administrateur et choisissez votre mot de passe.',
-      'Groupe et gérant : chaque société du groupe, ses établissements (SIRET) et le nombre de salariés rattachés.',
-      'Si vous avez plusieurs sociétés, changez de société avec le menu déroulant en haut de l\'accueil.',
-      'Consultez l\'organigramme, les annonces et les actualités de l\'équipe dans Communauté.',
-      'Une question sur un chiffre ou un salarié ? Adressez-vous à l\'administrateur : il dispose du détail.',
+      ['Ouvrez le lien d\'invitation envoyé par l\'administrateur et choisissez votre mot de passe. Vous arrivez sur l\'accueil.', '#/accueil'],
+      ['Groupe et gérant : chaque société du groupe, ses établissements (SIRET) et le nombre de salariés rattachés.', '#/groupe'],
+      ['Si vous avez plusieurs sociétés, changez de société avec le menu déroulant en haut de l\'accueil.', '#/accueil'],
+      ['Consultez les annonces et les actualités de l\'équipe dans Communauté, et l\'organigramme.', '#/equipe'],
+      ['Une question sur un chiffre ou un salarié ? Adressez-vous à l\'administrateur : il dispose du détail.', '#/organigramme'],
     ],
     cat: [
       ['Pilotage du groupe', [['#/groupe', 'Groupe et gérant', 'Sociétés, établissements, effectif par SIRET, administrateurs de chaque société.']]],
@@ -6150,12 +6153,12 @@ const GUIDE = {
   admin: {
     label: 'Administrateur', intro: 'La gestion RH et paie complète : salariés, temps, absences, documents, paie, obligations légales et pilotage. Un responsable (manager) a accès à une partie de ces écrans pour son équipe.',
     steps: [
-      'Paramètres : vérifiez la société (SIRET, convention collective, sites avec adresse pour le badgeage), ajoutez votre logo, activez la double authentification.',
-      'Importez l\'existant : Salariés › import (DSN, Excel), puis le Coffre-fort › Déposer pour les dossiers et bulletins. Lancez « Vérifier le classement des bulletins ».',
-      'Invitez les salariés (Salariés › Inviter) : chacun reçoit un lien pour créer son compte.',
-      'Organisez le temps : Planning (semaine type ou semaine par semaine), règles d\'heures supplémentaires et de récupération dans Paramètres.',
-      'Chaque mois : validez les absences et les variables (Paie › Absences et variables), préparez la paie, déposez les bulletins ; ils arrivent dans le coffre-fort de chacun.',
-      'Suivez les obligations (Pilotage › Obligations et conformité) et les indicateurs (Indicateurs, Impact, Météo de l\'équipe).',
+      ['Paramètres : vérifiez la société (SIRET, convention collective, sites avec adresse pour le badgeage), ajoutez votre logo, activez la double authentification.', '#/parametres'],
+      ['Importez l\'existant : Salariés › import (DSN, Excel), puis le Coffre-fort › Déposer pour les dossiers et bulletins. Lancez « Vérifier le classement des bulletins ».', '#/coffre'],
+      ['Invitez les salariés (Salariés › Inviter) : chacun reçoit un lien pour créer son compte.', '#/salaries'],
+      ['Organisez le temps : Planning (semaine type ou semaine par semaine), règles d\'heures supplémentaires et de récupération dans Paramètres.', '#/planning'],
+      ['Chaque mois : validez les absences et les variables (Paie › Absences et variables), préparez la paie, déposez les bulletins ; ils arrivent dans le coffre-fort de chacun.', '#/variables'],
+      ['Suivez les obligations (Pilotage › Obligations et conformité) et les indicateurs (Indicateurs, Impact, Météo de l\'équipe).', '#/obligations'],
     ],
     cat: [
       ['Salariés et dossiers', [['#/salaries', 'Salariés', 'Fiches, invitations, imports, coordonnées pro, salaires.'], ['#/suivi', 'Suivi RH', 'Visites médicales, fins de période d\'essai, titres de séjour, alertes.'], ['#/mutuelle-rh', 'Mutuelle', 'Contrat, adhésions, dispenses à traiter.'], ['#/materiel', 'Matériel', 'Inventaire du matériel prêté, accusés de remise, restitution.']]],
@@ -6173,21 +6176,113 @@ function viewGuide(v) {
   const mine = viewerOnly ? 'gerant' : (NAV_ROLE || ME.user.role) === 'employee' ? 'salarie' : 'admin';
   // Un salarié voit son guide ; administrateur et responsable voient les trois (pour accompagner leurs équipes)
   const tabs = ME.user.role === 'employee' ? [mine] : ['admin', 'salarie', 'gerant'];
-  let cur = (() => { try { const t = sessionStorage.getItem('zotrh-guide'); return tabs.includes(t) ? t : mine; } catch { return mine; } })();
-  const reachable = (h) => { const r = ROUTES[h]; return r && NAV_ENTRIES.some(([x]) => x === h); };
+  const pref = (() => { try { return JSON.parse(sessionStorage.getItem('zotrh-guide2') || '{}'); } catch { return {}; } })();
+  let cur = tabs.includes(pref.role) ? pref.role : mine, book = ['mode', 'catalogue'].includes(pref.book) ? pref.book : 'mode', list = Boolean(pref.list);
+  const save = () => { try { sessionStorage.setItem('zotrh-guide2', JSON.stringify({ role: cur, book, list })); } catch { /* */ } };
+  const reachable = (h) => NAV_ENTRIES.some(([x]) => x === h) || h === '#/accueil';
   const draw = () => {
     const g = GUIDE[cur];
     v.innerHTML = `<h1>Guide d'utilisation</h1>
-      <p class="muted">Le catalogue de ZotRH et son mode d'emploi${tabs.length > 1 ? ', pour chaque profil' : ''}. Sur chaque écran, le bloc « Mode d'emploi » donne aussi les détails.</p>
-      ${tabs.length > 1 ? `<div class="tabs no-print">${tabs.map((t) => `<button type="button" class="${t === cur ? '' : 'ghost'}" data-gt="${t}">${GUIDE[t].label}</button>`).join('')}</div>` : ''}
-      <div class="card"><h2>${g.label} : mode d'emploi</h2><p>${g.intro}</p><ol class="guide-steps">${g.steps.map((x) => `<li>${x}</li>`).join('')}</ol></div>
-      <h2 style="margin:20px 0 10px">Catalogue des fonctions</h2>
-      <div class="guide-cat">${g.cat.map(([title, items]) => `<div class="card"><h3>${title}</h3>${items.map(([h, l, d]) => `<div class="guide-it"><div><strong>${l}</strong><div class="small muted">${d}</div></div>${reachable(h) ? `<a class="small no-print" href="${h}">Ouvrir ›</a>` : ''}</div>`).join('')}</div>`).join('')}</div>
-      <div class="row no-print" style="margin-top:12px"><button type="button" class="ghost" id="gprint">Imprimer ou enregistrer en PDF</button></div>`;
-    v.querySelectorAll('[data-gt]').forEach((b) => b.addEventListener('click', () => { cur = b.dataset.gt; try { sessionStorage.setItem('zotrh-guide', cur); } catch { /* */ } draw(); }));
-    $('#gprint').addEventListener('click', () => window.print());
+      <div class="guide-bar no-print">
+        ${tabs.length > 1 ? `<div class="tabs">${tabs.map((t) => `<button type="button" class="${t === cur ? '' : 'ghost'}" data-gt="${t}">${GUIDE[t].label}</button>`).join('')}</div>` : ''}
+        <div class="seg" role="group" aria-label="Livre"><button type="button" class="${book === 'mode' ? 'on' : ''}" data-gb="mode">Mode d'emploi</button><button type="button" class="${book === 'catalogue' ? 'on' : ''}" data-gb="catalogue">Catalogue</button></div>
+        <button type="button" class="ghost small" id="glist">${list ? 'Feuilleter le livre' : 'Version liste (imprimable)'}</button>
+      </div>
+      <div id="gbody"></div>`;
+    const body = $('#gbody');
+    if (list) {
+      body.innerHTML = book === 'mode'
+        ? `<div class="card"><h2>${g.label} : mode d'emploi</h2><p>${g.intro}</p><ol class="guide-steps">${g.steps.map(([x]) => `<li>${x}</li>`).join('')}</ol></div>`
+        : `<div class="guide-cat">${g.cat.map(([title, items]) => `<div class="card"><h3>${title}</h3>${items.map(([h, l, d]) => `<div class="guide-it"><div><strong>${l}</strong><div class="small muted">${d}</div></div>${reachable(h) ? `<a class="small no-print" href="${h}">Ouvrir ›</a>` : ''}</div>`).join('')}</div>`).join('')}</div>`;
+      body.insertAdjacentHTML('beforeend', '<div class="row no-print" style="margin-top:12px"><button type="button" class="ghost" id="gprint">Imprimer ou enregistrer en PDF</button></div>');
+      $('#gprint').addEventListener('click', () => window.print());
+    } else flipBook(body, guidePages(cur, book, reachable));
+    v.querySelectorAll('[data-gt]').forEach((b) => b.addEventListener('click', () => { cur = b.dataset.gt; save(); draw(); }));
+    v.querySelectorAll('[data-gb]').forEach((b) => b.addEventListener('click', () => { book = b.dataset.gb; save(); draw(); }));
+    $('#glist').addEventListener('click', () => { list = !list; save(); draw(); });
   };
   draw();
+}
+/** Pages du livre : couverture, sommaire, une page par étape (mode d'emploi) ou par fonction (catalogue), dos. */
+function guidePages(role, book, reachable) {
+  const g = GUIDE[role];
+  const img = (h, alt) => `<div class="fb-shot"><img src="/guide/${role}-${h.slice(2)}.jpg" alt="${esc(alt)}" loading="lazy" onerror="this.parentElement.remove()"></div>`;
+  const open = (h) => (reachable(h) && h !== '#/accueil' ? `<a class="fb-open" href="${h}">Ouvrir cet écran ›</a>` : '');
+  const pages = [];
+  pages.push(`<div class="fb-cover"><img src="/logo.svg" alt="" width="64" height="64"><div class="fb-brand">Zot<b>RH</b></div>
+    <div class="fb-title">${book === 'mode' ? "Mode d'emploi" : 'Catalogue des fonctions'}</div><div class="fb-sub">${g.label}</div><div class="fb-co">${esc(ME.company.name)}</div></div>`);
+  if (book === 'mode') {
+    pages.push(`<div class="fb-in"><div class="fb-kicker">Pour bien commencer</div><h2>${g.label}</h2><p>${g.intro}</p>
+      <ol class="fb-toc">${g.steps.map(([x], i) => `<li><span>${esc(x.split(/[:.]/)[0])}</span><em>p. ${i + 3}</em></li>`).join('')}</ol></div>`);
+    g.steps.forEach(([x, h], i) => pages.push(`<div class="fb-in"><div class="fb-kicker">Étape ${i + 1} sur ${g.steps.length}</div>${img(h, `Écran : étape ${i + 1}`)}<p class="fb-text">${x}</p>${open(h)}</div>`));
+  } else {
+    let n = 3; const toc = [];
+    for (const [title, items] of g.cat) { toc.push([title, n]); n += 1 + items.length; }
+    pages.push(`<div class="fb-in"><div class="fb-kicker">Sommaire</div><h2>Ce que vous pouvez faire</h2><ol class="fb-toc">${toc.map(([t, p]) => `<li><span>${esc(t)}</span><em>p. ${p}</em></li>`).join('')}</ol></div>`);
+    for (const [title, items] of g.cat) {
+      pages.push(`<div class="fb-in fb-chapter"><div class="fb-kicker">Chapitre</div><h2>${title}</h2><ul>${items.map(([, l]) => `<li>${l}</li>`).join('')}</ul></div>`);
+      for (const [h, l, d] of items) pages.push(`<div class="fb-in"><div class="fb-kicker">${title}</div><h3>${l}</h3>${img(h, `Écran : ${l}`)}<p class="fb-text">${d}</p>${open(h)}</div>`);
+    }
+  }
+  pages.push(`<div class="fb-cover fb-back"><div class="fb-title" style="font-size:1.4rem">Besoin d'aide ?</div>
+    <p>Sur chaque écran, le bloc « Mode d'emploi » et le bouton <strong>?</strong> en haut à droite donnent les détails.</p><p>Les mots de la paie et des RH sont expliqués dans <strong>Apprendre</strong>.</p></div>`);
+  return pages.map((html, i) => `${html}${i ? `<div class="fb-num">${i + 1}</div>` : ''}`);
+}
+/** Livre à feuilleter : double page sur ordinateur, page simple sur téléphone ; clic, flèches du clavier ou glisser du doigt. */
+function flipBook(host, pages) {
+  host.innerHTML = `<div class="fb-wrap"><button type="button" class="fb-nav prev" aria-label="Page précédente">‹</button>
+    <div class="fb-book" tabindex="0" aria-live="polite"></div><button type="button" class="fb-nav next" aria-label="Page suivante">›</button></div>
+    <div class="fb-foot"><span id="fbpos"></span></div>`;
+  const bookEl = host.querySelector('.fb-book');
+  const single = () => matchMedia('(max-width: 820px)').matches;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let i = 0, busy = false;
+  const page = (k, cls) => `<div class="fb-page ${cls}">${k >= 0 && k < pages.length ? pages[k] : ''}</div>`;
+  const render = () => {
+    if (single()) { bookEl.className = 'fb-book one'; bookEl.innerHTML = page(i, 'fb-r'); }
+    else { if (i % 2) i -= 1; bookEl.className = 'fb-book two'; bookEl.innerHTML = page(i - 1, 'fb-l') + page(i, 'fb-r'); }
+    const last = single() ? pages.length - 1 : pages.length - (pages.length % 2 ? 1 : 0);
+    host.querySelector('.prev').disabled = i <= 0; host.querySelector('.next').disabled = i >= last;
+    $('#fbpos').textContent = single() ? `Page ${i + 1} sur ${pages.length}` : `${i ? `Pages ${i}–${Math.min(i + 1, pages.length)}` : 'Couverture'} sur ${pages.length}`;
+  };
+  // Une page qui tourne : feuille recto (page quittée) / verso (page suivante), pivotant sur la reliure
+  const turn = (dir) => {
+    if (busy) return;
+    const step = single() ? 1 : 2, to = i + dir * step;
+    const max = single() ? pages.length - 1 : pages.length;
+    if (to < 0 || to > max) return;
+    if (still) { i = to; return render(); }
+    busy = true;
+    const leaf = document.createElement('div');
+    if (single()) {
+      if (dir > 0) { bookEl.innerHTML = page(to, 'fb-r'); leaf.className = 'fb-leaf r'; leaf.innerHTML = `<div class="fb-face front">${pages[i] || ''}</div><div class="fb-face back"></div>`; }
+      else { leaf.className = 'fb-leaf r turned'; leaf.innerHTML = `<div class="fb-face front">${pages[to] || ''}</div><div class="fb-face back"></div>`; }
+    } else if (dir > 0) {
+      bookEl.innerHTML = page(i - 1, 'fb-l') + page(to, 'fb-r');
+      leaf.className = 'fb-leaf r'; leaf.innerHTML = `<div class="fb-face front">${pages[i] || ''}</div><div class="fb-face back">${pages[to - 1] || ''}</div>`;
+    } else {
+      bookEl.innerHTML = page(to - 1, 'fb-l') + page(i, 'fb-r');
+      leaf.className = 'fb-leaf l'; leaf.innerHTML = `<div class="fb-face front">${pages[i - 1] || ''}</div><div class="fb-face back">${pages[to] || ''}</div>`;
+    }
+    bookEl.appendChild(leaf);
+    requestAnimationFrame(() => requestAnimationFrame(() => leaf.classList.toggle('turned')));
+    const done = () => { i = to; busy = false; render(); };
+    leaf.addEventListener('transitionend', done, { once: true });
+    setTimeout(() => { if (busy) done(); }, 900);
+  };
+  host.querySelector('.prev').addEventListener('click', () => turn(-1));
+  host.querySelector('.next').addEventListener('click', () => turn(1));
+  bookEl.addEventListener('click', (ev) => {
+    if (ev.target.closest('a,button')) return;
+    const r = bookEl.getBoundingClientRect(); turn(ev.clientX - r.left < r.width / 2 ? -1 : 1);
+  });
+  bookEl.addEventListener('keydown', (ev) => { if (ev.key === 'ArrowRight') turn(1); if (ev.key === 'ArrowLeft') turn(-1); });
+  let x0 = null;
+  bookEl.addEventListener('touchstart', (ev) => { x0 = ev.touches[0].clientX; }, { passive: true });
+  bookEl.addEventListener('touchend', (ev) => { if (x0 == null) return; const dx = ev.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 40) turn(dx < 0 ? 1 : -1); });
+  addEventListener('resize', () => { if (host.isConnected && !busy) render(); });
+  render();
+  bookEl.focus({ preventScroll: true });
 }
 async function viewMutuelleRh(v) {
   const a = await api('GET', '/api/mutuelle/admin');

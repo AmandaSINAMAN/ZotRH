@@ -406,13 +406,15 @@ function register(app, ctx) {
     const words = new Set(norm(text).split(' ').filter(Boolean));
     if (!words.size) return null;
     const has = (name) => { const t = norm(name).split(' ').filter(Boolean); return t.length > 0 && t.every((w) => words.has(w)); };
-    const byMat = emps.filter((e) => e.matricule && words.has(norm(e.matricule)));
-    if (byMat.length === 1) return { emp: byMat[0], method: 'matricule' };
+    // Plusieurs fiches au même nom (fiche masquée, ancienne fiche) : la seule fiche en poste l'emporte
+    const one = (arr) => { if (arr.length === 1) return arr[0]; const live = arr.filter((e) => e.active && !e.hors_effectif); return arr.length > 1 && live.length === 1 ? live[0] : null; };
+    const byMat = one(emps.filter((e) => e.matricule && words.has(norm(e.matricule))));
+    if (byMat) return { emp: byMat, method: 'matricule' };
     // Nom et prénom en mots entiers (évite qu'un nom très court soit trouvé dans un autre mot)
-    const byName = emps.filter((e) => has(e.last_name) && has(e.first_name));
-    if (byName.length === 1) return { emp: byName[0], method: 'nom et prénom' };
-    const byLast = emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name));
-    if (byLast.length === 1) return { emp: byLast[0], method: 'nom' };
+    const byName = one(emps.filter((e) => has(e.last_name) && has(e.first_name)));
+    if (byName) return { emp: byName, method: 'nom et prénom' };
+    const byLast = one(emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name)));
+    if (byLast) return { emp: byLast, method: 'nom' };
     // Prénom seul (dossier « Amanda ») : seulement s'il n'appartient qu'à un salarié
     const byFirst = emps.filter((e) => norm(e.first_name).length > 2 && has(e.first_name));
     if (byFirst.length === 1 && emps.filter((e) => norm(e.first_name) === norm(byFirst[0].first_name)).length === 1) return { emp: byFirst[0], method: 'prénom' };
@@ -440,7 +442,10 @@ function register(app, ctx) {
     res.json({
       batches: q.all(`SELECT batch, MIN(created_at) AS at, COUNT(*) AS n, SUM(result = 'range') AS ranges, SUM(result = 'doublon') AS doublons, SUM(result = 'a_rattacher') AS a_rattacher,
         SUM(result IN ('refuse','erreur')) AS refuses FROM import_log WHERE company_id = ? GROUP BY batch ORDER BY at DESC LIMIT 30`, req.user.company_id),
-      rows: q.all(`SELECT l.batch, l.filename, l.path, l.size, l.result, l.reason, l.employee_id, l.created_at, e.first_name, e.last_name FROM import_log l LEFT JOIN employees e ON e.id = l.employee_id
+      // Où se trouve le document aujourd'hui (il a pu être déplacé, retiré, ou rester sur une fiche masquée)
+      rows: q.all(`SELECT l.batch, l.filename, l.path, l.size, l.result, l.reason, l.employee_id, l.document_id, l.created_at, e.first_name, e.last_name,
+          d.id AS doc_id, d.title AS doc_title, d.period AS doc_period, n.first_name AS now_first, n.last_name AS now_last, n.id AS now_id, n.active AS now_active, n.hors_effectif AS now_hidden
+        FROM import_log l LEFT JOIN employees e ON e.id = l.employee_id LEFT JOIN documents d ON d.id = l.document_id AND d.company_id = l.company_id LEFT JOIN employees n ON n.id = d.employee_id
         WHERE l.company_id = ?${where} ORDER BY l.id DESC LIMIT 2000`, ...args),
     });
   });
