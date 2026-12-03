@@ -74,7 +74,8 @@ function register(app, ctx) {
       const JSZip = require('jszip');
       const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.params.employeeId, req.user.company_id);
       if (!e) throw new HttpError(404, 'Salarié introuvable');
-      const { iban_enc, dsn_identity_enc, ...fiche } = e; // eslint-disable-line no-unused-vars
+      const { iban_enc, dsn_identity_enc, perso_enc, ...fiche } = e; // eslint-disable-line no-unused-vars
+      try { if (perso_enc) fiche.coordonnees_personnelles = JSON.parse(require('../lib/secret').decrypt(perso_enc)); } catch { /* illisible */ }
       const all = (sql) => { try { return q.all(sql, e.id); } catch { return []; } };
       const zip = new JSZip();
       const data = {

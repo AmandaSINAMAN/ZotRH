@@ -19,6 +19,9 @@ let QR_TOKEN = new URLSearchParams(location.search).get('qr');
 if (QR_TOKEN) history.replaceState(null, '', '/' + (location.hash || '#/badger'));
 // Lien d'invitation reçu par le salarié : /?invitation=<code>
 let INVITE_TOKEN = new URLSearchParams(location.search).get('invitation');
+// Lien d'inscription de l'équipe : /?inscription=<code>
+let SIGNUP_TOKEN = new URLSearchParams(location.search).get('inscription');
+if (SIGNUP_TOKEN) history.replaceState(null, '', '/#/demande-acces');
 if (INVITE_TOKEN) history.replaceState(null, '', '/#/invitation');
 
 const wazeUrl = (lat, lng) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`;
@@ -98,6 +101,7 @@ const ROUTES = {
   '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
   '#/frais': { group: 'Salariés et dossiers', label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { group: 'Documents', label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/mes-coordonnees': { label: 'Mes coordonnées', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesCoordonnees, show: () => Boolean(ME.employee) },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
@@ -111,6 +115,7 @@ const ROUTES = {
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/indicateurs': { label: 'Indicateurs', section: 'RH', roles: ['admin'], view: viewIndicateurs },
   '#/salaries': { group: 'Salariés et dossiers', label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { group: 'Salariés et dossiers', label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
   '#/arrets': { label: 'Arrêts de travail', section: 'Paie', roles: ['admin', 'manager'], view: viewArrets, nav: false, parent: '#/variables' },
@@ -126,6 +131,7 @@ const ROUTES = {
   '#/contacts': { group: 'Conformité', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
+  '#/simulateur': { label: "Simulateur d'embauche", section: 'Paie', roles: ['admin'], view: viewSimulateur },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
@@ -156,7 +162,7 @@ async function router() {
     }
   }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
-  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : viewAuth(); }
+  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
@@ -297,6 +303,9 @@ const ICON_PATHS = {
   '#/variables': '<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>',
   '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
   '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  '#/mes-coordonnees': '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 16.5c.8-1.6 2-2.5 3.5-2.5s2.7.9 3.5 2.5M14 10h5M14 13.5h4"/>',
+  '#/indicateurs': '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  '#/simulateur': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h2M12 11h2M16 11h0M8 15h2M12 15h2M8 18h8"/>',
   '#/apprendre': '<path d="M3 6l9-3 9 3-9 3z"/><path d="M7 8v5c0 1.5 2.2 3 5 3s5-1.5 5-3V8M21 6v6"/>',
   '#/groupe': '<rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6M7 7h4M7 11h4M7 15h4"/>',
   '#/fournisseur': '<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>',
@@ -371,6 +380,57 @@ async function viewInvitation() {
     await api('POST', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`, { password: d.password, email: d.email });
     INVITE_TOKEN = null; ME = null; location.hash = ''; router();
   });
+}
+
+/** Champs des coordonnées personnelles (inscription, espace salarié, fiche RH). */
+function persoFields(p = {}, { email = true } = {}) {
+  const f = (name, label, attrs = '') => `<label>${label}<input name="${name}" value="${esc(p[name] || '')}" data-allow-empty="1" ${attrs}></label>`;
+  return `${email ? f('email', 'E-mail personnel', 'type="email" autocomplete="email"') : ''}${f('phone', 'Téléphone personnel', 'inputmode="tel" autocomplete="tel" placeholder="0692 …"')}
+    ${f('address', 'Adresse', 'autocomplete="street-address" placeholder="n° et rue"')}${f('postal_code', 'Code postal', 'inputmode="numeric" maxlength="5" autocomplete="postal-code" placeholder="974…"')}${f('city', 'Commune', 'autocomplete="address-level2"')}
+    ${f('emergency_name', "Personne à prévenir en cas d'urgence", 'placeholder="Prénom NOM"')}${f('emergency_relation', 'Lien (conjoint, parent…)')}${f('emergency_phone', 'Son téléphone', 'inputmode="tel"')}`;
+}
+// ---------------- Inscription d'un salarié par le lien de l'équipe ----------------
+async function viewSelfSignup() {
+  const v = $('#view');
+  let inv;
+  try { inv = await api('GET', `/api/inscription/${encodeURIComponent(SIGNUP_TOKEN)}`); }
+  catch (e) { v.innerHTML = `<div class="card auth-single"><h1>Lien invalide</h1><p>${esc(e.message)}</p><p><a href="#/connexion" id="tologin">Se connecter</a></p></div>`; $('#tologin').addEventListener('click', () => { SIGNUP_TOKEN = null; }); return; }
+  v.innerHTML = `<div class="card auth-single" style="max-width:640px"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
+    <h1>Créer mon espace salarié</h1><p>${esc(inv.company)} utilise ZotRH : planning, badgeage, congés, bulletins et documents dans votre coffre-fort.</p>
+    <p class="small muted">Votre employeur valide votre demande, puis vous vous connectez avec <strong>votre adresse e-mail personnelle</strong> et le mot de passe choisi ici.</p>
+    <form id="ssf"><fieldset class="efs"><legend>Qui êtes-vous ?</legend><div class="grid">
+      <label>Prénom<input name="first_name" required autocomplete="given-name"></label><label>Nom<input name="last_name" required autocomplete="family-name"></label>
+      <label>Date de naissance<input type="date" name="birth_date" required></label></div></fieldset>
+      <fieldset class="efs"><legend>Mes coordonnées personnelles <small>visibles uniquement du service RH</small></legend><div class="grid">${persoFields({})}</div></fieldset>
+      <fieldset class="efs"><legend>Mon identifiant</legend><div class="grid">
+        <label>Mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
+        <label>Confirmez-le<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label></div>
+        <p class="small muted">Identifiant de connexion : votre e-mail personnel ci-dessus. Votre employeur ne voit jamais votre mot de passe.</p></fieldset>
+      <label class="row small" style="flex-wrap:nowrap;align-items:flex-start"><input type="checkbox" name="rgpd" required style="width:auto;margin-top:3px"> <span>J'ai compris que ces informations servent à la gestion de mon contrat de travail (paie, planning, contact en cas d'urgence), qu'elles sont réservées au service RH de ${esc(inv.company)} et que je peux les consulter et les corriger à tout moment depuis mon espace.</span></label>
+      <button type="submit">Envoyer ma demande</button></form></div>`;
+  const f = $('#ssf'); f.email.required = true; f.phone.required = true;
+  onSubmit(f, async (d) => {
+    if (d.password !== d.password2) throw new Error('Les deux mots de passe sont différents');
+    const r = await api('POST', `/api/inscription/${encodeURIComponent(SIGNUP_TOKEN)}`, { ...d, rgpd: Boolean(d.rgpd) });
+    v.innerHTML = `<div class="card auth-single"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div><h1>Demande envoyée</h1>
+      <p>Merci ${esc(d.first_name)} ! ${esc(r.company)} doit maintenant valider votre demande. ${''}Vous recevrez un e-mail dès que votre espace est ouvert.</p>
+      <p>Ensuite, connectez-vous avec <strong>${esc(d.email)}</strong> et votre mot de passe.</p><p><a href="#/connexion" id="tologin">Aller à la connexion</a></p></div>`;
+    $('#tologin').addEventListener('click', () => { SIGNUP_TOKEN = null; });
+  });
+}
+// ---------------- Mes coordonnées (espace salarié) ----------------
+async function viewMesCoordonnees(v) {
+  const p = await api('GET', '/api/me/perso');
+  const e = ME.employee || {};
+  v.innerHTML = `<h1>Mes coordonnées</h1>
+    <div class="card"><h2>Coordonnées personnelles</h2><p class="small muted">Visibles uniquement du service RH : jamais de vos collègues. Pensez à les mettre à jour si vous déménagez ou changez de numéro.</p>
+      <form id="mpf" class="grid">${persoFields(p)}<div><button type="submit">Enregistrer</button></div></form></div>
+    <div class="card"><h2>Coordonnées professionnelles</h2><p class="small muted">Visibles de vos collègues (annuaire et organigramme).</p>
+      <form id="mprof" class="grid"><label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(e.phone_pro || '')}" placeholder="0692 …"></label>
+      <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(e.email_pro || '')}"></label><div><button type="submit">Enregistrer</button></div></form></div>
+    <p class="small muted">Votre identifiant de connexion se change dans le menu de votre compte. Votre n° de sécurité sociale et votre IBAN sont gérés par le service RH.</p>`;
+  onSubmit($('#mpf'), async (d) => { await api('PUT', '/api/me/perso', d); toast('Coordonnées personnelles enregistrées'); });
+  onSubmit($('#mprof'), async (d) => { await api('PUT', '/api/me/contact', d); ME = null; toast('Coordonnées professionnelles enregistrées'); });
 }
 
 // ---------------- Connexion / création d'entreprise ----------------
@@ -3520,6 +3580,105 @@ async function viewApprendre(v) {
   if ($('#llf')) onSubmit($('#llf'), async (x) => { await api('POST', '/api/apprendre', { ...x, kind: 'lien' }); toast('Ajouté'); viewApprendre(v); });
 }
 
+// ---------------- Indicateurs RH ----------------
+const MOIS_COURT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+/** Histogramme à une série (une couleur), axes discrets, info-bulle au survol, tableau de données à côté. */
+function barChart(points, { fmt = (x) => num(x), title = '' } = {}) {
+  const W = 640, H = 220, L = 54, B = 26, T = 10, max = Math.max(1, ...points.map((p) => p.value)) * 1.1;
+  const step = (W - L - 8) / points.length, bw = Math.max(6, Math.min(36, step - 8));
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const ticks = [0, max / 2, max].map((v) => ({ v, y: y(v) }));
+  const bars = points.map((p, i) => {
+    const x = L + i * step + (step - bw) / 2, top = y(p.value), base = H - B, h = Math.max(0, base - top), r = Math.min(4, h / 2);
+    const d = h ? `M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${base} Z` : '';
+    return `<g class="bc-bar" data-tip="${esc(`${p.label} : ${fmt(p.value)}${p.tip ? ` · ${p.tip}` : ''}`)}"><rect x="${L + i * step}" y="${T}" width="${step}" height="${H - T - B}" fill="transparent"></rect>${d ? `<path d="${d}"></path>` : ''}
+      <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle" class="bc-x">${esc(p.short || p.label)}</text></g>`;
+  }).join('');
+  return `<div class="bc"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">
+    ${ticks.map((t) => `<line x1="${L}" x2="${W - 4}" y1="${t.y}" y2="${t.y}" class="bc-grid"></line><text x="${L - 6}" y="${t.y + 4}" text-anchor="end" class="bc-y">${esc(fmt(Math.round(t.v * 10) / 10))}</text>`).join('')}
+    ${bars}</svg><div class="bc-tip" hidden></div>
+    <details class="small"><summary>Voir les données</summary><table><tbody>${points.map((p) => `<tr><td>${esc(p.label)}</td><td class="num">${esc(fmt(p.value))}</td></tr>`).join('')}</tbody></table></details></div>`;
+}
+function bindCharts(root) {
+  root.querySelectorAll('.bc').forEach((c) => {
+    const tip = c.querySelector('.bc-tip');
+    c.querySelectorAll('.bc-bar').forEach((g) => {
+      g.addEventListener('mouseenter', () => { tip.textContent = g.dataset.tip; tip.hidden = false; g.classList.add('on'); });
+      g.addEventListener('mousemove', (ev) => { const r = c.getBoundingClientRect(); tip.style.left = `${Math.min(r.width - 180, Math.max(0, ev.clientX - r.left + 12))}px`; tip.style.top = `${ev.clientY - r.top - 36}px`; });
+      g.addEventListener('mouseleave', () => { tip.hidden = true; g.classList.remove('on'); });
+    });
+  });
+}
+async function viewIndicateurs(v) {
+  const d = await api('GET', '/api/indicateurs');
+  const k = d.kpis, eur = (x) => `${num(Math.round(x))} €`;
+  const label = (p) => `${MOIS_COURT[Number(p.slice(5)) - 1]} ${p.slice(0, 4)}`, short = (p) => MOIS_COURT[Number(p.slice(5)) - 1];
+  const tile = (t, val, sub) => `<div class="card"><div class="muted small">${t}</div><div class="kpi">${val}</div>${sub ? `<div class="small muted">${sub}</div>` : ''}</div>`;
+  const rep = (title, rows) => `<div class="card"><h2>${title}</h2>${rows.map((r) => `<div class="repart"><span>${esc(r.label)}</span><span class="rbar"><i style="width:${Math.round(r.n / Math.max(1, k.headcount) * 100)}%"></i></span><strong>${r.n}</strong></div>`).join('') || '<p class="muted small">Aucune donnée.</p>'}</div>`;
+  const pay = d.months.filter((m) => m.payroll);
+  v.innerHTML = `<h1>Indicateurs RH</h1>
+    ${modeEmploi('indicateurs', ['Calculés automatiquement à partir des fiches, des absences, des arrêts et des bulletins de ZotRH, sur les 12 derniers mois.',
+      '<strong>Rotation du personnel</strong> : (entrées + sorties) ÷ 2, rapporté à l\'effectif moyen. <strong>Absentéisme</strong> : jours d\'arrêt et d\'absence (hors congés payés) ÷ jours calendaires de présence.',
+      'Survolez une barre pour voir le détail ; « Voir les données » affiche le tableau. Un mot inconnu ? Voir Apprendre.'])}
+    <div class="grid">${tile('Effectif', k.headcount, `${num(k.etp)} ETP`)}${tile('Entrées / sorties (12 mois)', `${k.entries12} / ${k.exits12}`, `rotation ${num(k.turnover)} %`)}
+      ${tile('Absentéisme (12 mois)', `${num(k.absenteeism12)} %`, 'arrêts et absences, hors congés payés')}${tile('Ancienneté moyenne', k.seniority != null ? `${num(k.seniority)} ans` : '—', k.age != null ? `âge moyen ${num(k.age)} ans` : 'âge : dates de naissance à compléter')}
+      ${k.payroll12 ? tile(`Coût employeur (${k.payroll12.months} mois)`, eur(k.payroll12.employer_cost), `brut ${eur(k.payroll12.brut)}`) : ''}</div>
+    <div class="grid2">
+      <div class="card"><h2>Effectif en fin de mois</h2>${barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.headcount, tip: `${num(m.etp)} ETP, ${m.entries} entrée(s), ${m.exits} sortie(s)` })), { title: 'Effectif en fin de mois' })}</div>
+      <div class="card"><h2>Taux d'absentéisme</h2>${barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.absenteeism, tip: `${m.absence_days} jour(s)` })), { fmt: (x) => `${num(x)} %`, title: "Taux d'absentéisme" })}</div>
+    </div>
+    <div class="card"><h2>Coût employeur par mois</h2>${pay.length ? barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.payroll ? m.payroll.employer_cost : 0, tip: m.payroll ? `brut ${eur(m.payroll.brut)}, net payé ${eur(m.payroll.net_paid)}, ${m.payroll.slips} bulletin(s)` : 'pas de bulletin' })), { fmt: eur, title: 'Coût employeur par mois' }) : '<p class="muted small">Apparaît dès que des bulletins sont calculés dans ZotRH.</p>'}</div>
+    <div class="grid">${rep('Par contrat', d.by_contract)}${rep('Par site', d.by_site)}${rep('Par service', d.by_department)}</div>
+    <div class="row"><button type="button" class="ghost small" id="indcsv">Exporter les indicateurs (Excel / CSV)</button></div>`;
+  bindCharts(v);
+  $('#indcsv').addEventListener('click', () => {
+    const rows = [['Mois', 'Effectif', 'ETP', 'Entrées', 'Sorties', "Jours d'absence", 'Absentéisme %', 'Brut', 'Coût employeur', 'Net payé'],
+      ...d.months.map((m) => [label(m.period), m.headcount, m.etp, m.entries, m.exits, m.absence_days, m.absenteeism, m.payroll?.brut ?? '', m.payroll?.employer_cost ?? '', m.payroll?.net_paid ?? ''])];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + rows.map((r) => r.map((c) => `"${String(c).replace('.', ',')}"`).join(';')).join('\r\n')], { type: 'text/csv' }));
+    a.download = 'indicateurs-rh.csv'; a.click();
+  });
+}
+
+// ---------------- Simulateur d'embauche ----------------
+async function viewSimulateur(v, last = null) {
+  const eur = (x) => euros(Math.round(x * 100));
+  v.innerHTML = `<h1>Simulateur d'embauche</h1>
+    ${modeEmploi('simulateur', ['Avant de recruter ou d\'augmenter quelqu\'un : combien touchera le salarié, et combien cela coûte à l\'entreprise.',
+      'Le calcul utilise le même moteur que vos bulletins (Urssaf), avec vos réglages : effectif, LODEOM, mutuelle, prévoyance, versement mobilité.',
+      'Partez du <strong>brut</strong>, du <strong>net</strong> souhaité, ou pour un apprenti du <strong>minimum légal</strong> selon son âge et son année.'])}
+    <div class="card"><form id="simf" class="grid">
+      <label>Je pars de<select name="mode"><option value="brut">Un salaire brut mensuel</option><option value="net">Un salaire net mensuel souhaité</option><option value="apprenti_min">Le minimum légal d'un apprenti</option></select></label>
+      <label>Montant (€ par mois)<input name="amount" inputmode="decimal" placeholder="ex. 2 000" data-allow-empty="1"></label>
+      <label>Contrat<select name="contract_type"><option value="CDI">CDI</option><option value="CDD">CDD</option><option value="APPRENTISSAGE">Apprentissage</option></select></label>
+      <label>Heures par semaine<input name="weekly_hours" value="35" inputmode="decimal"></label>
+      <label class="row small" style="gap:6px;align-self:end"><input type="checkbox" name="cadre" style="width:auto"> Cadre</label>
+      <label class="simapp">Âge de l'apprenti<input name="age" inputmode="numeric" value="19"></label>
+      <label class="simapp">Année du contrat<select name="apprentice_year"><option value="1">1re année</option><option value="2">2e année</option><option value="3">3e année</option></select></label>
+      <div><button type="submit">Calculer</button></div></form></div>
+    <div id="simres"></div>`;
+  const f = $('#simf');
+  const toggle = () => { const app = f.contract_type.value === 'APPRENTISSAGE'; v.querySelectorAll('.simapp').forEach((x) => { x.hidden = !app; }); if (!app && f.mode.value === 'apprenti_min') f.mode.value = 'brut'; f.amount.disabled = f.mode.value === 'apprenti_min'; };
+  f.contract_type.addEventListener('change', toggle); f.mode.addEventListener('change', () => { if (f.mode.value === 'apprenti_min') f.contract_type.value = 'APPRENTISSAGE'; toggle(); }); toggle();
+  onSubmit(f, async (x) => {
+    $('#simres').innerHTML = '<p class="muted small">Calcul en cours…</p>';
+    const r = await api('POST', '/api/simulateur', { ...x, cadre: Boolean(x.cadre) });
+    $('#simres').innerHTML = `<div class="grid">
+        <div class="card"><div class="muted small">Salaire brut</div><div class="kpi">${eur(r.brut)}</div><div class="small muted">par mois · ${eur(r.annual.brut)} par an</div></div>
+        <div class="card"><div class="muted small">Net avant impôt (versé au salarié)</div><div class="kpi">${eur(r.net_before_tax)}</div><div class="small muted">avant prélèvement à la source</div></div>
+        <div class="card"><div class="muted small">Coût pour l'entreprise</div><div class="kpi">${eur(r.employer_cost)}</div><div class="small muted">par mois · ${eur(r.annual.employer_cost)} par an</div></div></div>
+      <div class="card"><h2>Le détail</h2>
+        <div class="absent"><span>Cotisations salariales</span><strong>${eur(r.employee_contrib)}</strong></div>
+        <div class="absent"><span>Cotisations patronales (après réductions)</span><strong>${eur(r.employer_contrib)}</strong></div>
+        ${r.reductions ? `<div class="absent"><span>Dont réductions de cotisations (réduction générale ou LODEOM)</span><strong>− ${eur(r.reductions)}</strong></div>` : ''}
+        ${r.apprentice ? `<p class="small">Apprenti : minimum légal <strong>${r.apprentice.pct} % du SMIC</strong>, soit ${eur(r.apprentice.min_brut)} brut par mois. ${esc(r.apprentice.note)}</p>` : ''}
+        ${r.below_smic ? `<div class="alert medium">Attention : ce brut est inférieur au SMIC pour cet horaire (${eur(r.smic_month)}).</div>` : ''}
+        ${r.cdd_end ? `<p class="small">${esc(r.cdd_end.note)}</p>` : ''}
+        ${(r.warnings || []).map((w) => `<p class="small muted">${esc(w)}</p>`).join('')}
+        <details class="small"><summary>Toutes les cotisations</summary><table><thead><tr><th>Cotisation</th><th class="num">Salarié</th><th class="num">Employeur</th></tr></thead><tbody>${r.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${eur(l.employee)}</td><td class="num">${eur(l.employer)}</td></tr>`).join('')}</tbody></table></details>
+        <p class="small muted">Estimation pour un mois complet (${esc(monthLabel(r.period))}) avec les règles en vigueur ; hors heures supplémentaires, primes et absences. Le minimum de votre convention collective s'applique s'il est plus élevé.</p></div>`;
+  });
+}
+
 // ---------------- RGPD ----------------
 async function viewRgpd(v) {
   const d = await api('GET', '/api/rgpd');
@@ -3608,6 +3767,8 @@ async function viewEmployees(v) {
   const admin = ME.user.role === 'admin';
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
   const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
+  const perso = admin ? await api('GET', '/api/employees-perso').catch(() => ({})) : {};
+  const acc = (e) => (!e.active ? 'sorti' : e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite');
   const money = (n) => (n == null ? '—' : `${num(Math.round(n * 100) / 100)} €`);
   v.innerHTML = `<h1>Salariés</h1>${ME.user.role === 'admin' ? modeEmploi('salaries', ['<strong>Ajoutez</strong> un salarié à la main, ou importez votre tableau Excel : une ligne par personne.',
       '<strong>Complétez chaque fiche</strong> : contrat, heures, salaire de base, classification, taux de prélèvement à la source. Une fiche juste, c\'est un bulletin juste.',
@@ -3620,15 +3781,16 @@ async function viewEmployees(v) {
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
-    <div class="card"><div class="table-wrap"><table>
-      <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
-        <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
-      <tbody>${emps.map((e) => `<tr><td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
+    <div class="card"><div class="table-wrap"><table id="emptab">
+      <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
+        <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th>Coordonnées perso</th>' : ''}${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
+      <tbody>${emps.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''}`)}" data-type="${e.contract_type}" data-status="${acc(e)}"><td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
           <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}<button class="ghost small" data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Doublon…</button>` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
+        ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
         ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
@@ -3636,9 +3798,11 @@ async function viewEmployees(v) {
         <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
 </tr>`).join('')}</tbody>
     </table></div>${admin ? '<p class="notice">Net estimé : mois complet sans heures supplémentaires ni absence, calculé par le moteur officiel de l\'Urssaf avec le taux de prélèvement à la source de la fiche. Le net réel du mois figure sur le bulletin.</p>' : ''}</div>`;
+  tableFilters($('#emptab'), { name: 'salaries', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { compte: 'Espace salarié créé', invite: 'Invité(e), pas encore inscrit(e)', non_invite: 'Pas encore invité(e)', sorti: 'Sorti(e)' }, period: false, searchLabel: 'Rechercher (nom, poste, service)…' });
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
+  api('GET', '/api/inscription-lien').then((l) => { if (l.pending) { const b = $('#accbtn'); b.innerHTML += ` <span class="pill warn">${l.pending} demande(s)</span>`; } }).catch(() => {});
   $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
   $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
   if (admin) dupPanel($('#dupbox'), () => router());
@@ -3887,7 +4051,7 @@ function employeeForm(e, sites, emps = []) {
     <p class="small muted">Les informations personnelles (n° de sécurité sociale, date de naissance, adresse, contacts personnels) sont dans « Identité pour la DSN » et le dossier de Suivi RH : chiffrées et réservées au service RH, jamais visibles des collègues.</p>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
-  ${e && ME.user.role === 'admin' ? '<div id="dsnid"></div>' : ''}
+  ${e && ME.user.role === 'admin' ? '<div id="persobox" class="efs conf" style="margin-top:12px"></div><div id="dsnid"></div>' : ''}
   ${e ? `<p class="small muted">${e.has_account ? 'Espace salarié créé.' : e.invited ? 'Invitation envoyée, en attente.' : 'Pas encore d\'espace salarié : invitez la personne quand votre espace sera prêt, avec le bouton « Accès des salariés ».'}</p>` : ''}</div>`;
   f.scrollIntoView({ behavior: 'smooth' });
   $('#cancel').addEventListener('click', () => { f.innerHTML = ''; });
@@ -3899,6 +4063,13 @@ function employeeForm(e, sites, emps = []) {
     toast('Salarié enregistré'); router();
   });
   if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
+  if ($('#persobox')) (async () => {
+    const box = $('#persobox'), p = await api('GET', `/api/employees/${e.id}/perso`).catch(() => ({}));
+    box.innerHTML = `<details ${p.email || p.phone ? '' : 'open'}><summary><strong>Coordonnées personnelles</strong> <small class="muted">confidentiel : service RH et salarié uniquement</small>${p.email && p.phone && p.city ? ' <span class="pill ok">complètes</span>' : ' <span class="pill warn">à compléter</span>'}</summary>
+      <p class="small muted">Le salarié peut les saisir et les corriger lui-même dans « Mes coordonnées ». ${p.note ? `Ancienne note : « ${esc(p.note)} »` : ''}</p>
+      <form id="ppf" class="grid">${persoFields(p)}<div><button type="submit">Enregistrer</button></div></form></details>`;
+    onSubmit($('#ppf'), async (d) => { await api('PUT', `/api/employees/${e.id}/perso`, d); toast('Coordonnées personnelles enregistrées'); });
+  })();
   // Rôle administrateur : proposé au seul créateur de l'espace, dans la limite prévue
   api('GET', '/api/admins').then((a) => { if (!a.can_grant || a.admins.filter((x) => !x.owner).length >= a.max) f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()); }).catch(() => f.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()));
   if (e && e.contract_type !== 'STAGE') { f.insertAdjacentHTML('beforeend', '<div class="card" id="dpaebox"></div>'); dpaeCard($('#dpaebox'), e.id); }
@@ -3928,6 +4099,8 @@ function accessPanel(box, emps) {
         <select name="role" style="width:auto;margin:0"><option value="employee">Salarié</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select>
         <button type="submit" class="small">${e.invited ? 'Nouveau lien' : 'Créer le lien'}</button></form><div class="acres"></div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
     <button type="button" class="ghost" id="accx">Fermer</button></div>`;
+  box.insertAdjacentHTML('afterbegin', '<div class="card" id="teamlink"></div><div id="signreqs"></div>');
+  teamSignup(box, emps);
   box.scrollIntoView({ behavior: 'smooth' });
   box.querySelector('#accx').addEventListener('click', () => { box.innerHTML = ''; });
   api('GET', '/api/admins').then((a) => { if (!a.can_grant || a.admins.filter((x) => !x.owner).length >= a.max) box.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()); }).catch(() => box.querySelectorAll('[data-admin-opt]').forEach((o) => o.remove()));
@@ -3940,6 +4113,48 @@ function accessPanel(box, emps) {
       <a href="sms:?&body=${encodeURIComponent(msg)}">SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div>`;
     out.querySelector('button').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { out.querySelector('input').select(); } });
     toast('Lien d\'invitation créé');
+  }));
+}
+
+/** Lien d'inscription de l'équipe (chacun crée son compte avec son identifiant personnel) et demandes à valider. */
+async function teamSignup(box, emps) {
+  const lbox = box.querySelector('#teamlink'), rbox = box.querySelector('#signreqs');
+  const drawLink = (l) => {
+    const msg = l.url ? `Bonjour, voici le lien pour créer votre espace salarié ZotRH avec votre adresse e-mail personnelle : ${l.url}` : '';
+    lbox.innerHTML = `<h2>Inscription libre de l'équipe</h2>
+      <p class="small">Un seul lien pour toute l'équipe : chaque salarié crée lui-même son compte avec <strong>son e-mail personnel</strong> et son mot de passe, et saisit ses coordonnées personnelles (adresse, téléphone, personne à prévenir). Vous validez ensuite chaque demande en la rattachant à la bonne fiche : personne n'accède à rien sans votre accord.</p>
+      ${l.url ? `<div class="calurl"><input readonly value="${esc(l.url)}"><button type="button" class="small" id="tlcopy">Copier</button></div>
+        <div class="row small"><a href="sms:?&body=${encodeURIComponent(msg)}">Envoyer par SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a><a href="mailto:?subject=${encodeURIComponent('Votre espace salarié ZotRH')}&body=${encodeURIComponent(msg)}">E-mail</a>
+        <button type="button" class="ghost small" id="tlnew">Changer le lien</button><button type="button" class="ghost small" id="tloff">Désactiver</button></div>
+        <p class="small muted">« Changer le lien » rend l'ancien inutilisable (par exemple s'il a circulé hors de l'équipe).</p>`
+    : '<button type="button" id="tlnew">Créer le lien d\'inscription</button>'}`;
+    lbox.querySelector('#tlcopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(l.url); toast('Lien copié'); } catch { lbox.querySelector('input').select(); } });
+    lbox.querySelector('#tlnew').addEventListener('click', async () => { if (l.url && !confirm("L'ancien lien ne fonctionnera plus. Continuer ?")) return; try { drawLink(await api('POST', '/api/inscription-lien', { action: 'create' })); } catch (e) { toast(e.message); } });
+    lbox.querySelector('#tloff')?.addEventListener('click', async () => { try { drawLink(await api('POST', '/api/inscription-lien', { action: 'disable' })); } catch (e) { toast(e.message); } });
+  };
+  drawLink(await api('GET', '/api/inscription-lien'));
+  const reqs = await api('GET', '/api/inscriptions');
+  const pending = reqs.filter((r) => r.status === 'pending'), done = reqs.filter((r) => r.status !== 'pending');
+  const free = emps.filter((e) => e.active && !e.has_account && !e.hors_effectif).sort((a, b) => a.last_name.localeCompare(b.last_name));
+  rbox.innerHTML = pending.length || done.length ? `<div class="card"><h2>Demandes d'accès (${pending.length} à valider)</h2>
+    ${pending.map((r) => `<div class="alert low"><div><strong>${pn(r)}</strong> <small class="muted">née / né le ${fr(r.birth_date)} · ${esc(r.email)} · ${esc(r.phone)}${r.city ? ` · ${esc(r.city)}` : ''} · demande du ${fr(r.created_at.slice(0, 10))}</small></div>
+      <form class="row sgf" data-id="${r.id}" style="margin-top:6px"><select name="employee_id" style="width:auto;flex:1;margin:0"><option value="">Nouvelle fiche (nouveau salarié)</option>${free.map((e) => `<option value="${e.id}" ${e.id === r.suggestion ? 'selected' : ''}>Fiche existante : ${pn(e)}${e.job_title ? ` (${esc(e.job_title)})` : ''}</option>`).join('')}</select>
+        <label class="sgnew small" ${r.suggestion ? 'hidden' : ''}>Entrée le <input type="date" name="start_date" value="${today()}" style="width:auto;margin:0"></label>
+        <button type="submit" class="small">Valider</button><button type="button" class="ghost small" data-sgno="${r.id}">Refuser</button></form>
+      ${r.suggestion ? '<small class="muted">Fiche trouvée d\'après le nom : vérifiez avant de valider.</small>' : '<small class="warn-t">Aucune fiche à ce nom : choisissez la bonne fiche dans la liste, ou créez-en une.</small>'}</div>`).join('') || '<p class="muted small">Aucune demande en attente.</p>'}
+    ${done.length ? `<details class="small"><summary>Traitées ces 30 derniers jours (${done.length})</summary>${done.map((r) => `<div class="absent"><span>${pn(r)} · ${esc(r.email)}</span><span>${r.status === 'approved' ? '<span class="pill ok">validée</span>' : '<span class="pill">refusée</span>'}</span></div>`).join('')}</details>` : ''}</div>` : '';
+  rbox.querySelectorAll('.sgf').forEach((f) => {
+    const sync = () => { f.querySelector('.sgnew').hidden = Boolean(f.employee_id.value); };
+    f.employee_id.addEventListener('change', sync);
+    onSubmit(f, async (d) => {
+      const r = await api('POST', `/api/inscriptions/${f.dataset.id}/valider`, { employee_id: d.employee_id ? Number(d.employee_id) : null, start_date: d.start_date });
+      toast(r.emailed ? 'Accès ouvert : le salarié a été prévenu par e-mail' : 'Accès ouvert : prévenez le salarié qu\'il peut se connecter');
+      DIR = null; router();
+    });
+  });
+  rbox.querySelectorAll('[data-sgno]').forEach((b) => b.addEventListener('click', async () => {
+    const reason = prompt('Refuser cette demande ? Motif (facultatif, pour votre historique) :'); if (reason === null) return;
+    try { await api('POST', `/api/inscriptions/${b.dataset.sgno}/refuser`, { reason }); toast('Demande refusée'); teamSignup(box, emps); } catch (e) { toast(e.message); }
   }));
 }
 

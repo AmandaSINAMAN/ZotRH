@@ -1,0 +1,26 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test('simulateur : brut → net et coût, net → brut, minimum apprenti ; indicateurs RH', async (t) => {
+  const server = createApp(openDb(':memory:'), { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  const a = (await call('POST', '/api/simulateur', { mode: 'brut', amount: '2000', contract_type: 'CDI' })).data;
+  assert.equal(a.brut, 2000); assert.ok(a.net_before_tax > 1400 && a.net_before_tax < 1700, JSON.stringify(a));
+  assert.ok(a.employer_cost > 2000); assert.equal(a.annual.brut, 24000);
+  const n = (await call('POST', '/api/simulateur', { mode: 'net', amount: String(a.net_before_tax), contract_type: 'CDI' })).data;
+  assert.ok(Math.abs(n.brut - 2000) < 1, `brut retrouvé ${n.brut}`);
+  const ap = (await call('POST', '/api/simulateur', { mode: 'apprenti_min', contract_type: 'APPRENTISSAGE', age: 19, apprentice_year: 1 })).data;
+  assert.equal(ap.apprentice.pct, 43); assert.ok(Math.abs(ap.brut - ap.smic_month * 0.43) < 0.02);
+  // Indicateurs
+  await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', birth_date: '1990-05-01' });
+  const i = (await call('GET', '/api/indicateurs')).data;
+  assert.equal(i.months.length, 12); assert.ok(i.kpis.headcount >= 1); assert.ok(i.kpis.seniority > 2);
+  assert.ok(i.by_contract.length >= 1);
+});

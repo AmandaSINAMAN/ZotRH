@@ -61,7 +61,9 @@ const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
 const rgpdRoutes = require('./routes/rgpd');
 const doublons = require('./routes/doublons');
+const inscription = require('./routes/inscription');
 const apprendre = require('./routes/apprendre');
+const indicateurs = require('./routes/indicateurs');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -118,6 +120,7 @@ function createApp(db, opts = {}) {
 
   // ---------- Authentification ----------
   const loginAttempts = new Map();
+  let inscriptionApi = null;
   const sec = securite.create({ q, clock });
   const mail = mailer.create({ q, fetchImpl });
   const push = pushRoutes.create({ q, sender: opts.pushSender, also: (ids, n) => mail.notifyUsers(ids, n) });
@@ -194,6 +197,7 @@ function createApp(db, opts = {}) {
       a.n += 1;
       if (a.n >= 5) { a.until = Date.now() + 10 * 60000; a.n = 0; }
       loginAttempts.set(key, a);
+      if (!u && inscriptionApi?.pendingFor(key)) throw new HttpError(401, "Votre demande d'accès est en attente : votre employeur doit la valider. Vous recevrez un e-mail dès que c'est fait.");
       throw new HttpError(401, 'Identifiants incorrects');
     }
     loginAttempts.delete(key);
@@ -452,7 +456,7 @@ function createApp(db, opts = {}) {
 
   // ---------- Salariés ----------
   function publicEmployee(e, withBank) {
-    const { iban_enc, dsn_identity_enc, registre_enc, ...rest } = e; // eslint-disable-line no-unused-vars
+    const { iban_enc, dsn_identity_enc, registre_enc, perso_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
     if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; delete out.cp_ref_gross_cents; }
@@ -1984,7 +1988,9 @@ function createApp(db, opts = {}) {
     return { bytes, ext: (d.mime && MIME_EXT[d.mime]) || fileType(bytes).ext };
   } });
   doublons.register(app, { q, db, auth, role, audit, bad, HttpError });
+  inscriptionApi = inscription.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, hashPassword, token, sha256, mail });
   apprendre.register(app, { q, db, auth, role, audit, bad, HttpError });
+  indicateurs.register(app, { q, auth, role, clock });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { q, role, bad, audit, auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

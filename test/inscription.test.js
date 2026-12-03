@@ -1,0 +1,68 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test("inscription libre d'un salarié avec son identifiant personnel, validée par l'administrateur", async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const mk = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
+  const adm = mk(), pub = mk();
+  await adm('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  const fiche = (await adm('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
+
+  // Sans lien, rien n'est possible
+  assert.equal((await pub('GET', '/api/inscription/faux')).status, 404);
+  const link = (await adm('POST', '/api/inscription-lien', { action: 'create' })).data;
+  const tok = new URL(link.url).searchParams.get('inscription');
+  assert.equal((await pub('GET', `/api/inscription/${tok}`)).data.company, 'CFA Démo');
+
+  const demande = { first_name: 'Lea', last_name: 'Hoarau', birth_date: '1995-04-02', email: 'Lea.perso@exemple.re', phone: '0692 11 22 33', address: '1 rue des Lilas', postal_code: '97400', city: 'Saint-Denis', emergency_name: 'Paul HOARAU', emergency_phone: '0692 44 55 66', password: 'unmotdepasse!', password2: 'x', rgpd: true };
+  assert.equal((await pub('POST', `/api/inscription/${tok}`, { ...demande, rgpd: false })).status, 400, 'case RGPD obligatoire');
+  assert.equal((await pub('POST', `/api/inscription/${tok}`, demande)).status, 201);
+  assert.equal((await pub('POST', `/api/inscription/${tok}`, demande)).status, 400, 'demande déjà en attente');
+
+  // Connexion impossible avant validation, avec un message clair
+  const early = await pub('POST', '/api/login', { email: 'lea.perso@exemple.re', password: 'unmotdepasse!' });
+  assert.equal(early.status, 401); assert.match(early.data.error, /attente/);
+
+  const reqs = (await adm('GET', '/api/inscriptions')).data;
+  assert.equal(reqs.length, 1); assert.equal(reqs[0].suggestion, fiche.id, 'fiche retrouvée par le nom');
+  assert.equal((await adm('GET', '/api/inscription-lien')).data.pending, 1);
+  const ok = await adm('POST', `/api/inscriptions/${reqs[0].id}/valider`, { employee_id: fiche.id });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+
+  // Connexion avec l'e-mail personnel, coordonnées visibles par le salarié et le RH
+  assert.equal((await pub('POST', '/api/login', { email: 'lea.perso@exemple.re', password: 'unmotdepasse!' })).status, 200);
+  const me = (await pub('GET', '/api/me')).data;
+  assert.equal(me.employee.id, fiche.id); assert.equal(me.employee.perso_enc, undefined, 'jamais le chiffré');
+  const p = (await pub('GET', '/api/me/perso')).data;
+  assert.equal(p.city, 'Saint-Denis'); assert.equal(p.emergency_name, 'Paul HOARAU');
+  assert.equal((await pub('PUT', '/api/me/perso', { city: 'Saint-Paul', postal_code: '974' })).status, 400, 'code postal invalide');
+  assert.equal((await pub('PUT', '/api/me/perso', { city: 'Saint-Paul', postal_code: '97460' })).status, 200);
+  assert.equal((await adm('GET', `/api/employees/${fiche.id}/perso`)).data.city, 'Saint-Paul');
+  assert.equal((await adm('GET', '/api/employees-perso')).data[fiche.id].phone, '0692 11 22 33');
+  assert.equal((await pub('GET', '/api/employees-perso')).status, 403, 'réservé au RH');
+  assert.equal((await pub('GET', `/api/employees/${fiche.id}/perso`)).status, 403);
+
+  // Nouvelle personne sans fiche : création de la fiche à la validation ; refus possible
+  await pub('POST', '/api/logout');
+  await pub('POST', `/api/inscription/${tok}`, { ...demande, first_name: 'Noé', last_name: 'Payet', email: 'noe@exemple.re' });
+  await pub('POST', `/api/inscription/${tok}`, { ...demande, first_name: 'Inconnu', last_name: 'X', email: 'x@exemple.re' });
+  const list = (await adm('GET', '/api/inscriptions')).data.filter((r) => r.status === 'pending');
+  const noe = list.find((r) => r.first_name === 'Noé'), x = list.find((r) => r.first_name === 'Inconnu');
+  assert.equal(noe.suggestion, null);
+  assert.equal((await adm('POST', `/api/inscriptions/${noe.id}/valider`, {})).status, 400, "date d'entrée obligatoire");
+  const created = await adm('POST', `/api/inscriptions/${noe.id}/valider`, { start_date: '2026-12-01' });
+  assert.equal(created.status, 200);
+  assert.ok((await adm('GET', '/api/employees')).data.some((e) => e.id === created.data.employee_id && e.last_name === 'PAYET'));
+  assert.equal((await adm('POST', `/api/inscriptions/${x.id}/refuser`, { reason: 'inconnu' })).status, 200);
+  assert.equal((await pub('POST', '/api/login', { email: 'x@exemple.re', password: 'unmotdepasse!' })).status, 401);
+
+  // Lien changé : l'ancien ne marche plus
+  await adm('POST', '/api/inscription-lien', { action: 'create' });
+  assert.equal((await pub('GET', `/api/inscription/${tok}`)).status, 404);
+});

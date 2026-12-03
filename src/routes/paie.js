@@ -549,6 +549,49 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // ---------- Simulateur d'embauche : brut ↔ net, coût employeur, avec les réglages réels de l'entreprise ----------
+  // Grille légale de l'apprenti (% du SMIC selon l'âge et l'année d'exécution du contrat ; 26 ans et plus : 100 %)
+  const APPRENTI = { 1: [27, 43, 53, 100], 2: [39, 51, 61, 100], 3: [55, 67, 78, 100] };
+  const apprentiPct = (age, year) => { const row = APPRENTI[Math.min(3, Math.max(1, Number(year) || 1))]; const a = Number(age) || 18; return a < 18 ? row[0] : a <= 20 ? row[1] : a <= 25 ? row[2] : row[3]; };
+  app.post('/api/simulateur', auth, role('admin'), async (req, res, next) => {
+    try {
+      const b = req.body || {}, c = company(req.user.company_id);
+      const contract = ['CDI', 'CDD', 'APPRENTISSAGE'].includes(b.contract_type) ? b.contract_type : 'CDI';
+      const weekly = Math.min(48, Math.max(1, Number(String(b.weekly_hours || 35).replace(',', '.')) || 35));
+      const today = R.localDate(clock()), period = today.slice(0, 7);
+      const site = b.site_id ? q.get('SELECT id FROM sites WHERE id = ? AND company_id = ?', Number(b.site_id), c.id) : q.get('SELECT id FROM sites WHERE company_id = ? ORDER BY id LIMIT 1', c.id);
+      const kp = await require('../lib/payroll').keyParameters(`01/${period.slice(5)}/${period.slice(0, 4)}`);
+      const smicMonth = Math.round(kp.smic_hourly * 151.67 * Math.min(1, weekly / 35) * 100) / 100;
+      let pct = null;
+      if (contract === 'APPRENTISSAGE') pct = apprentiPct(b.age, b.apprentice_year);
+      const emp = (brut) => ({ id: 0, company_id: c.id, first_name: 'Simulation', last_name: '', contract_type: contract, weekly_hours: weekly, cadre: b.cadre ? 1 : 0,
+        start_date: `${period}-01`, end_date: contract === 'CDD' ? `${period}-28` : null, base_salary_cents: Math.round(brut * 100), mutuelle: 'adherent', site_id: site?.id || null, pas_rate: 0 });
+      const run = async (brut) => compute(c, emp(brut), period, { pas_rate: 0 });
+      let brut = Number(String(b.amount || '').replace(/\s/g, '').replace(',', '.'));
+      if (b.mode === 'apprenti_min' && pct) brut = Math.round(smicMonth * pct) / 100;
+      if (!(brut > 0)) throw bad('Indiquez un montant');
+      let slip;
+      if (b.mode === 'net') {
+        // Recherche du brut qui donne le net voulu (net avant impôt)
+        let lo = brut, hi = brut * 2.5;
+        for (let i = 0; i < 22; i++) { const mid = (lo + hi) / 2; const s = await run(mid); if (s.totals.net_before_tax < brut) lo = mid; else hi = mid; }
+        brut = Math.round(hi * 100) / 100; slip = await run(brut);
+      } else slip = await run(brut);
+      const t = slip.totals;
+      const annual = (x) => Math.round(x * 12 * 100) / 100;
+      res.json({
+        brut: slip.brut, net_before_tax: t.net_before_tax, net_social: t.net_social, employee_contrib: t.employee, employer_contrib: t.employer, employer_cost: t.employer_cost,
+        reductions: Math.round(((t.exonerations || 0) + (t.lodeom || 0)) * 100) / 100,
+        annual: { brut: annual(slip.brut), employer_cost: annual(t.employer_cost), net_before_tax: annual(t.net_before_tax) },
+        cdd_end: contract === 'CDD' ? { precarite_pct: 10, note: "En fin de CDD : indemnité de précarité de 10 % du brut total (sauf exceptions) et indemnité de congés payés de 10 %, si les congés n'ont pas été pris." } : null,
+        apprentice: contract === 'APPRENTISSAGE' ? { pct, min_brut: Math.round(smicMonth * pct) / 100, note: 'Minimum légal ; la convention collective peut prévoir plus.' } : null,
+        smic_month: smicMonth, below_smic: contract !== 'APPRENTISSAGE' && slip.brut < smicMonth - 0.01,
+        lines: slip.lines.filter((l) => l.employee || l.employer).map((l) => ({ label: l.label, employee: l.employee || 0, employer: l.employer || 0 })),
+        warnings: slip.warnings.filter((w) => !/prélèvement à la source|taux neutre/i.test(w)), period,
+      });
+    } catch (err) { next(err); }
+  });
+
   return { suggestedVars };
 }
 
