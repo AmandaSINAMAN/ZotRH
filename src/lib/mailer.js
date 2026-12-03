@@ -43,13 +43,17 @@ function create({ q, fetchImpl }) {
   try { q.run('ALTER TABLE companies ADD COLUMN mail_cfg TEXT'); } catch { /* déjà présente */ }
 
   const cfgOf = (companyId) => {
-    const c = companyId && q.get('SELECT name, mail_cfg FROM companies WHERE id = ?', companyId);
+    const c = companyId && q.get('SELECT name, mail_cfg, owner_user_id FROM companies WHERE id = ?', companyId);
     let x = {}; try { x = JSON.parse(c?.mail_cfg || '{}'); } catch { x = {}; }
     let key = null; try { key = x.key_enc ? decrypt(x.key_enc) : null; } catch { key = null; }
     key = key || process.env.BREVO_API_KEY || null;
     const categories = Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, x.categories?.[k] ?? v.on]));
-    return { company: c?.name || '', enabled: Boolean(x.enabled) && Boolean(key), active: Boolean(x.enabled), key, has_key: Boolean(key), own_key: Boolean(x.key_enc),
-      sender_email: x.sender_email || process.env.MAIL_FROM || '', sender_name: x.sender_name || c?.name || 'ZotRH', reply_to: x.reply_to || '', prefer_pro: Boolean(x.prefer_pro), categories, last_recap: x.last_recap || null, raw: x };
+    // Clé du serveur (BREVO_API_KEY) : e-mails actifs d'office pour chaque structure, sauf si elle les a coupés
+    const on = x.enabled !== undefined ? Boolean(x.enabled) : Boolean(process.env.BREVO_API_KEY);
+    // Réponses : à l'adresse choisie par la structure, sinon à son administrateur principal
+    let owner = ''; try { owner = c?.owner_user_id ? q.get('SELECT email FROM users WHERE id = ?', c.owner_user_id)?.email || '' : ''; } catch { owner = ''; }
+    return { company: c?.name || '', enabled: on && Boolean(key), active: on, auto: x.enabled === undefined && Boolean(process.env.BREVO_API_KEY), key, has_key: Boolean(key), own_key: Boolean(x.key_enc),
+      sender_email: x.sender_email || process.env.MAIL_FROM || '', sender_name: x.sender_name || c?.name || 'ZotRH', reply_to: x.reply_to || owner, prefer_pro: Boolean(x.prefer_pro), categories, last_recap: x.last_recap || null, raw: x };
   };
   function saveCfg(companyId, patch) {
     const c = q.get('SELECT mail_cfg FROM companies WHERE id = ?', companyId);

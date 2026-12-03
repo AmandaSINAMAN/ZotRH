@@ -8,7 +8,7 @@ function register(app, ctx) {
 
   const view = (companyId) => {
     const c = mail.cfgOf(companyId);
-    return { active: c.active, enabled: c.enabled, has_key: c.has_key, own_key: c.own_key, sender_email: c.sender_email, sender_name: c.sender_name, reply_to: c.reply_to, prefer_pro: c.prefer_pro,
+    return { active: c.active, auto: c.auto, enabled: c.enabled, has_key: c.has_key, own_key: c.own_key, sender_email: c.sender_email, sender_name: c.sender_name, reply_to: c.reply_to, prefer_pro: c.prefer_pro,
       categories: c.categories, labels: Object.fromEntries(Object.entries(mail.CATEGORIES).map(([k, v]) => [k, v.label])), last_recap: c.last_recap,
       log: q.all('SELECT to_email, subject, category, status, error, created_at FROM mail_log WHERE company_id = ? ORDER BY id DESC LIMIT 20', companyId),
       sent_today: q.get("SELECT COUNT(*) AS n FROM mail_log WHERE company_id = ? AND status = 'envoye' AND created_at >= date('now')", companyId).n };

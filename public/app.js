@@ -2581,7 +2581,8 @@ async function mailCard(box) {
   const m = await api('GET', '/api/mail/settings');
   box.innerHTML = `<h2>E-mails automatiques (Brevo)</h2>
     <p class="small">ZotRH envoie un e-mail en plus des notifications de l'application : invitations, documents à signer, bulletins, congés, et un récapitulatif chaque matin pour les administrateurs. Le contenu reste sobre (aucun montant, aucun motif médical, aucun document joint) : le salarié se connecte pour voir le détail.</p>
-    <details class="small"><summary><strong>Comment obtenir la clé Brevo (gratuit, 300 e-mails par jour)</strong></summary><ol>
+    ${m.has_key && !m.own_key ? `<div class="alert info small">E-mails fournis par ZotRH : rien à configurer. ${m.active ? 'Ils sont <strong>activés</strong> pour votre structure' : 'Ils sont <strong>désactivés</strong> pour votre structure'} ; les réponses des salariés arrivent à ${esc(m.reply_to || 'votre adresse')}. Vous pouvez choisir les catégories ci-dessous, ou utiliser votre propre compte Brevo (facultatif).</div>` : ''}
+    <details class="small"><summary><strong>${m.has_key && !m.own_key ? 'Utiliser mon propre compte Brevo (facultatif)' : 'Comment obtenir la clé Brevo (gratuit, 300 e-mails par jour)'}</strong></summary><ol>
       <li>Créez un compte gratuit sur brevo.com.</li><li>Dans Brevo : <em>Expéditeurs, domaines et IP dédiées › Expéditeurs</em>, ajoutez l'adresse qui enverra les e-mails (ex. rh@votre-domaine.re) et validez-la avec le lien reçu.</li>
       <li>Pour éviter les indésirables, authentifiez votre domaine dans <em>Domaines</em> (Brevo indique les enregistrements à ajouter chez votre hébergeur, par exemple OVH).</li>
       <li>Dans <em>SMTP & API › Clés API</em>, créez une clé et collez-la ci-dessous. Elle est chiffrée et ne s'affichera plus jamais, même pour vous.</li></ol></details>
