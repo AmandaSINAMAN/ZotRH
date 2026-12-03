@@ -16,7 +16,7 @@ test('export des variables pour Openpaye : nom de fichier, matricule, colonnes r
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text(), headers: r.headers };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', matricule: '000101', start_date: '2025-01-06', base_salary: '2100' })).data;
   const l = (await call('POST', '/api/leaves', { employee_id: e.id, type: 'MALADIE', start_date: '2026-11-02', end_date: '2026-11-03' })).data;
   await call('POST', `/api/leaves/${l.id}/decide`, { status: 'approved' });

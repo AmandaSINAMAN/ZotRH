@@ -27,7 +27,7 @@ test('éditeur de modèles : HTML enregistré, champs remplis et échappés, ape
   const url = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; const ct = r.headers.get('content-type') || ''; return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa <b>', last_name: 'Hoarau', start_date: '2024-01-08' })).data;
   // Aperçu d'un modèle de la galerie avant création, dans une autre mise en page
   const ap = await call('GET', '/api/modeles/preset/note_service/apercu.pdf?design=lagon');

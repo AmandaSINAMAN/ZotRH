@@ -24,6 +24,13 @@ let INVITE_TOKEN = (/^[A-Za-z0-9_-]+/.exec(new URLSearchParams(location.search).
 let SIGNUP_TOKEN = new URLSearchParams(location.search).get('inscription');
 if (SIGNUP_TOKEN) history.replaceState(null, '', '/#/demande-acces');
 if (INVITE_TOKEN) history.replaceState(null, '', '/#/invitation');
+// Lien « mot de passe oublié » : /?reinit=<code>
+let RESET_TOKEN = (/^[A-Za-z0-9_-]+/.exec(new URLSearchParams(location.search).get('reinit') || '') || [])[0] || null;
+if (RESET_TOKEN) history.replaceState(null, '', '/#/nouveau-mot-de-passe');
+// Activité réelle de la personne (clic, touche, défilement) : seule elle prolonge la session ; les rafraîchissements
+// automatiques (badges, discussions) ne la prolongent pas, d'où la déconnexion après inactivité
+let LAST_ACT = Date.now();
+for (const ev of ['pointerdown', 'keydown', 'touchstart', 'wheel']) addEventListener(ev, () => { LAST_ACT = Date.now(); }, { passive: true, capture: true });
 
 const wazeUrl = (lat, lng) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`;
 const mapsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
@@ -35,8 +42,14 @@ async function api(method, url, body) {
   const headers = { 'Content-Type': 'application/json' };
   // En vue « Mon espace salarié », l'administrateur reçoit exactement ce que reçoit un salarié (sauf pour /api/me)
   if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee' && url !== '/api/me') headers['X-ZotRH-View'] = 'perso';
+  if (Date.now() - LAST_ACT < 120000) headers['X-ZotRH-Active'] = '1';
   const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
-  if (res.status === 401 && url !== '/api/me') { ME = null; location.hash = '#/connexion'; throw new Error('Session expirée'); }
+  if (res.status === 401 && !/^\/api\/(me|login|password)/.test(url)) {
+    const j = await res.json().catch(() => ({}));
+    if (j.code === 'idle') { try { sessionStorage.setItem('zotrh-bye', j.error); } catch { /* */ } }
+    ME = null; location.hash = '#/connexion'; router(); throw new Error(j.error || 'Session expirée');
+  }
+  if (res.status === 401 && url === '/api/me') { const j = await res.clone().json().catch(() => ({})); if (j.code === 'idle') { try { sessionStorage.setItem('zotrh-bye', j.error); } catch { /* */ } } }
   const type = res.headers.get('content-type') || '';
   const data = type.includes('json') ? await res.json() : await res.text();
   if (!res.ok) { const err = new Error(data.error || 'Erreur'); err.code = data.code; err.reason = data.reason_code; throw err; }
@@ -142,6 +155,7 @@ const ROUTES = {
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
+  '#/securite': { label: 'Sécurité de mon compte', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewSecurite },
   '#/mentions-site': { label: 'Mentions légales du site', section: 'Paramètres', roles: ['admin'], view: viewMentionsSite, show: () => Boolean(ME.publisher) },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/rgpd': { label: 'RGPD', section: 'Paramètres', roles: ['admin'], view: viewRgpd },
@@ -172,7 +186,7 @@ async function router() {
   // Lien d'invitation ouvert dans un navigateur déjà connecté (ex. compte personnel de l'administrateur) : on l'affiche quand même
   if (ME && INVITE_TOKEN && location.hash === '#/invitation') { $('#topbar').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; document.body.classList.remove('home-on'); return viewInvitation(); }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
-  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; return INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
+  if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; return RESET_TOKEN ? viewResetPassword() : INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
@@ -590,6 +604,7 @@ function viewAuth() {
       <label>E-mail<input name="email" type="email" required autocomplete="username"></label>
       <label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
       <button type="submit">Se connecter</button>
+      <p class="small"><a href="#" id="forgot">Mot de passe oublié ?</a></p>
       <p class="small" data-signup><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
     </div>
   </div></section>
@@ -640,6 +655,17 @@ function viewAuth() {
     v.querySelectorAll('[data-signup]').forEach((x) => x.remove());
     if (signup) $('#f').outerHTML = '<p>La création d\'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.</p><p class="small"><a href="#/connexion">Se connecter</a></p>';
   }).catch(() => {});
+  const bye = (() => { try { const m = sessionStorage.getItem('zotrh-bye'); sessionStorage.removeItem('zotrh-bye'); return m; } catch { return null; } })();
+  if (bye && $('#f')) $('#f').insertAdjacentHTML('afterbegin', `<p class="alert info small">${esc(bye)}. Reconnectez-vous pour continuer.</p>`);
+  $('#forgot')?.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const mailv = $('#f [name=email]')?.value || '';
+    $('#f').outerHTML = `<form id="ff"><h2 class="lp-formt">Mot de passe oublié</h2><p class="small muted">Indiquez l'adresse de votre compte : vous recevrez un lien pour choisir un nouveau mot de passe (valable 30 minutes).</p>
+      <label>E-mail<input name="email" type="email" required autocomplete="username" value="${esc(mailv)}"></label><button type="submit">Recevoir le lien</button>
+      <p class="small"><a href="#/connexion" id="ffback">Retour à la connexion</a></p></form>`;
+    $('#ffback').addEventListener('click', (e2) => { e2.preventDefault(); viewAuth(); });
+    onSubmit($('#ff'), async (d) => { const r = await api('POST', '/api/password/forgot', d); $('#ff').innerHTML = `<h2 class="lp-formt">Vérifiez vos e-mails</h2><p>${esc(r.message)}</p><p class="small muted">Rien reçu ? Regardez les courriers indésirables, ou demandez à votre service RH de vérifier votre adresse.</p><p class="small"><a href="#/connexion" id="ffback2">Retour à la connexion</a></p>`; $('#ffback2').addEventListener('click', (e2) => { e2.preventDefault(); viewAuth(); }); });
+  });
   onSubmit($('#f'), async (d) => {
     const r = await api('POST', signup ? '/api/signup' : '/api/login', d);
     if (r && r.need_2fa) {
@@ -658,6 +684,51 @@ function viewAuth() {
     }
     ME = null; location.hash = ''; router();
   });
+}
+
+/** Nouveau mot de passe depuis le lien reçu par e-mail. */
+function viewResetPassword() {
+  const v = $('#view');
+  v.innerHTML = `<div class="card auth-single"><img src="/logo.svg" alt="" width="48" height="48"><h1>Nouveau mot de passe</h1>
+    <form id="rp"><label>Nouveau mot de passe (10 caractères minimum)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+    <label>Confirmez-le<input name="password2" type="password" minlength="10" required autocomplete="new-password"></label>
+    <p class="small muted">Conseil : une petite phrase facile à retenir pour vous, difficile à deviner pour les autres. Tous vos appareils seront déconnectés.</p>
+    <button type="submit">Enregistrer</button></form></div>`;
+  onSubmit($('#rp'), async (d) => {
+    if (d.password !== d.password2) throw new Error('Les deux mots de passe sont différents');
+    await api('POST', '/api/password/reset', { token: RESET_TOKEN, password: d.password });
+    RESET_TOKEN = null; toast('Mot de passe enregistré : connectez-vous'); location.hash = '#/connexion'; router();
+  });
+}
+
+/** Sécurité de mon compte : mot de passe, double authentification, appareils connectés, dernières connexions. */
+async function viewSecurite(v) {
+  const s = await api('GET', '/api/me/securite');
+  v.innerHTML = `<h1>Sécurité de mon compte</h1>
+    ${modeEmploi('securite', [`Par sécurité, vous êtes déconnecté après <strong>${s.idle_minutes >= 60 ? `${Math.round(s.idle_minutes / 60)} h` : `${s.idle_minutes} minutes`}</strong> sans activité.`,
+      'À chaque connexion depuis un <strong>appareil inhabituel</strong>, un e-mail vous prévient. Si ce n\'est pas vous : changez votre mot de passe et déconnectez les autres appareils.',
+      'Activez la <strong>double authentification</strong> : même avec votre mot de passe, personne ne peut entrer sans votre téléphone.'])}
+    ${s.failures_30d ? `<div class="alert warn small">${s.failures_30d} tentative(s) de connexion échouée(s) sur votre compte ces 30 derniers jours. Si ce n'était pas vous, changez votre mot de passe.</div>` : ''}
+    <div class="grid2">
+      <div class="card"><h2>Changer mon mot de passe</h2><form id="pwf" class="rg-form">
+        <label>Mot de passe actuel<input name="current" type="password" required autocomplete="current-password"></label>
+        <label>Nouveau mot de passe (10 caractères minimum)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+        <label>Confirmez-le<input name="password2" type="password" minlength="10" required autocomplete="new-password"></label>
+        <div><button type="submit">Changer le mot de passe</button></div><p class="small muted">Vos autres appareils seront déconnectés.</p></form></div>
+      <div class="card" id="sec2fa2"></div>
+    </div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Appareils connectés (${s.sessions.length})</h2>${s.sessions.length > 1 ? '<button type="button" class="ghost small" id="secall">Déconnecter tous mes autres appareils</button>' : ''}</div>
+      <div class="table-wrap"><table><thead><tr><th>Appareil</th><th>Connexion</th><th>Dernière activité</th><th></th></tr></thead><tbody>
+      ${s.sessions.map((x) => `<tr><td>${esc(x.device === 'Appareil' ? 'Appareil (connexion antérieure)' : x.device)}${x.current ? ' <span class="pill ok">cet appareil</span>' : ''}</td><td>${x.created_at ? dateTime(x.created_at) : '—'}</td><td>${x.last_seen ? dateTime(x.last_seen) : '—'}</td><td>${x.current ? '' : `<button type="button" class="ghost small" data-sx="${x.id}">Déconnecter</button>`}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2>Dernières connexions</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Appareil</th><th>Résultat</th></tr></thead><tbody>
+      ${s.history.map((h) => `<tr><td>${dateTime(h.at.replace(' ', 'T') + 'Z')}</td><td>${esc(h.device || '')}</td><td>${h.result === 'ok' ? '<span class="pill ok">réussie</span>' : '<span class="pill warn">mot de passe incorrect</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucune connexion enregistrée pour le moment.</td></tr>'}</tbody></table></div></div>`;
+  twoFaCard($('#sec2fa2')).catch(() => { $('#sec2fa2').remove(); });
+  onSubmit($('#pwf'), async (d) => {
+    if (d.password !== d.password2) throw new Error('Les deux nouveaux mots de passe sont différents');
+    await api('PUT', '/api/me/password', { current: d.current, password: d.password }); toast('Mot de passe changé'); viewSecurite(v);
+  });
+  $('#secall')?.addEventListener('click', async () => { if (!confirm('Déconnecter tous vos autres appareils ?')) return; const r = await api('POST', '/api/me/sessions/autres'); toast(`${r.closed} appareil(s) déconnecté(s)`); viewSecurite(v); });
+  v.querySelectorAll('[data-sx]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/me/sessions/${b.dataset.sx}`); toast('Appareil déconnecté'); viewSecurite(v); }));
 }
 
 // ---------------- Double authentification ----------------

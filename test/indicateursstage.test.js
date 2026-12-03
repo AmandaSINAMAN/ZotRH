@@ -12,7 +12,7 @@ test('indicateurs : les stagiaires apparaissent dans la répartition par contrat
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Testa', start_date: '2024-01-08', contract_type: 'CDI' });
   const s1 = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Essai', start_date: '2026-11-03', end_date: '2027-01-30', contract_type: 'STAGE' })).data;
   const s2 = (await call('POST', '/api/employees', { first_name: 'Inès', last_name: 'Exemple', start_date: '2026-10-01', end_date: '2027-02-27', contract_type: 'STAGE' })).data;

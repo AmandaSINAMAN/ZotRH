@@ -26,7 +26,7 @@ test('changement des clés : base, réglages JSON, coffre-fort et sauvegardes re
     (async () => {
       const server = createApp(openDb(process.env.ZOTRH_DB), { noTimers: true }).listen(0); const base = 'http://127.0.0.1:' + server.address().port;
       let cookie = ''; const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
-      await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+      await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
       const e = await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-01-08', iban: 'FR7630006000011234567890189' });
       await call('PUT', '/api/mail/settings', { api_key: 'xkeysib-${'a'.repeat(40)}', enabled: true });
       const d = await PDFDocument.create(); d.addPage();

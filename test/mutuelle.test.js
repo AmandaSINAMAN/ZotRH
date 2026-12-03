@@ -39,10 +39,10 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await admin('PUT', '/api/paie/settings', { mutuelle_euros: 60, mutuelle_employer_pct: 50 });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2026-11-23', contract_type: 'CDD', end_date: '2027-03-31', cdd_reason: 'Accroissement temporaire d\'activité' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   let r = await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', garanties: 'Hospitalisation 100 %', formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+25 € par mois à votre charge' }], site_url: 'http://x' });
   assert.equal(r.status, 400, 'https obligatoire');
   r = await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', garanties: 'Hospitalisation 100 %', formulas: [{ label: 'Salarié seul' }, { label: 'Famille', cost: '+25 € par mois à votre charge' }],
@@ -51,7 +51,7 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   assert.equal(r.status, 200);
   const notice = await PDFDocument.create(); notice.addPage();
   assert.equal((await admin('PUT', '/api/mutuelle/notice?title=Notice%202027', Buffer.from(await notice.save()), 'application/pdf')).status, 201);
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
 
   let m = (await lea('GET', '/api/mutuelle')).data;
   assert.equal(m.info.organisme, 'Mutuelle Fictive');
@@ -68,12 +68,12 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   r = await lea('POST', '/api/mutuelle/requests', { kind: 'dispense', dispense_case: 'autre_collectif', organisme_autre: 'Mutuelle du conjoint' });
   assert.equal(r.status, 201); assert.equal(r.data.needs_proof, true);
   const id = r.data.id;
-  assert.match((await lea('POST', `/api/mutuelle/requests/${id}/sign`, { password: 'motdepasse123', consent: true })).data.error, /justificatif/);
+  assert.match((await lea('POST', `/api/mutuelle/requests/${id}/sign`, { password: 'Zt-essai-2026!', consent: true })).data.error, /justificatif/);
   assert.equal((await lea('PUT', `/api/mutuelle/requests/${id}/proof`, Buffer.from('pas une image'), 'image/png')).status, 400);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   assert.equal((await lea('PUT', `/api/mutuelle/requests/${id}/proof`, png, 'image/png')).status, 200, 'photo convertie en PDF');
   assert.equal((await lea('POST', `/api/mutuelle/requests/${id}/sign`, { password: 'mauvais', consent: true })).status, 401);
-  r = await lea('POST', `/api/mutuelle/requests/${id}/sign`, { password: 'motdepasse123', consent: true });
+  r = await lea('POST', `/api/mutuelle/requests/${id}/sign`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(r.status, 200);
   const docs = (await lea('GET', '/api/documents')).data;
   assert.deepEqual(docs.map((d) => d.title).sort(), ['Demande de dispense de mutuelle', 'Justificatif de dispense de mutuelle']);
@@ -101,7 +101,7 @@ test('mutuelle : fiche, dispense avec justificatif, signature, transmission, cha
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.deepEqual(r.data.pieces.map((p) => [p.label, p.required]), [["Pièce d'identité", true], ['Livret de famille', true], ['Mandat SEPA', true]]);
   assert.equal((await lea('PUT', `/api/mutuelle/requests/${r.data.id}/pieces/0`, png, 'image/png')).status, 200);
-  const signed = await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'motdepasse123', consent: true });
+  const signed = await lea('POST', `/api/mutuelle/requests/${r.data.id}/sign`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(signed.status, 200);
   assert.deepEqual(signed.data.missing, ['Livret de famille', 'Mandat SEPA'], 'pièces manquantes signalées sans bloquer');
   const dossier = await admin('GET', `/api/mutuelle/requests/${r.data.id}/dossier.pdf`);

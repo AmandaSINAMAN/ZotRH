@@ -16,7 +16,7 @@ test('inscription avec profil, invitation du salarié, premiers pas', async (t) 
     return { status: r.status, data: await r.json() };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Lorenzo', lastName: 'Gérant', email: 'g@d.re', password: 'motdepasse123', profile: 'gerant' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Lorenzo', lastName: 'Gérant', email: 'g@d.re', password: 'Zt-essai-2026!', profile: 'gerant' });
   const me = (await admin('GET', '/api/me')).data;
   assert.equal(me.user.role, 'admin');
   assert.equal(me.employee.job_title, 'Gérant(e)');

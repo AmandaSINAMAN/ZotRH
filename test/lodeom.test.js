@@ -65,7 +65,7 @@ test('LODEOM : contrôle du mois, questionnaire et deuxième avis du simulateur 
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.ok((await call('GET', '/api/lodeom')).data.issues.some((i) => /questionnaire/.test(i.text)));
   assert.equal((await call('PUT', '/api/lodeom', { secteur: 'nimporte' })).status, 400);
   const e = await call('PUT', '/api/lodeom', { secteur: 'non', ca_50m: true, a_jour: true });

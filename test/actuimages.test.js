@@ -23,7 +23,7 @@ test('actualités : vignette et rubrique des articles, image servie par ZotRH', 
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const act = await (await call('GET', '/api/actualites')).json();
   const x = act.items.find((i) => i.source === 'Culture RH');
   assert.ok(x, JSON.stringify(act.errors)); assert.equal(x.category, 'Recrutement'); assert.ok(x.themes.includes('contrats'));

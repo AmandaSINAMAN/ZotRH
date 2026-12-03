@@ -28,7 +28,7 @@ test('suivi salarié : import Excel (fictif), dossier, formations, départ, Qual
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text() };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('PUT', '/api/company', { overtime_mode: 'rcc' });
   const nord = (await call('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5, siret: '12345678900011' })).data;
   assert.equal(nord.siret, '12345678900011');

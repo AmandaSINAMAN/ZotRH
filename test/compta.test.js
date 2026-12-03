@@ -33,7 +33,7 @@ test('documents pour le comptable : livre de paie, cotisations, écritures, comp
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('GET', '/api/compta/2026-11/livre.xlsx')).status, 404);
   await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', base_salary: '2000', weekly_hours: 35 });
   await call('POST', '/api/paie/2026-11/run', {});

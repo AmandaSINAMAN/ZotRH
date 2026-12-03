@@ -26,7 +26,7 @@ test('application installable et notifications : service worker versionné, abon
   assert.equal((typeof mf === 'string' ? JSON.parse(mf) : mf).display, 'standalone');
 
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', leave_balance_days: 20 })).data;
   await admin('POST', `/api/employees/${L.id}/account`, { email: 'l@d.re', password: 'motdepasse-l1', role: 'employee' });
   await lea('POST', '/api/login', { email: 'l@d.re', password: 'motdepasse-l1' });

@@ -16,7 +16,7 @@ test('créateur et administrateurs, compte détaché, rattachement aux sites et 
     return { status: r.status, data: await r.json().catch(() => null) };
   }; };
   const owner = client();
-  await owner('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Amanda', lastName: 'Test', email: 'o@d.re', password: 'motdepasse123', profile: 'rh' });
+  await owner('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Amanda', lastName: 'Test', email: 'o@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const mk = async (fn, ln) => (await owner('POST', '/api/employees', { first_name: fn, last_name: ln, start_date: '2025-01-06' })).data;
   const A = await mk('Alice', 'Un'), B = await mk('Bruno', 'Deux'), C = await mk('Chloé', 'Trois');
 
@@ -90,7 +90,7 @@ test("inscription d'un administrateur externe : pas de fiche salarié", async (t
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b && JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
-  await call('POST', '/api/signup', { companyName: 'Client', siret: '12345678900011', firstName: 'Presta', lastName: 'Taire', email: 'p@d.re', password: 'motdepasse123', profile: 'externe' });
+  await call('POST', '/api/signup', { companyName: 'Client', siret: '12345678900011', firstName: 'Presta', lastName: 'Taire', email: 'p@d.re', password: 'Zt-essai-2026!', profile: 'externe' });
   const me = await call('GET', '/api/me');
   assert.equal(me.user.role, 'admin'); assert.equal(me.employee, null);
   assert.equal((await call('GET', '/api/orgchart')).length, 0);
@@ -106,7 +106,7 @@ test('créneau ajouté par un salarié : demande ou simple information, modes de
     return { status: r.status, data: await r.json().catch(() => null) };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
   await admin('POST', `/api/employees/${L.id}/account`, { email: 'l@d.re', password: 'motdepasse-l1', role: 'employee' });

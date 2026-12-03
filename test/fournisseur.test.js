@@ -25,8 +25,8 @@ test('espace fournisseur : accès, abonnement, facture, vue client', async (t) =
   const url = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; const ct = r.headers.get('content-type') || ''; return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) }; }; };
   const op = client(), cl = client();
-  await op('POST', '/api/signup', { companyName: 'ZotRH Édition', siret: '11111111100011', firstName: 'Amanda', lastName: 'S', email: 'op@z.re', password: 'motdepasse123' });
-  await cl('POST', '/api/signup', { companyName: 'Client Formation', siret: '22222222200022', firstName: 'C', lastName: 'L', email: 'c@l.re', password: 'motdepasse123' });
+  await op('POST', '/api/signup', { companyName: 'ZotRH Édition', siret: '11111111100011', firstName: 'Amanda', lastName: 'S', email: 'op@z.re', password: 'Zt-essai-2026!' });
+  await cl('POST', '/api/signup', { companyName: 'Client Formation', siret: '22222222200022', firstName: 'C', lastName: 'L', email: 'c@l.re', password: 'Zt-essai-2026!' });
   for (let i = 0; i < 12; i++) await cl('POST', '/api/employees', { first_name: `S${i}`, last_name: 'T', start_date: '2025-01-06' });
   await cl('POST', '/api/employees', { first_name: 'Apprenti', last_name: 'X', start_date: '2026-09-01', end_date: '2028-08-31', contract_type: 'APPRENTISSAGE' });
   await cl('POST', '/api/employees', { first_name: 'Parti', last_name: 'Y', start_date: '2024-01-01', end_date: '2026-10-31', contract_type: 'CDD' });

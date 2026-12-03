@@ -18,7 +18,7 @@ test('taux de prélèvement à la source : compte rendu normé ou tableau, aper�
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, ct = 'application/json') => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': ct, Cookie: cookie }, body: b === undefined ? undefined : (ct === 'application/json' ? JSON.stringify(b) : b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', pas_rate: 3 })).data;
   await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' });
   const p = (await call('POST', '/api/pas/import', crm, 'text/plain')).data;

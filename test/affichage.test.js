@@ -22,11 +22,11 @@ test('affichage : liste selon l\'effectif, documents, prise de connaissance, pan
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await admin('PUT', '/api/company', { apply_ccn: '1516' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
 
   let a = (await admin('GET', '/api/affichage')).data;
   assert.equal(a.headcount, 2);

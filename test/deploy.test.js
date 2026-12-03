@@ -36,7 +36,7 @@ test('production : création d\'espace fermée après le premier compte, santé 
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
   assert.deepEqual(await (await fetch(base + '/api/config')).json(), { signup: false });
-  const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ companyName: 'X', firstName: 'A', lastName: 'B', email: 'x@y.re', password: 'motdepasse123' }) });
+  const r = await fetch(base + '/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ companyName: 'X', firstName: 'A', lastName: 'B', email: 'x@y.re', password: 'Zt-essai-2026!' }) });
   assert.equal(r.status, 403);
   assert.deepEqual(await (await fetch(base + '/healthz')).json(), { ok: true });
 });

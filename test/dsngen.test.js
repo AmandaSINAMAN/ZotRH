@@ -49,7 +49,7 @@ test('DSN mensuelle : génération à partir des bulletins, contrôles, téléch
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text() };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'Zt-essai-2026!' });
   await call('PUT', '/api/company', { apply_ccn: '1516' });
   await call('PUT', '/api/paie/settings', { at_rate: 1.25, lodeom_bareme: 'compétitivité', mutuelle_euros: 55.54, prev_employer_pct: 0.97, prev_employee_pct: 0.97 });
   const site = (await call('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5, siret: '12345678900011' })).data;
@@ -117,7 +117,7 @@ test('signalement de fin de contrat (FCTU) : fichier de test à partir de la sor
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', matricule: '000101', start_date: '2026-01-05', base_salary: '2100' })).data;
   assert.equal((await call('GET', `/api/dsn/fctu/${L.id}`)).status, 400, 'fin de contrat non enregistrée');
   for (const p of ['2026-09', '2026-10', '2026-11']) await call('POST', `/api/paie/${p}/run`, {});

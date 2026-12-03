@@ -35,7 +35,7 @@ test('effectif : API et saisie des effectifs officiels', async (t) => {
   const url = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   for (let i = 0; i < 12; i++) await call('POST', '/api/employees', { first_name: `P${i}`, last_name: 'T', start_date: '2024-01-08' });
   let e = (await call('GET', '/api/effectif')).data;
   assert.equal(e.seuils[0].reached, true); assert.equal(e.seuils[0].applies, false); assert.equal(e.retained, 10);

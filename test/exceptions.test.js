@@ -19,7 +19,7 @@ test('exception individuelle : règle de l\'entreprise sauf pour les salariés c
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('PUT', '/api/company', { overtime_mode: 'rcc', punch_mode: 'validation', punch_modes: ['free', 'validation'], overtime_modes: ['pay', 'rcc'] });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
@@ -47,7 +47,7 @@ test('règles par salarié écrites en clair ; une entreprise qui ne paie jamais
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b && JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   // Heures sup uniquement en repos : aucune personne ne peut être « payée »
   await call('PUT', '/api/company', { overtime_mode: 'rcc', overtime_modes: ['rcc'] });

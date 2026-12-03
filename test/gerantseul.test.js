@@ -10,7 +10,7 @@ test('gérant : vue de pilotage en lecture seule, aussi pour une société seule
   const base = `http://127.0.0.1:${server.address().port}`;
   const mk = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const rh = mk();
-  await rh('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'rh@d.re', password: 'motdepasse123' });
+  await rh('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'rh@d.re', password: 'Zt-essai-2026!' });
   await rh('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-01-08' });
   assert.equal((await rh('GET', '/api/group/overview')).status, 200);
   const acc = await rh('GET', '/api/group/access');

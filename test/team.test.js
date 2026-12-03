@@ -19,14 +19,14 @@ async function setup(t) {
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = mk();
-  await admin('POST', '/api/signup', { companyName: 'T', firstName: 'Ada', lastName: 'RH', email: 'rh@t.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'T', firstName: 'Ada', lastName: 'RH', email: 'rh@t.re', password: 'Zt-essai-2026!' });
   const nord = (await admin('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5 })).data;
   const sud = (await admin('POST', '/api/sites', { name: 'Sud', lat: -21.3, lng: 55.5 })).data;
   const users = {};
   for (const [key, first, site, role] of [['lea', 'Léa', nord.id, 'employee'], ['noe', 'Noé', sud.id, 'employee'], ['max', 'Max', nord.id, 'manager']]) {
     const e = (await admin('POST', '/api/employees', { first_name: first, last_name: 'Test', start_date: '2026-01-05', site_id: site })).data;
-    await admin('POST', `/api/employees/${e.id}/account`, { email: `${key}@t.re`, password: 'motdepasse123', role });
-    const c = mk(); await c('POST', '/api/login', { email: `${key}@t.re`, password: 'motdepasse123' });
+    await admin('POST', `/api/employees/${e.id}/account`, { email: `${key}@t.re`, password: 'Zt-essai-2026!', role });
+    const c = mk(); await c('POST', '/api/login', { email: `${key}@t.re`, password: 'Zt-essai-2026!' });
     users[key] = { c, e };
   }
   return { admin, users, nord, sud };
@@ -51,16 +51,16 @@ test('documents : dépôt, accusé de réception, signature avec mot de passe, p
   const reglement = docs.find((x) => x.kind === 'reglement');
   assert.equal(docs.length, 2);
 
-  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'motdepasse123', consent: true });
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(r.status, 400, 'il faut ouvrir le document avant de signer');
   await lea.c('GET', `/api/documents/${contrat.id}/file`);
   r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'mauvais', consent: true });
   assert.equal(r.status, 401);
-  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'motdepasse123', consent: true });
+  r = await lea.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(r.status, 200);
   assert.equal(r.data.proof.type, 'Signature électronique simple');
   assert.equal(r.data.proof.document_sha256, contrat.sha256);
-  r = await noe.c('POST', `/api/documents/${contrat.id}/action`, { password: 'motdepasse123', consent: true });
+  r = await noe.c('POST', `/api/documents/${contrat.id}/action`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(r.status, 404, 'personne ne signe à la place du salarié');
 
   await lea.c('GET', `/api/documents/${reglement.id}/file`);

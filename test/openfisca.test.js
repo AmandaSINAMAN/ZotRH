@@ -39,7 +39,7 @@ test('réglages des moteurs et contrôles : au choix, adresse locale ou https', 
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   let ctl = (await call('GET', '/api/controles')).data;
   assert.equal(ctl.urssaf_online, true); assert.equal(ctl.openfisca_url, ''); assert.equal(ctl.vm_ref, false);
   assert.equal((await call('GET', '/api/openfisca/2026-11')).status, 400, 'non activé');

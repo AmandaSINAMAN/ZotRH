@@ -125,7 +125,7 @@ function register(app, ctx) {
       if (!first || !last) throw bad('Prénom et nom obligatoires');
       if (!isMail(email)) throw bad('Adresse e-mail invalide');
       if (birth && !/^\d{4}-\d{2}-\d{2}$/.test(birth)) throw bad('Date de naissance invalide');
-      if (!b.password || String(b.password).length < 10) throw bad('Mot de passe : 10 caractères minimum');
+      { const w = require('../lib/protection').weakPassword(b.password, b.email); if (w) throw bad(w); }
       if (!b.rgpd) throw bad("Merci de cocher la case d'information sur vos données");
       const perso = cleanPerso({ ...b, email });
       if (!perso.phone) throw bad('Téléphone personnel obligatoire');

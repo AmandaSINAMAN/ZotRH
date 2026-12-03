@@ -18,7 +18,7 @@ test('recrutement et plan de formation', async (t) => {
   let cookie = '';
   const call = async (m, u, b, type, headers = {}) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie, ...headers }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; const ct = r.headers.get('content-type') || ''; return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) }; };
   const pub = async (m, u, b, type, headers = {}) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': type || 'application/json', ...headers }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
 
   // Poste, annonce
   const o = (await call('POST', '/api/recrutement/offres', { title: 'Formateur anglais', contract_type: 'CDD', start_date: '2027-01-04', hours: 24, description: 'Animer les cours', published: true })).data;

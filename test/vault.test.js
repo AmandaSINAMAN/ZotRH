@@ -26,18 +26,18 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = mk(), lea = mk(), noe = mk(), boss = mk();
-  await admin('POST', '/api/signup', { companyName: 'V', firstName: 'Ada', lastName: 'RH', email: 'rh@v.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'V', firstName: 'Ada', lastName: 'RH', email: 'rh@v.re', password: 'Zt-essai-2026!' });
   const mkEmp = async (first_name, last_name, extra = {}) => (await admin('POST', '/api/employees', { first_name, last_name, start_date: '2026-01-05', ...extra })).data;
   const eLea = await mkEmp('Léa', 'Hoarau', { matricule: '000020' });
   const eNoe = await mkEmp('Noé', 'Técher');
   const eMgr = await mkEmp('Max', 'Manager');
   const ePap = await mkEmp('Paul', 'Papier', { ebulletin_optout: true });
-  await admin('POST', `/api/employees/${eLea.id}/account`, { email: 'lea@v.re', password: 'motdepasse123' });
-  await admin('POST', `/api/employees/${eNoe.id}/account`, { email: 'noe@v.re', password: 'motdepasse123' });
-  await admin('POST', `/api/employees/${eMgr.id}/account`, { email: 'max@v.re', password: 'motdepasse123', role: 'manager' });
-  await lea('POST', '/api/login', { email: 'lea@v.re', password: 'motdepasse123' });
-  await noe('POST', '/api/login', { email: 'noe@v.re', password: 'motdepasse123' });
-  await boss('POST', '/api/login', { email: 'max@v.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${eLea.id}/account`, { email: 'lea@v.re', password: 'Zt-essai-2026!' });
+  await admin('POST', `/api/employees/${eNoe.id}/account`, { email: 'noe@v.re', password: 'Zt-essai-2026!' });
+  await admin('POST', `/api/employees/${eMgr.id}/account`, { email: 'max@v.re', password: 'Zt-essai-2026!', role: 'manager' });
+  await lea('POST', '/api/login', { email: 'lea@v.re', password: 'Zt-essai-2026!' });
+  await noe('POST', '/api/login', { email: 'noe@v.re', password: 'Zt-essai-2026!' });
+  await boss('POST', '/api/login', { email: 'max@v.re', password: 'Zt-essai-2026!' });
 
   const pdf = await payrollPdf([
     'BULLETIN DE PAIE Periode du 01/11/2026 au 30/11/2026 Matricule 000020 Madame HOARAU | Net a payer avant impot sur le revenu 1 950,00 NET A PAYER 1 812,45',

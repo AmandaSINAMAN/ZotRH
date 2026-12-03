@@ -23,7 +23,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'Zt-essai-2026!' });
 
   assert.equal((await admin('PUT', '/api/mutuelle/settings', { organisme: 'Mutuelle Fictive', contrat: 'C-001', champs: ['adresse'] })).status, 200);
   // Réglages : mutuelle avant le contrat, puis règlement intérieur (à lire) et droit à l'image (à signer)
@@ -45,7 +45,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   await lea('POST', `/api/invitations/${r.data.invite_url.split('invitation=')[1]}`, { password: 'motdepasse-lea1' });
 
   // Signature employeur : le contrat attend la mutuelle
-  r = await admin('POST', `/api/contrats/${cid}/send`, { password: 'motdepasse123' });
+  r = await admin('POST', `/api/contrats/${cid}/send`, { password: 'Zt-essai-2026!' });
   assert.equal(r.data.waiting_mutuelle, true); assert.equal(r.data.has_account, true);
   let c = (await admin('GET', '/api/contrats')).data.find((x) => x.id === cid);
   assert.equal(c.status, 'draft'); assert.equal(c.waiting_mutuelle, true);
@@ -78,7 +78,7 @@ test("parcours d'embauche : salarié créé depuis le contrat, mutuelle avant, c
   // Envoi sans attendre la mutuelle (choix de l'employeur)
   r = await admin('POST', '/api/contrats', { new_employee: { first_name: 'Kévin', last_name: 'Payet' }, kind: 'cdi', data });
   assert.equal(r.data.invite_url.length > 0, true);
-  r = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'motdepasse123', sans_mutuelle: true });
+  r = await admin('POST', `/api/contrats/${r.data.id}/send`, { password: 'Zt-essai-2026!', sans_mutuelle: true });
   assert.ok(r.data.document_id, 'contrat envoyé directement');
 
   // Salarié déjà en poste (nouveau contrat) : la mutuelle ne bloque pas

@@ -26,7 +26,7 @@ test('e-mails automatiques par Brevo : réglages, test, notifications, invitatio
   const url = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'rh@demo.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'rh@demo.re', password: 'Zt-essai-2026!' });
 
   // Réglages : clé chiffrée, jamais renvoyée
   assert.equal((await admin('PUT', '/api/mail/settings', { api_key: 'trop courte' })).status, 400);

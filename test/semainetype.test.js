@@ -26,7 +26,7 @@ test('semaine type : saisie par l\'administrateur, proposée par un salarié pui
   const base = `http://127.0.0.1:${server.address().port}`;
   const mk = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const rh = mk();
-  await rh('POST', '/api/signup', { companyName: 'CFA Test', siret: '12345678900011', firstName: 'Zoé', lastName: 'Admin', email: 'rh@t.re', password: 'motdepasse123' });
+  await rh('POST', '/api/signup', { companyName: 'CFA Test', siret: '12345678900011', firstName: 'Zoé', lastName: 'Admin', email: 'rh@t.re', password: 'Zt-essai-2026!' });
   const emp = (await rh('POST', '/api/employees', { first_name: 'Paul', last_name: 'Testeur', job_title: 'Commercial', contract_type: 'CDI', start_date: '2026-01-01', weekly_hours: 35, gross_monthly: 2000 })).data;
   const inv = (await rh('POST', `/api/employees/${emp.id}/invite`, { email: 'paul@t.re', role: 'employee' })).data;
   const sal = mk();

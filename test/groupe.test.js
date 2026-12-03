@@ -18,7 +18,7 @@ test('groupe de sociétés : RH commune, administrateurs par secteur, gérant en
     };
   };
   const rh = client(), fr = client(), gerant = client();
-  await rh('POST', '/api/signup', { companyName: 'Démo Réunion', siret: '11111111100011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'motdepasse123' });
+  await rh('POST', '/api/signup', { companyName: 'Démo Réunion', siret: '11111111100011', firstName: 'Camille', lastName: 'RH', email: 'rh@d.re', password: 'Zt-essai-2026!' });
   await rh('PUT', '/api/company', { region: 'Réunion' });
   // Même SIREN : c'est un établissement, pas une société
   let r = await rh('POST', '/api/companies', { name: 'Démo Ouest', siret: '11111111100029' });

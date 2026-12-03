@@ -16,15 +16,15 @@ test('discussions : fil d\'équipe, fil de site, messages privés, groupes, conf
     return { status: r.status, data: await r.json() };
   }; };
   const admin = client(), lea = client(), kev = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const nord = (await admin('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5 })).data;
   const sud = (await admin('POST', '/api/sites', { name: 'Sud', lat: -21.3, lng: 55.4 })).data;
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', site_id: nord.id })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06', site_id: sud.id })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kev@d.re', password: 'motdepasse123' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
-  await kev('POST', '/api/login', { email: 'kev@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kev@d.re', password: 'Zt-essai-2026!' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await kev('POST', '/api/login', { email: 'kev@d.re', password: 'Zt-essai-2026!' });
 
   let rooms = (await lea('GET', '/api/discussions')).data;
   assert.deepEqual(rooms.map((r) => r.name).sort(), ["Site Nord", "Toute l'équipe"], 'Léa ne voit pas le fil du site Sud');
@@ -73,11 +73,11 @@ test('annuaire : coordonnées pro selon la visibilité, disponibilité automatiq
     return { status: r.status, data: await r.json() };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', phone_pro: '0262 11 22 33', email_pro: 'lea@pro.re', contact_visibility: 'none' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06', phone_pro: '0692 00 00 00', contact_visibility: 'app' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   await admin('POST', '/api/shifts', { employee_id: K.id, date: '2026-12-02', start_time: '13:00', end_time: '17:00' });
   await admin('POST', '/api/shifts/publish', { week: '2026-12-02' });
   const lv = (await admin('POST', '/api/leaves', { employee_id: L.id, type: 'MALADIE', start_date: '2026-12-01', end_date: '2026-12-04' })).data;

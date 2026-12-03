@@ -17,7 +17,7 @@ test('registre unique du personnel : ordre, stagiaires, titre de travail, sortie
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, type: ct, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'Admin', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const admin = (await call('GET', '/api/employees')).data[0];
   await call('PUT', `/api/employees/${admin.id}`, { start_date: '2020-03-02', job_title: 'Gérante', classification: 'Cadre' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', job_title: 'Formatrice', weekly_hours: 28 })).data;

@@ -16,7 +16,7 @@ test('planning fixe : semaine type reportée, jours fériés, exceptions, retour
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   const slots = [1, 2, 3, 4, 5].map((wd) => ({ weekday: wd, start_time: '08:00', end_time: '16:00', break_minutes: 60 }));
   assert.equal((await call('PUT', `/api/planning/template/${L.id}`, { slots: [{ weekday: 1, start_time: '16:00', end_time: '08:00' }] })).status, 400);

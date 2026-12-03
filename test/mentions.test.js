@@ -13,7 +13,7 @@ test('mentions légales : publiées par l\'éditrice, seuls les champs remplis a
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json().catch(() => null) }; };
   let page = await (await fetch(base + '/mentions-legales')).text();
   assert.match(page, /OVH SAS/); assert.match(page, /en cours de mise à jour/);
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('GET', '/api/me')).data.publisher, true);
   assert.equal((await call('PUT', '/api/editeur/mentions', { email: 'pas-un-mail' })).status, 400);
   await call('PUT', '/api/editeur/mentions', { publisher: 'Test Éditeur EI', email: 'contact@exemple.re', address: 'Domiciliation <b>1</b>' });
@@ -22,6 +22,6 @@ test('mentions légales : publiées par l\'éditrice, seuls les champs remplis a
   assert.doesNotMatch(page, /Téléphone :<\/strong> *</); assert.doesNotMatch(page, /<b>1<\/b>/);
   // Un autre espace (pas l'éditrice) ne peut pas modifier
   cookie = '';
-  await call('POST', '/api/signup', { companyName: 'Autre', siret: '98765432100011', firstName: 'B', lastName: 'B', email: 'b@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Autre', siret: '98765432100011', firstName: 'B', lastName: 'B', email: 'b@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('PUT', '/api/editeur/mentions', { publisher: 'X' })).status, 403);
 });

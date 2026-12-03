@@ -38,7 +38,7 @@ test('entretiens : réglages, échéancier, entretien fait, option Qualiopi', as
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('GET', '/api/me')).data.company.qualiopi, false, 'sans convention 1516 : Qualiopi désactivé par défaut');
   await call('PUT', '/api/company', { qualiopi: true });
   assert.equal((await call('GET', '/api/me')).data.company.qualiopi, true);

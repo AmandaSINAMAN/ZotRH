@@ -22,20 +22,20 @@ test('agenda : lien personnel, niveau de détail, révocation, partage du planni
     return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text(), type: ct };
   }; };
   const admin = client(), lea = client(), kevin = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const site = (await admin('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5, address: '1 rue du Nord, Sainte-Marie' })).data;
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', department: 'Recrutement' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06', department: 'Recrutement' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kevin@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kevin@d.re', password: 'Zt-essai-2026!' });
   const s1 = (await admin('POST', '/api/shifts', { employee_id: L.id, date: '2026-12-02', start_time: '08:00', end_time: '16:00', break_minutes: 60, site_id: site.id })).data;
   const s2 = (await admin('POST', '/api/shifts', { employee_id: L.id, date: '2026-12-03', start_time: '17:00', end_time: '22:00', label: 'Soirée MEDEF', address: 'Domaine des Palmiers', lat: -20.9, lng: 55.55 })).data;
   await admin('POST', '/api/shifts/publish', { week: '2026-12-01' });
   const lv = (await admin('POST', '/api/leaves', { employee_id: K.id, type: 'MALADIE', start_date: '2026-12-07', end_date: '2026-12-08' })).data;
   await admin('POST', `/api/leaves/${lv.id}/decide`, { status: 'approved' });
   await admin('POST', '/api/posts', { kind: 'reunion', title: 'Réunion mensuelle', body: 'Ordre du jour', event_at: '2026-12-10T14:00', location: 'Salle Nord' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
-  await kevin('POST', '/api/login', { email: 'kevin@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await kevin('POST', '/api/login', { email: 'kevin@d.re', password: 'Zt-essai-2026!' });
 
   let f = (await lea('POST', '/api/calendar', { detail: 'full', include_team: true })).data;
   assert.ok(f.active && /\/cal\/.+\.ics$/.test(f.url) && f.google.startsWith('https://calendar.google.com/'));

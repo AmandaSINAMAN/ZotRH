@@ -29,10 +29,10 @@ test('préparation des entretiens : envoi, réponses privées puis transmises, c
   const url = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2024-12-02', job_title: 'Formatrice' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   await admin('POST', `/api/suivi/${L.id}/records`, { kind: 'training', category: 'sst', title: 'Sauveteur secouriste du travail', date: '2025-03-12' });
 
   const row = (await admin('GET', '/api/entretiens')).data.rows.find((r) => r.employee_id === L.id && r.rule_id === 'pro');

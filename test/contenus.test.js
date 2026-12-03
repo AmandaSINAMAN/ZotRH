@@ -53,7 +53,7 @@ test('veille, actualités, DPAE, Qualiopi et galerie de modèles (API)', async (
   const url = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, type) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; const ct = r.headers.get('content-type') || ''; return { status: r.status, data: ct.includes('json') ? await r.json() : await r.text() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('PUT', '/api/company', { apply_ccn: '1516' });
 
   // Veille : référence puis nouveauté détectée

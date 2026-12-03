@@ -52,10 +52,10 @@ test('API planning : création, contrôle, publication, visibilité salarié, co
     return { status: r.status, data: await r.json() };
   }; };
   const admin = mk(), emp = mk();
-  await admin('POST', '/api/signup', { companyName: 'P', firstName: 'A', lastName: 'B', email: 'p@p.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'P', firstName: 'A', lastName: 'B', email: 'p@p.re', password: 'Zt-essai-2026!' });
   const e = (await admin('POST', '/api/employees', { first_name: 'Sam', last_name: 'Técher', start_date: '2026-01-05' })).data;
-  await admin('POST', `/api/employees/${e.id}/account`, { email: 'sam@p.re', password: 'motdepasse123' });
-  await emp('POST', '/api/login', { email: 'sam@p.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${e.id}/account`, { email: 'sam@p.re', password: 'Zt-essai-2026!' });
+  await emp('POST', '/api/login', { email: 'sam@p.re', password: 'Zt-essai-2026!' });
 
   let r = await admin('POST', '/api/shifts', { employee_id: e.id, date: '2026-12-14', start_time: '08:00', end_time: '20:00', break_minutes: 0 });
   assert.equal(r.status, 201);

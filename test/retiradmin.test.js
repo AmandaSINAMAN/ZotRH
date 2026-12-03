@@ -11,7 +11,7 @@ test("compte d'administration retiré des salariés : la fiche vide disparaît, 
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Amanda', lastName: 'Sinaman', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Amanda', lastName: 'Sinaman', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const real = (await call('POST', '/api/employees', { first_name: 'Amanda', last_name: 'SINAMAN', start_date: '2024-06-24' })).data;
   const groups = (await call('GET', '/api/employees/doublons')).data;
   const admin = groups[0].find((e) => e.account);

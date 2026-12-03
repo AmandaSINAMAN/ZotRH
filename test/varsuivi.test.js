@@ -22,7 +22,7 @@ test('préparation de la paie : éléments, vérification, transmission, rectifi
     const type = r.headers.get('content-type') || '';
     return { status: r.status, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', base_salary: '2000', matricule: '000020' })).data;
   const P = '2026-11';
   let d = (await call('GET', `/api/varsuivi/${P}`)).data;
@@ -73,7 +73,7 @@ test('paie par l\'Urssaf (TTS / TESE) : une fiche par salarié dans le récapitu
     const type = r.headers.get('content-type') || '';
     return { status: r.status, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('PUT', '/api/company', { payroll_mode: 'autre' })).status, 400);
   await call('PUT', '/api/company', { payroll_mode: 'urssaf' });
   assert.equal((await call('GET', '/api/me')).data.company.payroll_mode, 'urssaf');
@@ -93,7 +93,7 @@ test('catalogue des éléments de paie de l\'entreprise : activer, régler, cré
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', base_salary: '2000' })).data;
   let cat = (await call('GET', '/api/payitems')).data.items;
   assert.ok(cat.find((x) => x.code === 'prime_objectifs').enabled);

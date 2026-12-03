@@ -79,7 +79,7 @@ test('contrôle DSN : écarts avec ZotRH et corrections', async (t) => {
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const lea = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2026-01-05', matricule: '000101' })).data;
   const ines = (await call('POST', '/api/employees', { first_name: 'Inès', last_name: 'Grondin', start_date: '2026-10-05' })).data;
   const kevin = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2026-10-05', contract_type: 'APPRENTISSAGE', end_date: '2028-08-31', matricule: '000102' })).data;

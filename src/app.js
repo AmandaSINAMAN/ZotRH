@@ -50,6 +50,7 @@ const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
 const compta = require('./routes/compta');
 const securite = require('./routes/securite');
+const protection = require('./lib/protection');
 const Communes = require('./lib/communes');
 const Logo = require('./lib/logo');
 const frais = require('./routes/frais');
@@ -130,10 +131,13 @@ function createApp(db, opts = {}) {
   const mail = mailer.create({ q, fetchImpl });
   const push = pushRoutes.create({ q, sender: opts.pushSender, also: (ids, n) => mail.notifyUsers(ids, n) });
 
-  function startSession(res, userId) {
+  const prot = protection.create({ q, db });
+  const loginIps = new Map(); // échecs de connexion par adresse IP (toutes adresses e-mail confondues)
+  function startSession(res, userId, req) {
     const t = token();
-    const exp = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
-    q.run('INSERT INTO sessions (token, user_id, expires_at) VALUES (?,?,?)', t, userId, exp);
+    const exp = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString(), nowIso = new Date().toISOString();
+    q.run('INSERT INTO sessions (token, user_id, expires_at, created_at, last_seen, ip, device) VALUES (?,?,?,?,?,?,?)', t, userId, exp, nowIso, nowIso,
+      req?.ip || null, req ? prot.deviceLabel(req.get('user-agent')) : null);
     res.cookie('zotrh_session', t, {
       httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production',
       maxAge: SESSION_DAYS * 86400000,
@@ -142,9 +146,15 @@ function createApp(db, opts = {}) {
 
   function auth(req, res, next) {
     const t = req.cookies.zotrh_session;
-    const row = t && q.get(`SELECT u.*, s.expires_at, s.company_id AS active_company FROM sessions s JOIN users u ON u.id = s.user_id
+    const row = t && q.get(`SELECT u.*, s.expires_at, s.last_seen, s.company_id AS active_company FROM sessions s JOIN users u ON u.id = s.user_id
                              WHERE s.token = ?`, t);
     if (!row || row.expires_at < new Date().toISOString()) return next(new HttpError(401, 'Non connecté'));
+    // Déconnexion après inactivité (30 min pour les comptes RH) : seule l'activité réelle de la personne compte
+    if (prot.idle(row, Date.now())) {
+      q.run('DELETE FROM sessions WHERE token = ?', t);
+      const err = new HttpError(401, 'Déconnecté après une période d\'inactivité, par sécurité'); err.code = 'idle'; return next(err);
+    }
+    if (req.get('x-zotrh-active') === '1' && (!row.last_seen || Date.now() - Date.parse(row.last_seen) > 60000)) q.run('UPDATE sessions SET last_seen = ? WHERE token = ?', new Date().toISOString(), t);
     // Société active (compte ayant accès à plusieurs sociétés) : rôle et fiche salarié propres à cette société
     if (row.active_company && row.active_company !== row.company_id) {
       const m = q.get('SELECT * FROM memberships WHERE user_id = ? AND company_id = ?', row.id, row.active_company);
@@ -173,7 +183,7 @@ function createApp(db, opts = {}) {
     if (!signupOpen()) throw new HttpError(403, "La création d'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.");
     const { companyName, siret, firstName, lastName, email, password, profile } = req.body || {};
     if (!companyName || !firstName || !lastName || !email) throw bad('Champs obligatoires manquants');
-    if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
+    { const w = protection.weakPassword(password, email); if (w) throw bad(w); }
     if (q.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad('Adresse déjà utilisée');
     db.exec('BEGIN');
     try {
@@ -187,7 +197,7 @@ function createApp(db, opts = {}) {
       q.run("INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?, 'admin', ?)", u.lastInsertRowid, c.lastInsertRowid, e.lastInsertRowid);
       q.run('UPDATE companies SET owner_user_id = ? WHERE id = ?', u.lastInsertRowid, c.lastInsertRowid);
       db.exec('COMMIT');
-      startSession(res, u.lastInsertRowid);
+      startSession(res, u.lastInsertRowid, req);
       res.status(201).json({ ok: true });
     } catch (err) { db.exec('ROLLBACK'); throw err; }
   });
@@ -197,8 +207,13 @@ function createApp(db, opts = {}) {
     const key = String(email || '').toLowerCase();
     const a = loginAttempts.get(key) || { n: 0, until: 0 };
     if (a.until > Date.now()) throw new HttpError(429, 'Trop de tentatives, réessayez dans quelques minutes');
+    const ipKey = req.ip || '?', ia = loginIps.get(ipKey) || { n: 0, since: Date.now() };
+    if (Date.now() - ia.since > 15 * 60000) { ia.n = 0; ia.since = Date.now(); }
+    if (ia.n >= 30) throw new HttpError(429, 'Trop de tentatives depuis cette connexion, réessayez dans quelques minutes');
     const u = q.get('SELECT * FROM users WHERE email = ?', email || '');
     if (!u || !verifyPassword(password || '', u.password_hash)) {
+      ia.n += 1; loginIps.set(ipKey, ia); if (loginIps.size > 5000) loginIps.clear();
+      try { prot.onFailure(key, u, req); } catch { /* journal indisponible */ }
       a.n += 1;
       if (a.n >= 5) { a.until = Date.now() + 10 * 60000; a.n = 0; }
       loginAttempts.set(key, a);
@@ -208,14 +223,93 @@ function createApp(db, opts = {}) {
     loginAttempts.delete(key);
     // Double authentification active : la session n'est ouverte qu'après le code de l'application
     if (u.totp_enabled) return res.json({ need_2fa: true, ticket: sec.challenge(u.id) });
-    startSession(res, u.id);
+    loginDone(res, u, req);
     res.json({ ok: true });
   });
+  /** Connexion réussie : session, appareil noté, alerte par e-mail si l'appareil est nouveau. */
+  function loginDone(res, u, req) {
+    startSession(res, u.id, req);
+    let r = { isNew: false };
+    try { r = prot.onLogin(u, req); } catch { /* journal indisponible */ }
+    if (r.isNew) {
+      const when = new Date().toLocaleString('fr-FR', { timeZone: 'Indian/Reunion', dateStyle: 'long', timeStyle: 'short' });
+      mail.send(u.company_id, { to: u.email, subject: 'Nouvelle connexion à votre compte ZotRH', title: 'Nouvelle connexion à votre compte', category: 'securite', force: true,
+        lines: ['Bonjour,', `Votre compte ZotRH vient d'être utilisé depuis un appareil inhabituel : ${r.label}, le ${when} (heure de La Réunion).`,
+          'Si c\'est vous, il n\'y a rien à faire.', 'Si ce n\'est pas vous : connectez-vous, changez votre mot de passe (Paramètres › Sécurité de mon compte) et cliquez sur « Déconnecter tous mes autres appareils ». Prévenez votre service RH.'] }).catch(() => {});
+    }
+  }
   app.post('/api/login/2fa', (req, res) => {
     const r = sec.complete((req.body || {}).ticket, (req.body || {}).code);
     if (r.error) throw new HttpError(401, r.error);
-    startSession(res, r.user.id);
+    loginDone(res, r.user, req);
     res.json({ ok: true, recovery_used: r.recovery });
+  });
+
+  // ---------- Sécurité de mon compte : mot de passe, appareils connectés, historique ----------
+  db.exec('CREATE TABLE IF NOT EXISTS password_resets (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, used_at TEXT)');
+  const sid = (t) => sha256(Buffer.from(String(t))).slice(0, 16);
+  app.put('/api/me/password', auth, (req, res) => {
+    const { current, password } = req.body || {};
+    if (!verifyPassword(current || '', req.user.password_hash)) throw new HttpError(401, 'Mot de passe actuel incorrect');
+    const w = protection.weakPassword(password, req.user.email); if (w) throw bad(w);
+    if (verifyPassword(password, req.user.password_hash)) throw bad('Choisissez un mot de passe différent de l\'actuel');
+    q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(password), req.user.id);
+    // Les autres appareils sont déconnectés : seul celui-ci reste connecté
+    q.run('DELETE FROM sessions WHERE user_id = ? AND token <> ?', req.user.id, req.user.session_token);
+    audit(req, 'user.password_change', {});
+    res.json({ ok: true });
+  });
+  app.get('/api/me/securite', auth, (req, res) => {
+    const sessions = q.all('SELECT token, created_at, last_seen, ip, device FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY COALESCE(last_seen, created_at) DESC', req.user.id, new Date().toISOString())
+      .map((x) => ({ id: sid(x.token), created_at: x.created_at, last_seen: x.last_seen, ip: x.ip, device: x.device || 'Appareil', current: x.token === req.user.session_token }));
+    const history = q.all('SELECT at, ip, device, result FROM login_history WHERE user_id = ? ORDER BY id DESC LIMIT 15', req.user.id);
+    const failures = q.get("SELECT COUNT(*) AS n FROM login_history WHERE user_id = ? AND result = 'echec' AND at >= datetime('now', '-30 days')", req.user.id).n;
+    res.json({ sessions, history, failures_30d: failures, idle_minutes: protection.IDLE_MIN[req.user.real_role || req.user.role] || protection.IDLE_MIN.employee, totp: Boolean(req.user.totp_enabled) });
+  });
+  app.delete('/api/me/sessions/:id', auth, (req, res) => {
+    const s = q.all('SELECT token FROM sessions WHERE user_id = ?', req.user.id).find((x) => sid(x.token) === req.params.id);
+    if (!s) throw new HttpError(404, 'Session introuvable');
+    q.run('DELETE FROM sessions WHERE token = ?', s.token);
+    audit(req, 'user.session_revoke', {});
+    res.json({ ok: true });
+  });
+  app.post('/api/me/sessions/autres', auth, (req, res) => {
+    const n = q.run('DELETE FROM sessions WHERE user_id = ? AND token <> ?', req.user.id, req.user.session_token).changes;
+    audit(req, 'user.sessions_revoke_all', { n });
+    res.json({ ok: true, closed: Number(n || 0) });
+  });
+  // Mot de passe oublié : lien valable 30 minutes envoyé par e-mail ; la réponse est la même que l'adresse existe ou non
+  const resetAsks = new Map();
+  app.post('/api/password/forgot', async (req, res) => {
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    const k = `${email}|${req.ip}`, a = resetAsks.get(k) || [];
+    const recent = a.filter((t) => Date.now() - t < 3600000);
+    const msg = { ok: true, message: 'Si un compte existe avec cette adresse, un lien de réinitialisation vient d\'être envoyé. Il est valable 30 minutes.' };
+    if (recent.length >= 3) return res.json(msg);
+    resetAsks.set(k, [...recent, Date.now()]); if (resetAsks.size > 5000) resetAsks.clear();
+    const u = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && q.get('SELECT id, email, company_id FROM users WHERE lower(email) = ?', email);
+    if (u) {
+      const t = token();
+      q.run('INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?,?,?)', sha256(Buffer.from(t)), u.id, new Date(Date.now() + 30 * 60000).toISOString());
+      const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+      await mail.send(u.company_id, { to: u.email, subject: 'Réinitialiser votre mot de passe ZotRH', title: 'Réinitialiser votre mot de passe', category: 'securite', force: true,
+        lines: ['Bonjour,', 'Une réinitialisation du mot de passe de votre compte ZotRH a été demandée. Le lien ci-dessous est valable 30 minutes et ne sert qu\'une fois.', 'Si vous n\'êtes pas à l\'origine de cette demande, ignorez ce message : votre mot de passe actuel reste valable.'],
+        url: `${origin}/?reinit=${t}`, button: 'Choisir un nouveau mot de passe' }).catch(() => {});
+      audit({ user: { company_id: u.company_id, id: u.id } }, 'user.password_reset_asked', {});
+    }
+    res.json(msg);
+  });
+  app.post('/api/password/reset', (req, res) => {
+    const { token: t, password } = req.body || {};
+    const r = t && q.get('SELECT * FROM password_resets WHERE token_hash = ?', sha256(Buffer.from(String(t))));
+    if (!r || r.used_at || r.expires_at < new Date().toISOString()) throw bad('Lien expiré ou déjà utilisé : refaites une demande');
+    const u = q.get('SELECT * FROM users WHERE id = ?', r.user_id);
+    const w = protection.weakPassword(password, u.email); if (w) throw bad(w);
+    q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(password), u.id);
+    q.run("UPDATE password_resets SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL", u.id);
+    q.run('DELETE FROM sessions WHERE user_id = ?', u.id); // tous les appareils sont déconnectés
+    audit({ user: { company_id: u.company_id, id: u.id } }, 'user.password_reset', {});
+    res.json({ ok: true });
   });
 
   app.post('/api/logout', auth, (req, res) => {
@@ -732,7 +826,7 @@ function createApp(db, opts = {}) {
     const g = gerantInvite(req.params.token);
     if (!g) return next();
     const { password } = req.body || {};
-    if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
+    { const w = protection.weakPassword(password, g.email); if (w) throw bad(w); }
     if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', g.email)) throw bad('Un accès existe déjà avec cette adresse : connectez-vous');
     db.exec('BEGIN');
     let nu;
@@ -752,7 +846,7 @@ function createApp(db, opts = {}) {
       q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, role === 'gerant' ? 'invitation.gerant_accept' : 'invitation.staff_accept', JSON.stringify({ role }));
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
-    startSession(res, nu.lastInsertRowid);
+    startSession(res, nu.lastInsertRowid, req);
     res.status(201).json({ ok: true });
   });
   app.get('/api/invitations/:token', (req, res) => {
@@ -764,7 +858,7 @@ function createApp(db, opts = {}) {
     const { password } = req.body || {};
     const email = i.email || String((req.body || {}).email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
-    if (!password || password.length < 10) throw bad('Mot de passe : 10 caractères minimum');
+    { const w = protection.weakPassword(password, email); if (w) throw bad(w); }
     if (q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad(i.separate ? 'Cette adresse sert déjà à un compte : choisissez votre adresse personnelle' : 'Un accès existe déjà avec cette adresse : connectez-vous');
     db.exec('BEGIN');
     try {
@@ -782,7 +876,7 @@ function createApp(db, opts = {}) {
     q.run("UPDATE invitations SET used_at = datetime('now') WHERE id = ? OR (employee_id = ? AND separate IS ? AND used_at IS NULL)", i.id, i.employee_id, i.separate);
     q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', i.company_id, nu.lastInsertRowid, i.separate ? 'account.separate_done' : 'invitation.accept', JSON.stringify({ employee_id: i.employee_id }));
     db.exec('COMMIT');
-    startSession(res, nu.lastInsertRowid);
+    startSession(res, nu.lastInsertRowid, req);
     res.status(201).json({ ok: true });
   });
 

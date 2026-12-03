@@ -11,7 +11,7 @@ test('notes de frais : déclaration avec justificatif, validation par le respons
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; const ct = r.headers.get('content-type') || ''; return { status: r.status, type: ct, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) }; }; };
   const admin = client(), lea = client(), chef = client(), autre = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const M = (await admin('POST', '/api/employees', { first_name: 'Marc', last_name: 'Chef', start_date: '2024-01-06' })).data;
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', manager_id: M.id, base_salary: '2000' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;

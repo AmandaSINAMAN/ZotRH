@@ -43,7 +43,7 @@ test('établissements retrouvés par le SIREN : même SIREN, ouverts, choix de l
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b && JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('POST', '/api/sites', { name: 'Siège', lat: -20.88, lng: 55.45, siret: '12345678900011' });
   const d = (await call('GET', '/api/sites/discover')).data;
   assert.equal(d.name, 'DEMO FORMATION');
@@ -66,7 +66,7 @@ test('import des salariés depuis un tableau : aperçu, erreurs expliquées, cr�
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, ct = 'application/json') => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': ct, Cookie: cookie }, body: b === undefined ? undefined : (ct === 'application/json' ? JSON.stringify(b) : b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.text() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.match((await call('GET', '/api/employees/import/template.csv')).data, /Nom;Prénom;Poste/);
   const csv = '﻿Nom;Prénom;Poste;Type de contrat;Date d\'entrée;Date de fin de contrat;Heures hebdomadaires;Salaire brut;E-mail pro;Remarques\n'
     + 'Hoarau;Léa;Chargée RH;CDI;06/01/2025;CDI;35h;2 100,50;lea@pro.re;x\n'

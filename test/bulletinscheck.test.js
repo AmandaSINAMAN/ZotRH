@@ -25,7 +25,7 @@ test('bulletins : le contenu fait foi (salarié, mois), vérification et correct
   let cookie = '';
   const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
   const up = (buf, filename, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(filename)}&path=${encodeURIComponent(p)}${extra}`, buf, 'application/octet-stream');
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Testa', start_date: '2024-01-08' })).data;
   const K = (await call('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Essai', start_date: '2025-03-03' })).data;
   const slipK = await pdf(['BULLETIN DE PAIE', 'Période du 01/11/2026 au 30/11/2026', 'Matricule 000123', 'Monsieur Kévin ESSAI', 'Net à payer 1 500,00']);
@@ -77,7 +77,7 @@ test('fiche masquée (compte admin retiré) : ses bulletins reviennent sur la fi
   let base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Léa', lastName: 'Testa', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Léa', lastName: 'Testa', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const adminFiche = db.prepare('SELECT id FROM employees').get().id;
   const real = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'TESTA', start_date: '2024-01-08' })).data;
   db.prepare("INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256) VALUES (1, ?, 'bulletin', '2026-11', 'Paie novembre 2026', 'k-nov', 10, 'x')").run(adminFiche);

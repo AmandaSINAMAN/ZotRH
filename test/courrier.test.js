@@ -16,9 +16,9 @@ test('documents RH générés : entretien à signer, avertissement à accuser r�
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'Camille', lastName: 'RH', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2023-01-02', job_title: 'Chargée de recrutement' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   let r = await admin('POST', `/api/suivi/${L.id}/generate`, { template: 'entretien_professionnel', date: '2026-11-20', answers: { "Souhaits d'évolution": 'Évoluer vers un poste de responsable — formation management.' } });
   assert.equal(r.status, 201); assert.equal(r.data.action, 'sign');
   const entretienDoc = r.data.document_id;
@@ -31,11 +31,11 @@ test('documents RH générés : entretien à signer, avertissement à accuser r�
   assert.ok(d.records.some((x) => x.kind === 'note' && x.category === 'avertissement' && x.document_id));
   assert.equal(d.interview.last, '2026-11-20', 'l\'entretien généré compte pour l\'échéance');
   // La salariée le voit dans son coffre-fort, l'ouvre, puis signe
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   const docs = (await lea('GET', '/api/documents')).data;
   assert.equal(docs.filter((x) => x.action).length, 2);
   r = await lea('GET', `/api/documents/${entretienDoc}/file`);
   assert.equal(r.data.subarray(0, 5).toString(), '%PDF-');
-  r = await lea('POST', `/api/documents/${entretienDoc}/action`, { password: 'motdepasse123', consent: true });
+  r = await lea('POST', `/api/documents/${entretienDoc}/action`, { password: 'Zt-essai-2026!', consent: true });
   assert.equal(r.status, 200); assert.equal(r.data.proof.type, 'Signature électronique simple');
 });

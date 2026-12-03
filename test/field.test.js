@@ -23,14 +23,14 @@ test('QR code de site + position, badgeage sur le lieu d\'un événement propos�
     };
   };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await admin('PUT', '/api/company', { geoloc_mode: 'required', qr_mode: 'required' });
   const site = (await admin('POST', '/api/sites', { name: 'Nord', lat: -20.8957, lng: 55.5492, radius_m: 150 })).data;
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'H', start_date: '2026-01-05' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   await admin('POST', '/api/shifts', { employee_id: L.id, date: '2026-12-01', start_time: '08:00', end_time: '15:00', break_minutes: 60, site_id: site.id });
   await admin('POST', '/api/shifts/publish', { week: '2026-12-01' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
 
   // Affiche : réservée à l'administrateur
   let r = await admin('GET', `/api/sites/${site.id}/qr-poster`);

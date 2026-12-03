@@ -18,7 +18,7 @@ test('reprise : colonnes Excel conservées, documents rangés qui complètent la
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, ct = 'application/json') => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': ct, Cookie: cookie }, body: b === undefined ? undefined : (ct === 'application/json' ? JSON.stringify(b) : b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const csv = 'Nom;Prénom;Date d\'entrée;Date de naissance;Téléphone personnel;Mutuelle;Droit à l\'image;Visite médicale;Permis B;Taille de tee-shirt\n'
     + 'Hoarau;Léa;06/01/2025;12/05/1998;0692 11 22 33;Dispense;Oui;Fait;Oui;M\n';
   const p = (await call('POST', '/api/employees/import', csv, 'text/csv')).data;

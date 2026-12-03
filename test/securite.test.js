@@ -24,7 +24,7 @@ test('double authentification : activation, connexion en deux étapes, codes de 
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const admin = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await admin('PUT', '/api/2fa/policy', { required: true })).status, 400, "d'abord sur son propre compte");
   const setup = (await admin('POST', '/api/2fa/setup')).data;
   assert.ok(setup.qr.startsWith('data:image/png') && setup.uri.startsWith('otpauth://totp/'));
@@ -36,7 +36,7 @@ test('double authentification : activation, connexion en deux étapes, codes de 
 
   // Connexion : mot de passe, puis code
   const c2 = client();
-  const l1 = await c2('POST', '/api/login', { email: 'a@d.re', password: 'motdepasse123' });
+  const l1 = await c2('POST', '/api/login', { email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal(l1.data.need_2fa, true);
   assert.equal((await c2('GET', '/api/me')).status, 401, 'pas de session avant le code');
   now = new Date(now.getTime() + 60000);
@@ -45,10 +45,10 @@ test('double authentification : activation, connexion en deux étapes, codes de 
   assert.equal((await c2('GET', '/api/me')).data.user.totp_enabled, true);
   // Code de secours : une seule fois
   const c3 = client(), c4 = client();
-  const t3 = (await c3('POST', '/api/login', { email: 'a@d.re', password: 'motdepasse123' })).data.ticket;
+  const t3 = (await c3('POST', '/api/login', { email: 'a@d.re', password: 'Zt-essai-2026!' })).data.ticket;
   const r3 = await c3('POST', '/api/login/2fa', { ticket: t3, code: en.data.recovery_codes[0] });
   assert.equal(r3.status, 200); assert.equal(r3.data.recovery_used, true);
-  const t4 = (await c4('POST', '/api/login', { email: 'a@d.re', password: 'motdepasse123' })).data.ticket;
+  const t4 = (await c4('POST', '/api/login', { email: 'a@d.re', password: 'Zt-essai-2026!' })).data.ticket;
   assert.equal((await c4('POST', '/api/login/2fa', { ticket: t4, code: en.data.recovery_codes[0] })).status, 401);
 
   // Obligation pour les administrateurs : un 2e administrateur sans double authentification est bloqué
@@ -61,5 +61,5 @@ test('double authentification : activation, connexion en deux étapes, codes de 
   assert.equal(me.user.must_setup_2fa, true);
   const blocked = await bob('GET', '/api/employees');
   assert.equal(blocked.status, 403); assert.equal(blocked.data.code, 'need_2fa_setup');
-  assert.equal((await admin('POST', '/api/2fa/disable', { password: 'motdepasse123' })).status, 400, 'obligatoire : impossible de la désactiver');
+  assert.equal((await admin('POST', '/api/2fa/disable', { password: 'Zt-essai-2026!' })).status, 400, 'obligatoire : impossible de la désactiver');
 });

@@ -60,22 +60,22 @@ test('parcours : accord préalable, prolongation, retard justifié, validation, 
     };
   };
   const admin = client(), lea = client(), kevin = client();
-  await admin('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   let r = await admin('PUT', '/api/company', { geoloc_mode: 'off', punch_mode: 'validation', overtime_allowed: false, overtime_mode: 'rcc', late_warning_threshold: 1 });
   assert.equal(r.status, 200);
   assert.equal(r.data.overtime_mode, 'rcc');
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2026-01-05', phone_pro: '0692 00 00 01', contact_visibility: 'none' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2026-01-05', manager_id: L.id })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
-  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kevin@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await admin('POST', `/api/employees/${K.id}/account`, { email: 'kevin@d.re', password: 'Zt-essai-2026!' });
   r = await admin('PUT', `/api/employees/${L.id}`, { manager_id: K.id });
   assert.equal(r.status, 400, 'boucle dans l\'organigramme refusée');
   for (const date of ['2026-12-01', '2026-12-02']) {
     await admin('POST', '/api/shifts', { employee_id: L.id, date, start_time: '08:00', end_time: '16:00', break_minutes: 60 });
   }
   await admin('POST', '/api/shifts/publish', { week: '2026-11-30' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
-  await kevin('POST', '/api/login', { email: 'kevin@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await kevin('POST', '/api/login', { email: 'kevin@d.re', password: 'Zt-essai-2026!' });
 
   // Jour 1 : badger à 7 h 30 sans accord est refusé ; demande, accord, badgeage
   r = await lea('POST', '/api/punch', {});
@@ -181,7 +181,7 @@ test('convention 1516 : plafond de 90 h converties en repos, maladie à taux ple
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'D', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   let r = await call('PUT', '/api/company', { apply_ccn: '1516' });
   assert.equal(r.status, 200);
   assert.deepEqual([r.data.idcc, r.data.rcc_max_hours_year, r.data.overtime_quota_hours, r.data.comp_rate1, r.data.cp_sick_full_paid], ['1516', 90, 145, 20, true]);

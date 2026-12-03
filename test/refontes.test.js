@@ -16,7 +16,7 @@ test('relance de signature et règles de rattachement de l\'organigramme', async
   const url = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, type) => { const r = await fetch(url + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const s1 = (await call('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.4 })).data, s2 = (await call('POST', '/api/sites', { name: 'Sud', lat: -21.3, lng: 55.5 })).data;
   const mk = async (first_name, last_name, extra) => (await call('POST', '/api/employees', { first_name, last_name, start_date: '2024-01-08', ...extra })).data;
   const dir = await mk('Diane', 'Direction', {}), rN = await mk('Rémi', 'Resp', { department: 'Pédagogie', site_id: s1.id });

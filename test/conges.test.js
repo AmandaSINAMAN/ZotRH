@@ -37,7 +37,7 @@ test('congés payés : reprise de la période de référence dans la fiche du sa
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', base_salary: '2000', weekly_hours: 35 })).data;
   assert.equal((await call('PUT', `/api/employees/${L.id}`, { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', cp_ref_start: '2025-06-15' })).status, 400);
   const u = await call('PUT', `/api/employees/${L.id}`, { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', cp_ref_start: '2025-06-01', cp_ref_gross: '30000', cp_ref_days: 30, leave_balance_days: 20 });

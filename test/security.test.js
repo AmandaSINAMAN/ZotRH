@@ -15,7 +15,7 @@ test('cloisonnement : vue salarié d\'un administrateur, clé des QR codes jamai
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json().catch(() => null) };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const site = (await call('POST', '/api/sites', { name: 'Nord', lat: -20.9, lng: 55.5 })).data;
   await call('POST', `/api/sites/${site.id}/qr/rotate`);
   const sites = (await call('GET', '/api/sites')).data;

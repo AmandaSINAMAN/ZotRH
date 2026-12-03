@@ -16,7 +16,7 @@ test('bien-être : réponse anonyme, une par semaine, résultats à partir de 5 
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const admin = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
 
   let r = await admin('GET', '/api/bienetre');
   assert.equal(r.data.voted, false); assert.equal(r.data.team.counts, null);
@@ -39,9 +39,9 @@ test('bien-être : réponse anonyme, une par semaine, résultats à partir de 5 
   const ids = db.prepare("SELECT id FROM users WHERE role = 'employee'").all().map((u) => u.id);
   const S = require('../src/lib/secret');
   for (const [i, id] of ids.entries()) {
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(S.hashPassword('motdepasse123'), id);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(S.hashPassword('Zt-essai-2026!'), id);
     const c = client();
-    assert.equal((await c('POST', '/api/login', { email: `s${i}@d.re`, password: 'motdepasse123' })).status, 200);
+    assert.equal((await c('POST', '/api/login', { email: `s${i}@d.re`, password: 'Zt-essai-2026!' })).status, 200);
     assert.equal((await c('POST', '/api/bienetre', { mood: ['top', 'bien', 'bien', 'moyen'][i] })).status, 200);
   }
   r = await admin('GET', '/api/bienetre');
@@ -49,7 +49,7 @@ test('bien-être : réponse anonyme, une par semaine, résultats à partir de 5 
   assert.equal(r.data.team.total, 5);
 
   // Référent : réservé à l'administrateur, visible par tous
-  const s0 = client(); await s0('POST', '/api/login', { email: 's0@d.re', password: 'motdepasse123' });
+  const s0 = client(); await s0('POST', '/api/login', { email: 's0@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await s0('PUT', '/api/bienetre/referent', { name: 'X' })).status, 403);
   assert.equal((await s0('GET', '/api/bienetre/historique')).status, 403);
   await admin('PUT', '/api/bienetre/referent', { name: 'Dr Exemple', role: 'Médecin du travail', phone: '0262 00 00 00' });

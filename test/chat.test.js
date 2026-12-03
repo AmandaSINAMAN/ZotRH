@@ -26,16 +26,16 @@ async function setup(t, anthropic) {
     return { status: r.status, data: await r.json() };
   }; };
   const admin = client(), lea = client();
-  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await admin('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const L = (await admin('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06' })).data;
   const K = (await admin('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2025-01-06' })).data;
-  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'motdepasse123' });
+  await admin('POST', `/api/employees/${L.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   await admin('POST', '/api/shifts', { employee_id: L.id, date: '2026-12-02', start_time: '08:00', end_time: '16:00', break_minutes: 60 });
   await admin('POST', '/api/shifts', { employee_id: K.id, date: '2026-12-02', start_time: '09:00', end_time: '17:00' });
   await admin('POST', '/api/shifts/publish', { week: '2026-12-01' });
   const lv = (await admin('POST', '/api/leaves', { employee_id: K.id, type: 'MALADIE', start_date: '2026-12-07', end_date: '2026-12-08' })).data;
   await admin('POST', `/api/leaves/${lv.id}/decide`, { status: 'approved' });
-  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'motdepasse123' });
+  await lea('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   return { admin, lea };
 }
 

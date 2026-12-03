@@ -51,7 +51,7 @@ test('écran paie : calcul, correction, PDF, comparaison, validation, veille', a
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900052', firstName: 'A', lastName: 'B', email: 'a@d.re', password: 'Zt-essai-2026!' });
   await call('PUT', '/api/company', { apply_ccn: '1516' });
   let r = await call('PUT', '/api/paie/settings', { at_rate: 1.25, lodeom_bareme: 'compétitivité', mutuelle_euros: 55.54, mutuelle_employer_pct: 50, prev_employer_pct: 0.97, prev_employee_pct: 0.97, address: '1 rue Fictive, 97400 Saint-Denis', ape: '8559A' });
   assert.equal(r.status, 200);

@@ -28,7 +28,7 @@ test('parcours complet : entreprise, site, salarié, badgeage, congés, variable
   const admin = client(base);
 
   let r = await admin('POST', '/api/signup', {
-    companyName: 'Entreprise Démo', firstName: 'Ada', lastName: 'Admin', email: 'admin@demo.re', password: 'motdepasse123',
+    companyName: 'Entreprise Démo', firstName: 'Ada', lastName: 'Admin', email: 'admin@demo.re', password: 'Zt-essai-2026!',
   });
   assert.equal(r.status, 201);
 
@@ -123,8 +123,8 @@ test("isolation entre entreprises clientes", async (t) => {
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
   const a = client(base), b = client(base);
-  await a('POST', '/api/signup', { companyName: 'A', firstName: 'A', lastName: 'A', email: 'a@a.re', password: 'motdepasse123' });
-  await b('POST', '/api/signup', { companyName: 'B', firstName: 'B', lastName: 'B', email: 'b@b.re', password: 'motdepasse123' });
+  await a('POST', '/api/signup', { companyName: 'A', firstName: 'A', lastName: 'A', email: 'a@a.re', password: 'Zt-essai-2026!' });
+  await b('POST', '/api/signup', { companyName: 'B', firstName: 'B', lastName: 'B', email: 'b@b.re', password: 'Zt-essai-2026!' });
   const created = await a('POST', '/api/employees', { first_name: 'X', last_name: 'Y', start_date: '2026-01-05' });
   const r = await b('PUT', `/api/employees/${created.data.id}`, { first_name: 'Pirate' });
   assert.equal(r.status, 404);

@@ -11,7 +11,7 @@ test("inscription libre d'un salarié avec son identifiant personnel, validée p
   const base = `http://127.0.0.1:${server.address().port}`;
   const mk = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
   const adm = mk(), pub = mk();
-  await adm('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await adm('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const fiche = (await adm('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
 
   // Sans lien, rien n'est possible
@@ -77,7 +77,7 @@ test('prénom et nom inversés : repérage, proposition et correction ; ancien c
   const base = () => `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base() + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const a = (await call('POST', '/api/employees', { first_name: 'LEBON', last_name: 'EMILE', start_date: '2024-01-08' })).data;
   const b = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
   db.prepare("UPDATE employees SET personal_contact = 'perso : 0692 12 34 56 / lea.h@gmail.com' WHERE id = ?").run(b.id);
@@ -101,7 +101,7 @@ test("invitation : envoi par e-mail d'un lien déjà créé (lien vérifié, e-m
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
   const inv = (await call('POST', `/api/employees/${e.id}/invite`, {})).data;
   const bad = await call('POST', `/api/employees/${e.id}/invite/email`, { email: 'lea@exemple.re', url: 'https://x/?invitation=faux' });
@@ -117,7 +117,7 @@ test('coffre-fort : renommer un document (nom téléchargé, type, mois)', async
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', Cookie: cookie }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, headers: r.headers, data: r.headers.get('content-type')?.includes('json') ? await r.json() : null }; };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
   const up = await call('POST', `/api/import/fichier?filename=${encodeURIComponent('scan 0042.pdf')}&employee_id=${e.id}&kind=bulletin`, null, Buffer.from('%PDF-1.4\n%x\n'));
   const id = up.data.document_id;
@@ -139,7 +139,7 @@ test("import : bulletins renommés « Paie mois année » d'après le nom du fic
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', Cookie: cookie }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'Zt-essai-2026!', profile: 'rh' });
   await call('POST', '/api/employees', { first_name: 'Quentin', last_name: 'HIVANOHE', start_date: '2026-01-05' });
   const r = await call('POST', `/api/import/fichier?filename=${encodeURIComponent('Juillet 2026 - Quentin HIVANHOE.pdf')}&path=${encodeURIComponent('STAGES/Quentin HIVANOHE/Bulletin de paie/Juillet 2026 - Quentin HIVANHOE.pdf')}`, null, Buffer.from('%PDF-1.4\n%x\n'));
   assert.equal(r.data.stored, true, JSON.stringify(r.data)); assert.equal(r.data.kind, 'bulletin'); assert.equal(r.data.folder, null);

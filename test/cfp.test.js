@@ -10,7 +10,7 @@ test('CFP : seuil de 11 franchi depuis moins de 5 ans → 0,55 % (loi PACTE), ex
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
-  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   for (let i = 0; i < 14; i++) await call('POST', '/api/employees', { first_name: `P${i}`, last_name: `Nom${i}`, start_date: '2023-01-02', base_salary: '2000' });
   let e = await call('GET', '/api/effectif?year=2026');
   assert.equal(e.cfp.rate, 0.55, JSON.stringify(e.cfp)); assert.match(e.cfp.reason, /PACTE/); assert.equal(e.cfp.estimated, true);

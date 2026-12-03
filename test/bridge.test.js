@@ -45,7 +45,7 @@ test('banque connectée : choix de la banque, paiement groupé, suivi du statut'
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, data: await r.json() };
   };
-  await call('POST', '/api/signup', { companyName: 'Réunion Démo', firstName: 'A', lastName: 'B', email: 'a@b.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Réunion Démo', firstName: 'A', lastName: 'B', email: 'a@b.re', password: 'Zt-essai-2026!' });
   const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2026-01-05', iban: 'FR7630006000011234567890189' })).data;
 
   let r = await call('GET', '/api/bank/providers');

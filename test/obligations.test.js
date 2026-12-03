@@ -46,7 +46,7 @@ test('obligations et grille : API, alerte, avertissement sur le bulletin', async
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '';
   const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
-  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'motdepasse123' });
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   assert.equal((await call('PUT', '/api/grille', { text: 'B1 ; nimporte' })).status, 400);
   await call('PUT', '/api/grille', { text: 'B1 ; Formateur ; 2 400,00', unit: 'mensuel', effective_date: '2026-01-01' });
   assert.equal((await call('GET', '/api/grille')).data.rows[0].amount, 2400);
