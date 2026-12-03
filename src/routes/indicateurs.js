@@ -55,6 +55,18 @@ function register(app, ctx) {
     const groupBy = (f) => { const m = new Map(); for (const e of active) { const k = f(e) || 'Non renseigné'; m.set(k, (m.get(k) || 0) + 1); } return [...m.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n); };
     const sites = new Map(q.all('SELECT id, name FROM sites WHERE company_id = ?', c).map((s) => [s.id, s.name]));
     const CONTRATS = { CDI: 'CDI', CDD: 'CDD', APPRENTISSAGE: 'Apprentissage', STAGE: 'Stage' };
+    // Répartition par contrat : on y montre aussi les stagiaires en cours, même s'ils ne comptent pas dans
+    // l'effectif légal (fiche « hors effectif », date de début manquante). Chaque ligne liste les noms, pour
+    // repérer d'un coup d'œil une fiche dont le type de contrat est mal renseigné.
+    const today = iso(now);
+    const interns = q.all("SELECT * FROM employees WHERE company_id = ? AND contract_type = 'STAGE' AND active = 1", c)
+      .filter((e) => !active.some((a) => a.id === e.id) && !(leaves(e) && leaves(e) < today) && (!e.start_date || e.start_date <= today));
+    const byContract = new Map();
+    for (const e of [...active, ...interns]) {
+      const k = CONTRATS[e.contract_type] || e.contract_type || 'Non renseigné';
+      if (!byContract.has(k)) byContract.set(k, { label: k, n: 0, names: [] });
+      const g = byContract.get(k); g.n++; g.names.push(`${e.first_name} ${e.last_name}`.trim());
+    }
     const payMonths = series.filter((m) => m.payroll);
     res.json({
       months: series,
@@ -63,9 +75,13 @@ function register(app, ctx) {
         turnover: avgHead ? r1(((entries12 + exits12) / 2) / avgHead * 100) : 0,
         absenteeism12: (() => { const d = series.reduce((s, m) => s + m.absence_days, 0), t = series.reduce((s, m) => s + m.headcount * Number(endOf(m.period).slice(8)), 0); return t ? r1(d / t * 100) : 0; })(),
         seniority: avg(active.map((e) => years(e.start_date))), age: avg(active.map((e) => years(e.birth_date))),
+        // Détail pour lire l'ancienneté : hors apprentis et stagiaires (contrats courts par nature), et entrées de moins d'un an
+        seniority_permanent: avg(active.filter((e) => !['APPRENTISSAGE', 'STAGE'].includes(e.contract_type)).map((e) => years(e.start_date))),
+        under_one_year: active.filter((e) => e.start_date && years(e.start_date) < 1).length,
         payroll12: payMonths.length ? { months: payMonths.length, brut: r2(payMonths.reduce((s, m) => s + m.payroll.brut, 0)), employer_cost: r2(payMonths.reduce((s, m) => s + m.payroll.employer_cost, 0)) } : null,
       },
-      by_contract: groupBy((e) => CONTRATS[e.contract_type] || e.contract_type),
+      by_contract: [...byContract.values()].map((g) => ({ ...g, names: g.names.sort((a, b) => a.localeCompare(b, 'fr')) })).sort((a, b) => b.n - a.n),
+      interns_outside: interns.length,
       by_site: groupBy((e) => sites.get(e.site_id)),
       by_department: groupBy((e) => e.department),
     });

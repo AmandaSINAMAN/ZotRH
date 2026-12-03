@@ -55,7 +55,7 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
 
   r = await admin('POST', `/api/payslips/import/${r.data.import_id}/confirm`, { period: '2026-11', assignments: r.data.pages.map((p) => ({ page: p.page, employee_id: p.employee_id })) });
   assert.equal(r.status, 200);
-  assert.equal(r.data.created, 2);
+  assert.equal(r.data.created, 3, 'le bulletin papier est aussi archivé dans ZotRH');
   assert.deepEqual(r.data.paper_required, ['Paul Papier']);
   assert.equal(r.data.unassigned_pages, 1);
   assert.equal(r.data.nets, 2, 'nets lus sur les bulletins');
@@ -106,6 +106,6 @@ test('coffre-fort : dépôt global, répartition, confidentialité', async (t) =
 
   // Les fichiers sont chiffrés sur le disque
   const files = fs.readdirSync(process.env.ZOTRH_VAULT, { recursive: true }).filter((f) => f.endsWith('.bin'));
-  assert.equal(files.length, 2);
+  assert.equal(files.length, 3, 'deux bulletins numériques + la copie archivée du bulletin papier');
   for (const f of files) assert.notEqual(fs.readFileSync(path.join(process.env.ZOTRH_VAULT, f)).subarray(0, 5).toString(), '%PDF-');
 });

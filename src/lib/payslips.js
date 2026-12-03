@@ -43,18 +43,23 @@ function findNetPaid(text) {
  * Rattache une page à un salarié.
  * @returns {{employee_id:number|null, method:'matricule'|'nom'|null, ambiguous:boolean}}
  */
+/** Matricule lu sur un bulletin : le code peut suivre le libellé, ou venir après un bloc de libellés (« Matricule N° sécurité soc Emploi … 000020 »). */
+function findMatricule(text) {
+  const mat = /matricule[^0-9]{0,200}?(\d[A-Z0-9-]{1,19})\b/i.exec(String(text || ''));
+  // Un n° de sécurité sociale (13 à 15 chiffres) n'est jamais un matricule
+  return mat && !/^\d{13,15}$/.test(mat[1]) ? mat[1] : null;
+}
+
 function matchPage(text, employees) {
-  // Le code peut suivre directement le libellé, ou venir après un bloc de libellés
-  // (« Matricule N° sécurité soc Emploi … 000020 »).
-  const mat = /matricule[^0-9]{0,200}?(\d[A-Z0-9-]{1,19})\b/i.exec(text);
+  const mat = findMatricule(text);
   if (mat) {
-    const found = employees.filter((e) => e.matricule && norm(e.matricule) === norm(mat[1]));
-    if (found.length === 1) return { employee_id: found[0].id, method: 'matricule', ambiguous: false };
+    const found = employees.filter((e) => e.matricule && norm(e.matricule) === norm(mat));
+    if (found.length === 1) return { employee_id: found[0].id, method: 'matricule', ambiguous: false, matricule: mat };
   }
   const t = ` ${norm(text)} `;
   const found = employees.filter((e) => t.includes(` ${norm(e.last_name)} `) && t.includes(` ${norm(e.first_name)} `));
-  if (found.length === 1) return { employee_id: found[0].id, method: 'nom', ambiguous: false };
-  return { employee_id: null, method: null, ambiguous: found.length > 1 };
+  if (found.length === 1) return { employee_id: found[0].id, method: 'nom', ambiguous: false, matricule: mat };
+  return { employee_id: null, method: null, ambiguous: found.length > 1, matricule: mat };
 }
 
 /**
@@ -80,4 +85,4 @@ async function splitByEmployee(buffer, assignments) {
   return groups;
 }
 
-module.exports = { extractPages, findPeriod, findNetPaid, matchPage, splitByEmployee, norm };
+module.exports = { extractPages, findPeriod, findNetPaid, findMatricule, matchPage, splitByEmployee, norm };

@@ -1379,6 +1379,35 @@ const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.
     <button type="button" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
     ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="danger-t" data-vdel="${d.id}">Retirer</button>`}`)}</div></div>`;
 
+/** Vérification du classement des bulletins : chaque bulletin est relu (nom, matricule, période) et comparé à son rangement. */
+function bulletinCheck(box) {
+  if (!box) return;
+  box.innerHTML = `<h2>Vérifier le classement des bulletins</h2>
+    <p class="muted small">ZotRH relit chaque bulletin déjà rangé (nom, matricule et période écrits dessus) et vérifie qu'il est chez le bon salarié et au bon mois. Il signale aussi les mois manquants et les doublons. Rien n'est modifié avant votre accord.</p>
+    <button type="button" id="bcgo">Lancer la vérification</button><div id="bcres"></div>`;
+  const show = (r, done) => {
+    const nb = r.problems.length;
+    $('#bcres').innerHTML = `${done ? `<div class="alert info">${r.fixed} bulletin(s) corrigé(s)${r.matricules ? `, ${r.matricules} matricule(s) enregistré(s) sur les fiches` : ''}.</div>` : ''}
+      <p class="small"><strong>${r.checked}</strong> bulletin(s) relu(s)${r.unreadable ? ` · ${r.unreadable} illisible(s) (scan sans texte : non vérifiable)` : ''}.</p>
+      ${nb ? `<h3>${nb} bulletin(s) mal rangé(s)</h3><div class="table-wrap"><table><thead><tr><th>Bulletin</th><th>Problème</th></tr></thead><tbody>
+        ${r.problems.map((p) => `<tr><td><strong>${esc(p.title || 'Bulletin')}</strong><small class="muted" style="display:block">${esc(p.employee)}</small></td><td class="small">${p.issues.map((i) => esc(i.text)).join('<br>')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="alert info">Aucun bulletin mal rangé : chacun est chez le bon salarié et au bon mois.</div>'}
+      ${r.duplicates.length ? `<h3>Doublons</h3><ul class="small">${r.duplicates.map((d) => `<li>${esc(d.employee)} : ${d.n} bulletins pour ${esc(d.label)} (rectificatif, ou même bulletin déposé deux fois)</li>`).join('')}</ul>` : ''}
+      ${r.missing.length ? `<h3>Bulletins manquants</h3><ul class="small">${r.missing.map((m) => `<li><strong>${esc(m.label)}</strong> : ${m.names.map(esc).join(', ')}</li>`).join('')}</ul>
+        <p class="small muted">Un salarié peut manquer parce que sa page n'a pas été attribuée au dépôt, que son bulletin est rangé sur une autre fiche (fiche en double), ou qu'il est payé par une autre société du groupe.</p>` : ''}
+      ${!done && (r.problems.some((p) => p.issues.some((i) => i.type !== 'homonyme')) || r.matricules) ? `<button type="button" id="bcfix">Corriger automatiquement${r.matricules ? ` et enregistrer ${r.matricules} matricule(s)` : ''}</button>` : ''}`;
+    $('#bcfix')?.addEventListener('click', async (ev) => {
+      if (!confirm('Ranger chaque bulletin chez le salarié et au mois écrits dessus ?')) return;
+      ev.target.disabled = true;
+      try { show(await api('POST', '/api/import/bulletins/verifier'), true); } catch (e) { toast(e.message); ev.target.disabled = false; }
+    });
+  };
+  $('#bcgo').addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Lecture des bulletins…';
+    try { show(await api('GET', '/api/import/bulletins/verifier'), false); } catch (e) { toast(e.message); }
+    ev.target.disabled = false; ev.target.textContent = 'Relancer la vérification';
+  });
+}
+
 async function viewVault(v) {
   parcoursBanner(v);
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
@@ -1389,6 +1418,7 @@ async function viewVault(v) {
       <div class="vpane" data-vp="salaries" ${VAULT_TAB === 'salaries' ? '' : 'hidden'}><div class="card" id="vsal"><p class="muted small">Chargement…</p></div></div>
       <div class="vpane" data-vp="signatures" ${VAULT_TAB === 'signatures' ? '' : 'hidden'}><div class="card" id="vsig"><p class="muted small">Chargement…</p></div></div>
       <div class="vpane" data-vp="deposer" ${VAULT_TAB === 'deposer' ? '' : 'hidden'}>
+      <div class="card" id="bulcheck"></div>
       <div class="card"><h2>Déposer les bulletins du mois</h2>
       <p class="muted small">Déposez le PDF complet fourni par votre gestionnaire de paie. ZotRH reconnaît chaque bulletin (par le matricule, sinon par le nom et le prénom), vous montre la répartition, puis le range dans le coffre-fort de chaque salarié. Chaque salarié ne voit que ses propres bulletins.</p>
       <div class="row"><input type="file" id="pdf" accept="application/pdf" style="max-width:420px"><button id="read">Lire le fichier</button></div>
@@ -1474,6 +1504,7 @@ async function viewVault(v) {
       toast(`${data.created} document(s) déposé(s)`); f.reset(); loadAllDocs();
     } catch (e) { toast(e.message); }
   });
+  bulletinCheck($("#bulcheck"));
   $('#read').addEventListener('click', async () => {
     const f = $('#pdf').files[0];
     if (!f) return toast('Choisissez le PDF des bulletins');
@@ -1507,7 +1538,7 @@ async function viewVault(v) {
       const assignments = data.pages.map((p) => ({ page: p.page, employee_id: d[`p${p.page}`] ? Number(d[`p${p.page}`]) : null }));
       const r = await api('POST', `/api/payslips/import/${data.import_id}/confirm`, { period: d.period, assignments });
       $('#preview').innerHTML = `<div class="alert info">${r.created} bulletin(s) distribué(s).${r.nets ? ` ${r.nets} net(s) à payer repris dans « Virement des salaires ».` : ''}${r.unassigned_pages ? ` ${r.unassigned_pages} page(s) non distribuée(s).` : ''}
-        ${r.paper_required.length ? `<small>À remettre en papier : ${r.paper_required.map(esc).join(', ')}</small>` : ''}</div>`;
+        ${r.paper_required.length ? `<small>Bulletin papier choisi (copie archivée dans ZotRH, à remettre aussi en main propre) : ${r.paper_required.map(esc).join(', ')}</small>` : ''}</div>`;
       $('#pdf').value = ''; loadAllDocs();
     });
   }
@@ -3894,21 +3925,22 @@ async function viewIndicateurs(v) {
   const k = d.kpis, eur = (x) => `${num(Math.round(x))} €`;
   const label = (p) => `${MOIS_COURT[Number(p.slice(5)) - 1]} ${p.slice(0, 4)}`, short = (p) => MOIS_COURT[Number(p.slice(5)) - 1];
   const tile = (t, val, sub) => `<div class="card"><div class="muted small">${t}</div><div class="kpi">${val}</div>${sub ? `<div class="small muted">${sub}</div>` : ''}</div>`;
-  const rep = (title, rows) => `<div class="card"><h2>${title}</h2>${rows.map((r) => `<div class="repart"><span>${esc(r.label)}</span><span class="rbar"><i style="width:${Math.round(r.n / Math.max(1, k.headcount) * 100)}%"></i></span><strong>${r.n}</strong></div>`).join('') || '<p class="muted small">Aucune donnée.</p>'}</div>`;
+  const total = (rows) => Math.max(1, rows.reduce((s, r) => s + r.n, 0));
+  const rep = (title, rows, note) => `<div class="card"><h2>${title}</h2>${rows.map((r) => `<div class="repart"><span>${esc(r.label)}</span><span class="rbar"><i style="width:${Math.round(r.n / total(rows) * 100)}%"></i></span><strong>${r.n}</strong></div>${r.names ? `<details class="small"><summary class="muted">Voir les noms</summary><p class="small">${r.names.map(esc).join(', ')}</p></details>` : ''}`).join('') || '<p class="muted small">Aucune donnée.</p>'}${note ? `<p class="small muted">${note}</p>` : ''}</div>`;
   const pay = d.months.filter((m) => m.payroll);
   v.innerHTML = `<h1>Indicateurs RH</h1>
     ${modeEmploi('indicateurs', ['Calculés automatiquement à partir des fiches, des absences, des arrêts et des bulletins de ZotRH, sur les 12 derniers mois.',
       '<strong>Rotation du personnel</strong> : (entrées + sorties) ÷ 2, rapporté à l\'effectif moyen. <strong>Absentéisme</strong> : jours d\'arrêt et d\'absence (hors congés payés) ÷ jours calendaires de présence.',
       'Survolez une barre pour voir le détail ; « Voir les données » affiche le tableau. Un mot inconnu ? Voir Apprendre.'])}
     <div class="grid">${tile('Effectif', k.headcount, `${num(k.etp)} ETP`)}${tile('Entrées / sorties (12 mois)', `${k.entries12} / ${k.exits12}`, `rotation ${num(k.turnover)} %`)}
-      ${tile('Absentéisme (12 mois)', `${num(k.absenteeism12)} %`, 'arrêts et absences, hors congés payés')}${tile('Ancienneté moyenne', k.seniority != null ? `${num(k.seniority)} ans` : '—', k.age != null ? `âge moyen ${num(k.age)} ans` : 'âge : dates de naissance à compléter')}
+      ${tile('Absentéisme (12 mois)', `${num(k.absenteeism12)} %`, 'arrêts et absences, hors congés payés')}${tile('Ancienneté moyenne', k.seniority != null ? durYears(k.seniority) : '—', `${k.seniority_permanent != null ? `hors apprentis et stagiaires : ${durYears(k.seniority_permanent)} · ` : ''}${k.under_one_year != null ? `${k.under_one_year} entrée(s) depuis moins d'un an · ` : ''}${k.age != null ? `âge moyen ${num(Math.round(k.age))} ans` : 'âge : dates de naissance à compléter'}`)}
       ${k.payroll12 ? tile(`Coût employeur (${k.payroll12.months} mois)`, eur(k.payroll12.employer_cost), `brut ${eur(k.payroll12.brut)}`) : ''}</div>
     <div class="grid2">
       <div class="card"><h2>Effectif en fin de mois</h2>${barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.headcount, tip: `${num(m.etp)} ETP, ${m.entries} entrée(s), ${m.exits} sortie(s)` })), { title: 'Effectif en fin de mois' })}</div>
       <div class="card"><h2>Taux d'absentéisme</h2>${barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.absenteeism, tip: `${m.absence_days} jour(s)` })), { fmt: (x) => `${num(x)} %`, title: "Taux d'absentéisme" })}</div>
     </div>
     <div class="card"><h2>Coût employeur par mois</h2>${pay.length ? barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.payroll ? m.payroll.employer_cost : 0, tip: m.payroll ? `brut ${eur(m.payroll.brut)}, net payé ${eur(m.payroll.net_paid)}, ${m.payroll.slips} bulletin(s)` : 'pas de bulletin' })), { fmt: eur, title: 'Coût employeur par mois' }) : '<p class="muted small">Apparaît dès que des bulletins sont calculés dans ZotRH.</p>'}</div>
-    <div class="grid">${rep('Par contrat', d.by_contract)}${rep('Par site', d.by_site)}${rep('Par service', d.by_department)}</div>
+    <div class="grid">${rep('Par contrat', d.by_contract, d.interns_outside ? `Dont ${d.interns_outside} stagiaire(s) hors effectif légal : ils apparaissent ici mais ne comptent pas dans l'effectif. Un nom mal classé ? Corrigez le type de contrat sur sa fiche.` : 'Un nom mal classé ? Corrigez le type de contrat sur sa fiche (Équipe).')}${rep('Par site', d.by_site)}${rep('Par service', d.by_department)}</div>
     <div class="row"><button type="button" class="ghost small" id="indcsv">Exporter les indicateurs (Excel / CSV)</button></div>`;
   bindCharts(v);
   $('#indcsv').addEventListener('click', () => {
@@ -6838,6 +6870,11 @@ async function timeExceptions(box) {
 
 /* ---------- Planning fixe ou modulable ---------- */
 const WEEKDAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+/** Durée en années lisible : « 10 mois », « 2 ans et 3 mois ». */
+function durYears(y) {
+  const m = Math.round(Number(y) * 12), a = Math.floor(m / 12), r = m % 12;
+  return a ? `${a} an${a > 1 ? 's' : ''}${r ? ` et ${r} mois` : ''}` : `${r} mois`;
+}
 /** Résumé lisible d'une semaine type : « Lun. 08:00-12:00 · 13:00-17:00 ». */
 function tplSummary(slots) {
   return [1, 2, 3, 4, 5, 6, 7].map((wd) => {

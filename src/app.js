@@ -11,7 +11,7 @@ const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/ti
 const { splitRcc, forEmployee } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
-const { extractPages, findPeriod, findNetPaid, matchPage, splitByEmployee } = require('./lib/payslips');
+const { extractPages, findPeriod, findNetPaid, matchPage, splitByEmployee, norm } = require('./lib/payslips');
 const { encryptBuffer, decryptBuffer, sha256 } = require('./lib/secret');
 const fs = require('node:fs');
 const bridge = require('./lib/bridge');
@@ -104,6 +104,9 @@ function createApp(db, opts = {}) {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'same-origin',
       'Permissions-Policy': 'geolocation=(self), camera=(), microphone=()',
+      // Pas de plugins, pas d'intégration dans un cadre d'un autre site (anti-clickjacking), formulaires envoyés seulement à ZotRH
+      'Content-Security-Policy': "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+      'Cross-Origin-Opener-Policy': 'same-origin',
       ...(production ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
     });
     next();
@@ -793,7 +796,8 @@ function createApp(db, opts = {}) {
       { key: 'salaries', label: 'Ajouter les salariés (un par un ou import Excel)', done: emps > 1, href: '#/salaries' },
       { key: 'acces', label: 'Inviter les salariés à créer leur accès', done: n('SELECT COUNT(*) AS n FROM users WHERE company_id = ?') > 1 || n('SELECT COUNT(*) AS n FROM invitations WHERE company_id = ?') > 0, href: '#/salaries' },
       { key: 'paie', label: 'Paramètres de paie (adresse, taux AT, mutuelle, prévoyance)', done: Boolean(c.address && c.at_rate != null), href: '#/paie' },
-      { key: 'mutuelle', label: 'Fiche et documents de la mutuelle', done: Boolean(mut.organisme), href: '#/mutuelle-rh' },
+      // Fiches des salariés (adhésion ou dispense) reprises à l'import : l'étape compte comme faite
+      { key: 'mutuelle', label: 'Fiche et documents de la mutuelle', done: Boolean(mut.organisme) || n("SELECT COUNT(*) AS n FROM documents WHERE company_id = ? AND kind = 'mutuelle'") > 0 || n("SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1 AND mutuelle IN ('adherent','dispense')") > 0, href: '#/mutuelle-rh' },
       { key: 'affichage', label: 'Affichage obligatoire et documents internes', done: Boolean(aff.inspection), href: '#/affichage' },
     ] });
   });
@@ -1448,8 +1452,9 @@ function createApp(db, opts = {}) {
         if (!a.employee_id) continue;
         if (!(a.page >= 1 && a.page <= imp.pages)) throw bad('Page inconnue');
         const e = ownEmployee(req, a.employee_id);
-        if (e.ebulletin_optout) { optout.add(`${e.first_name} ${e.last_name}`); continue; }
-        valid.push({ page: a.page, employee_id: e.id });
+        // Bulletin papier choisi : la copie reste archivée côté RH (sans notification), le papier est remis en main propre
+        if (e.ebulletin_optout) optout.add(`${e.first_name} ${e.last_name}`);
+        valid.push({ page: a.page, employee_id: e.id, paper: Boolean(e.ebulletin_optout) });
       }
       if (!valid.length) throw bad('Aucune page attribuée');
       const buf = decryptBuffer(fs.readFileSync(vaultPath(`imports/${imp.id}.bin`)));
@@ -1458,6 +1463,10 @@ function createApp(db, opts = {}) {
       let texts = [];
       try { texts = await extractPages(buf); } catch { texts = []; }
       const netOf = (pages) => pages.map((n) => findNetPaid(texts[n - 1]?.text)).filter((x) => x != null).pop() ?? null;
+      const paperIds = new Set(valid.filter((x) => x.paper).map((x) => x.employee_id));
+      // Matricule lu sur le bulletin : enregistré sur la fiche s'il manque (rattachement plus sûr les mois suivants)
+      const allEmps = q.all('SELECT id, first_name, last_name, matricule FROM employees WHERE company_id = ?', req.user.company_id);
+      let matricules = 0;
       let nets = 0;
       const created = [];
       for (const g of groups) {
@@ -1465,11 +1474,15 @@ function createApp(db, opts = {}) {
         const key = `${req.user.company_id}/${token()}.bin`;
         fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
         fs.writeFileSync(vaultPath(key), encryptBuffer(g.bytes), { mode: 0o600 });
-        const title = `Bulletin de paie ${period}${existing ? ' (rectificatif)' : ''}`;
+        const title = `Bulletin de paie ${period}${existing ? ' (rectificatif)' : ''}${paperIds.has(g.employee_id) ? ' (remis en papier)' : ''}`;
+        const mt = matchPage(texts[g.pages[0] - 1]?.text || '', allEmps);
+        if (mt.employee_id === g.employee_id && mt.matricule && !allEmps.find((x) => x.id === g.employee_id).matricule && !allEmps.some((x) => x.matricule && norm(x.matricule) === norm(mt.matricule))) {
+          q.run('UPDATE employees SET matricule = ? WHERE id = ?', mt.matricule, g.employee_id); allEmps.find((x) => x.id === g.employee_id).matricule = mt.matricule; matricules++;
+        }
         q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by)
           VALUES (?,?, 'bulletin', ?,?,?,?,?,?)`, req.user.company_id, g.employee_id, period, title, key, g.bytes.length, sha256(g.bytes), req.user.id);
         created.push({ employee_id: g.employee_id, pages: g.pages });
-        push.toEmployee(g.employee_id, { title: 'Votre bulletin de paie est disponible', body: title, url: '/#/coffre', tag: 'coffre' });
+        if (!paperIds.has(g.employee_id)) push.toEmployee(g.employee_id, { title: 'Votre bulletin de paie est disponible', body: title, url: '/#/coffre', tag: 'coffre' });
         const net = netOf(g.pages);
         if (net != null) {
           q.run(`INSERT INTO payroll_nets (company_id, employee_id, period, net_cents) VALUES (?,?,?,?)
@@ -1480,7 +1493,7 @@ function createApp(db, opts = {}) {
       fs.rmSync(vaultPath(`imports/${imp.id}.bin`), { force: true });
       q.run('DELETE FROM imports WHERE id = ?', imp.id);
       audit(req, 'payslips.deposit', { period, documents: created.length });
-      res.json({ created: created.length, nets, unassigned_pages: imp.pages - assignments.filter((a) => a.employee_id).length, paper_required: [...optout] });
+      res.json({ created: created.length, nets, matricules, unassigned_pages: imp.pages - assignments.filter((a) => a.employee_id).length, paper_required: [...optout] });
     } catch (err) { next(err); }
   });
 

@@ -8,7 +8,7 @@ const JSZip = require('jszip');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const ExcelJS = require('exceljs');
-const { norm, extractPages } = require('../lib/payslips');
+const { norm, extractPages, matchPage, findPeriod, findMatricule } = require('../lib/payslips');
 
 const PLAN_TTL_MS = 30 * 60 * 1000;
 
@@ -472,9 +472,18 @@ function register(app, ctx) {
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
       const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
-      // Mois : nom du fichier, puis dossiers, puis contenu (bulletins)
-      let period = periodInName(clean) || periodInName(dirs.slice(depth + 1).join(' '));
+      // Mois : pour un bulletin, la période écrite sur le bulletin fait foi ; sinon nom du fichier, puis dossiers
+      let period = (kind === 'bulletin' && text ? findPeriod(text) : null) || periodInName(clean) || periodInName(dirs.slice(depth + 1).join(' '));
       if (!period && kind === 'bulletin' && text) period = periodInText(text);
+      // Bulletin : le nom et le matricule écrits dessus font foi (évite un bulletin rangé dans le mauvais dossier)
+      if (kind === 'bulletin' && text && found.method !== 'choisi') {
+        const m = matchPage(text, emps);
+        if (m.employee_id && !m.ambiguous && m.employee_id !== emp.id) {
+          const other = emps.find((e) => e.id === m.employee_id);
+          return ({ stored: false, filename, path: relPath, employee_id: other.id, reason: `Bulletin de ${empName(other)} (${m.method === 'matricule' ? 'matricule' : 'nom'} lu sur le bulletin), trouvé dans le dossier de ${empName(emp)} : non rangé, à vérifier puis à déposer en choisissant le bon salarié.` });
+        }
+      }
+      if (kind === 'bulletin' && text) saveMatricule(req.user.company_id, emp.id, (() => { const m = matchPage(text, emps); return m.employee_id === emp.id ? m.matricule : null; })());
       // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
       const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
       // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
@@ -561,6 +570,79 @@ function register(app, ctx) {
     audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept });
     res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
+
+  // ---------- Vérification du classement des bulletins (d'après leur contenu) ----------
+  const readCache = new Map(); // empreinte du fichier -> texte lu (évite de relire un PDF déjà analysé)
+  async function bulletinText(d) {
+    if (readCache.has(d.sha256)) return readCache.get(d.sha256);
+    let text = '';
+    try {
+      const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+      if ((d.mime || 'application/pdf') === 'application/pdf' || buf.slice(0, 4).toString() === '%PDF') text = await textOf(buf, 'application/pdf');
+    } catch { text = null; }
+    if (readCache.size > 3000) readCache.clear();
+    readCache.set(d.sha256, text);
+    return text;
+  }
+  /** Matricule lu enregistré sur la fiche s'il manque et n'appartient à personne d'autre. */
+  function saveMatricule(companyId, empId, mat) {
+    if (!mat) return false;
+    const e = q.get('SELECT matricule FROM employees WHERE id = ?', empId);
+    if (!e || e.matricule) return false;
+    if (q.all('SELECT matricule FROM employees WHERE company_id = ? AND matricule IS NOT NULL', companyId).some((x) => norm(x.matricule) === norm(mat))) return false;
+    q.run('UPDATE employees SET matricule = ? WHERE id = ?', mat, empId);
+    return true;
+  }
+  const empName = (e) => (e ? `${capFirst(e.first_name)} ${String(e.last_name).toUpperCase()}` : '?');
+  async function checkBulletins(req, fix) {
+    const companyId = req.user.company_id;
+    const emps = q.all('SELECT id, first_name, last_name, matricule, active, start_date, end_date, exit_date, hors_effectif FROM employees WHERE company_id = ?', companyId);
+    const byId = new Map(emps.map((e) => [e.id, e]));
+    const docs = q.all("SELECT id, employee_id, period, title, original_name, storage_key, sha256, mime FROM documents WHERE company_id = ? AND kind = 'bulletin' ORDER BY employee_id, period", companyId);
+    const problems = []; let fixed = 0, matricules = 0, unreadable = 0;
+    for (const d of docs) {
+      const text = await bulletinText(d);
+      if (!text || !text.trim()) { unreadable++; continue; }
+      const m = matchPage(text, emps);
+      const cPeriod = findPeriod(text) || periodInText(text);
+      const cur = byId.get(d.employee_id);
+      const sure = m.employee_id && !m.ambiguous;
+      const issues = [];
+      if (sure && m.employee_id !== d.employee_id) issues.push({ type: 'salarie', text: `rangé chez ${empName(cur)}, mais le bulletin est celui de ${empName(byId.get(m.employee_id))} (${m.method === 'matricule' ? 'matricule' : 'nom et prénom'} lus sur le bulletin)` });
+      if (!m.employee_id && m.ambiguous) issues.push({ type: 'homonyme', text: 'plusieurs fiches portent le nom lu sur ce bulletin : fiche en double à fusionner (Salariés → Fiche en double)' });
+      if (cPeriod && cPeriod !== d.period) issues.push({ type: 'mois', text: `classé en ${d.period ? paieTitle(d.period).slice(5) : 'mois inconnu'}, mais le bulletin indique ${paieTitle(cPeriod).slice(5)}` });
+      const owner = sure ? m.employee_id : d.employee_id;
+      if (fix) {
+        if (sure && m.employee_id !== d.employee_id) q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.employee_id, d.id);
+        if (cPeriod && cPeriod !== d.period) {
+          const auto = !d.title || /^Paie |^Bulletin de paie/.test(d.title);
+          q.run('UPDATE documents SET period = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?', cPeriod, auto ? 1 : 0, paieTitle(cPeriod), d.id);
+        }
+        if (issues.some((x) => x.type !== 'homonyme')) fixed++;
+        if (sure && saveMatricule(companyId, owner, m.matricule)) matricules++;
+      } else if (sure && m.matricule && !byId.get(owner)?.matricule) matricules++;
+      if (issues.length) problems.push({ document_id: d.id, title: d.title, employee: empName(cur), employee_id: d.employee_id, issues });
+    }
+    if (fix && fixed) audit(req, 'bulletins.verification', { fixed, matricules });
+    // Après correction : doublons (même salarié, même mois) et mois manquants
+    const after = q.all("SELECT employee_id, period, COUNT(*) AS n FROM documents WHERE company_id = ? AND kind = 'bulletin' AND period IS NOT NULL GROUP BY employee_id, period", companyId);
+    const duplicates = after.filter((x) => x.n > 1).map((x) => ({ employee: empName(byId.get(x.employee_id)), period: x.period, label: paieTitle(x.period).slice(5), n: x.n }));
+    const periods = [...new Set(after.map((x) => x.period))].sort();
+    const last = periods.at(-1);
+    const missing = [];
+    if (last) {
+      const have = new Set(after.map((x) => `${x.employee_id}:${x.period}`));
+      for (let i = 0; i < 6; i++) {
+        const dt = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5)) - 1 - i, 1)); const p = dt.toISOString().slice(0, 7);
+        if (!periods.includes(p)) continue; // mois sans aucun bulletin déposé : pas encore traité
+        const names = emps.filter((e) => !e.hors_effectif && e.start_date && e.start_date.slice(0, 7) <= p && !((e.exit_date || (!e.active && e.end_date)) && (e.exit_date || e.end_date).slice(0, 7) < p) && !have.has(`${e.id}:${p}`)).map(empName);
+        if (names.length) missing.push({ period: p, label: paieTitle(p).slice(5), names });
+      }
+    }
+    return { checked: docs.length, unreadable, problems, duplicates, missing, matricules, fixed: fix ? fixed : 0 };
+  }
+  app.get('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, false)); } catch (err) { next(err); } });
+  app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, true)); } catch (err) { next(err); } });
 
   /** Bulletins déjà dans le coffre-fort sans mois ou mal nommés : mois retrouvé (nom, dossier, contenu) et renommés « Paie mois année ». */
   async function renameBulletins(companyId) {
