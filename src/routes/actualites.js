@@ -2,7 +2,7 @@
 // Actualités (Aides et droits) : flux officiels (Service-Public.fr, rubrique professionnels) mis en cache,
 // et nouvelles calculées par ZotRH (SMIC, plafond de la Sécurité sociale, convention collective).
 
-const FEEDS = (process.env.ACTU_FEEDS || 'Service-Public.fr|https://www.service-public.fr/abonnements/rss/actu-actu-pro.rss')
+const FEEDS = (process.env.ACTU_FEEDS || 'Service-Public.fr|https://www.service-public.fr/abonnements/rss/actu-actu-pro.rss,Culture RH|https://culture-rh.com/feed/')
   .split(',').map((x) => { const [name, url] = x.split('|'); return { name: name.trim(), url: (url || '').trim() }; }).filter((f) => /^https:\/\//.test(f.url));
 const TTL = 6 * 3600000;
 const dec = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
@@ -18,7 +18,11 @@ function parseFeed(xml, source) {
     const d = date ? new Date(dec(date)) : null;
     const title = dec(get('title'));
     if (!title || !/^https?:\/\//.test(link || '')) continue;
-    items.push({ source, title: title.slice(0, 200), link, date: d && !Number.isNaN(d.getTime()) ? d.toISOString() : null, summary: dec(get('description') || get('summary')).slice(0, 300) });
+    // Vignette (enclosure, media:content ou première image du contenu) et rubrique de l'article
+    const img = (/<enclosure[^>]*url="([^"]+)"[^>]*>/.exec(block) || /<media:(?:content|thumbnail)[^>]*url="([^"]+)"/.exec(block) || /<img[^>]*src="([^"]+)"/.exec(block) || [])[1];
+    const image = img && /^https:\/\/[^\s"<>]+$/.test(dec(img)) && !/\.(mp3|mp4|pdf)(\?|$)/i.test(img) ? dec(img) : null;
+    const category = dec(get('category') || '').slice(0, 40) || null;
+    items.push({ source, title: title.slice(0, 200), link, date: d && !Number.isNaN(d.getTime()) ? d.toISOString() : null, summary: dec(get('description') || get('summary')).slice(0, 300), image, category });
   }
   return items;
 }
@@ -91,6 +95,29 @@ function register(app, ctx) {
     return cache;
   }
 
+  // Vignettes des articles : servies par ZotRH (le navigateur des salariés ne contacte pas les sites des sources).
+  // Seules les images annoncées par les flux déjà chargés sont acceptées ; petit cache en mémoire.
+  const known = new Set(), imgCache = new Map();
+  const remember = (items) => { for (const x of items) if (x.image) known.add(x.image); if (known.size > 2000) known.clear(); };
+  app.get('/api/actualites/image', auth, async (req, res, next) => {
+    try {
+      const u = String(req.query.u || '');
+      if (!known.has(u)) throw bad('Image inconnue');
+      let c = imgCache.get(u);
+      if (!c) {
+        const r = await Promise.race([fetchImpl(u, { headers: { 'User-Agent': 'ZotRH (actualites)', Accept: 'image/*' } }), new Promise((_, no) => setTimeout(() => no(new Error('délai')), 5000))]);
+        const type = String(r.headers?.get?.('content-type') || '');
+        if (!r.ok || !/^image\/(jpeg|png|webp|gif|avif)/.test(type)) throw bad('Image indisponible');
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 1500000) throw bad('Image trop lourde');
+        c = { type, buf }; imgCache.set(u, c);
+        if (imgCache.size > 80) imgCache.delete(imgCache.keys().next().value);
+      }
+      res.set('Content-Type', c.type); res.set('Cache-Control', 'private, max-age=86400'); res.set('X-Content-Type-Options', 'nosniff');
+      res.send(c.buf);
+    } catch (err) { next(err); }
+  });
+
   app.get('/api/actualites', auth, async (req, res, next) => {
     try {
       const now = clock(), y = now.getUTCFullYear(), m = String(now.getUTCMonth() + 1).padStart(2, '0');
@@ -107,6 +134,7 @@ function register(app, ctx) {
       }
       const f = await feeds();
       const ex = q && req.user.company_id ? await extraItems(req.user.company_id) : { items: [], errors: [] };
+      remember(f.items); remember(ex.items);
       const seen = new Set();
       const items = [...zotrh, ...f.items, ...ex.items].filter((x) => { const k = x.link || x.title; if (seen.has(k)) return false; seen.add(k); return true; })
         .map((x) => ({ ...x, themes: x.source === 'ZotRH' ? ['paie'] : x.source === 'Convention collective' ? ['paie', 'contrats'] : themesOf(x) }))

@@ -656,7 +656,9 @@ async function viewPunch(v) {
   const pendingEarly = s.requests_today.find((r) => r.kind === 'EARLY_START' && r.status === 'pending');
   const ext = s.requests_today.filter((r) => r.kind === 'EXTEND');
   const canAskLater = !isIn && !s.overtime_allowed;
-  v.innerHTML = `<div class="card punch">
+  const tiles = [['#/conges', 'Absences', 'Poser un congé'], ['#/coffre', 'Coffre-fort', 'Mes documents'], ['#/temps', 'Mon temps', 'Heures et compteurs'], ['#/planning', 'Planning', 'Mes horaires']]
+    .filter(([h]) => ROUTES[h] && ROUTES[h].roles.includes(ME.user.role) && (!ROUTES[h].show || ROUTES[h].show()));
+  v.innerHTML = `<div class="home-grid"><div class="card punch">
     <h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
     <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}
       ${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p>
@@ -680,7 +682,10 @@ async function viewPunch(v) {
     ${!s.overtime_allowed && 'Notification' in window && Notification.permission === 'default' ? '<button class="ghost small" id="notif">Activer les rappels de fin de journée</button>' : ''}
     <p class="notice">${s.geoloc_mode === 'off' ? 'Badgeage sans géolocalisation.'
       : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu et seules la distance au site et la précision sont enregistrées."}</p>
-  </div>`;
+  </div>
+  <aside class="home-side">${tiles.length ? `<div class="card"><h2>Raccourcis</h2><div class="tiles">${tiles.map(([h, l, sub]) => `<a class="tile" href="${h}"><span class="qa-i"><svg class="ic" viewBox="0 0 24 24">${ICON_PATHS[h] || ''}</svg></span><span><strong>${l}</strong><small>${sub}</small></span></a>`).join('')}</div></div>` : ''}
+    <div class="card" id="hnews"><h2>Actualités RH</h2><p class="small muted">Chargement…</p></div></aside></div>`;
+  newsWidget($('#hnews'), 3);
   bindJustify(v);
   $('#notif')?.addEventListener('click', async () => { await Notification.requestPermission(); viewPunch(v); });
   $('#later')?.addEventListener('click', () => askForm('EXTEND'));
@@ -3658,6 +3663,17 @@ async function bulkImportPanel(box, onDone) {
 }
 
 // ---------------- Tableau de bord RH ----------------
+/** Écran à ouvrir pour traiter une alerte du tableau de bord. */
+function alertHref(a) {
+  const t = `${a.title} ${a.detail || ''}`;
+  const rules = [[/^Obligation|SST|sauveteur|Effectif officiel/i, '#/obligations'], [/mutuelle/i, '#/mutuelle-rh'], [/note\(s\) de frais/i, '#/frais'], [/arr[eê]t/i, '#/arrets'],
+    [/annonce/i, '#/annonces'], [/signature|accus[ée] de r[ée]ception|bulletin [ée]lectronique/i, '#/coffre'], [/demande\(s\) de cong/i, '#/conges'], [/pointage|badgeage|retard|d[ée]passement/i, '#/temps-salaries'],
+    [/heures sup|contingent|seuil annuel|converties en repos/i, '#/temps-salaries'], [/mat[ée]riel/i, '#/materiel'], [/site/i, '#/parametres'], [/IBAN/i, '#/salaries'],
+    [/visite m[ée]dicale|CDD|fin de contrat|p[ée]riode d.essai|entretien/i, '#/suivi'], [/cyclon/i, '#/planning']];
+  const h = (rules.find(([re]) => re.test(t)) || [])[1];
+  return h && ROUTES[h] && ROUTES[h].roles.includes(ME.user.role) && (!ROUTES[h].show || ROUTES[h].show()) ? h : '';
+}
+
 async function viewDashboard(v) {
   const alerts = await api('GET', '/api/alerts');
   const count = (l) => alerts.filter((a) => a.level === l).length;
@@ -3669,13 +3685,27 @@ async function viewDashboard(v) {
       <ol class="onb">${o.steps.map((x) => `<li class="${x.done ? 'done' : ''}"><a href="${x.href}">${x.done ? '✓ ' : ''}${esc(x.label)}</a></li>`).join('')}</ol></div>`;
     $('#onbhide').addEventListener('click', () => { try { localStorage.setItem('zotrh-onboarding-hidden', '1'); } catch { /* */ } $('#onb').innerHTML = ''; });
   }).catch(() => {});
-  v.innerHTML = `<h1>Tableau de bord — ${esc(ME.company.name)}</h1><div id="onb"></div>
-    <div class="grid">
-      <div class="card"><div class="muted small">Urgent</div><div class="kpi" style="color:var(--danger)">${count('high')}</div></div>
-      <div class="card"><div class="muted small">À traiter</div><div class="kpi" style="color:var(--warn)">${count('medium')}</div></div>
-      <div class="card"><div class="muted small">À surveiller</div><div class="kpi" style="color:var(--ok)">${count('low')}</div></div>
-    </div>
-    <div class="card"><h2>Alertes RH</h2>${alerts.map((a) => `<div class="alert ${a.level}">${esc(a.title)}<small>${esc(a.detail || '')}</small></div>`).join('') || '<p class="muted">Aucune alerte. Tout est à jour.</p>'}</div>`;
+  const first = ME.employee?.first_name || '';
+  const lv = { high: 'Urgent', medium: 'À traiter', low: 'À surveiller' };
+  const qa = [['#/salaries', 'Ajouter un salarié', ICON_PATHS['#/salaries']], ['#/coffre', 'Déposer des documents', ICON_PATHS['#/coffre']], ['#/variables', 'Préparer la paie', ICON_PATHS['#/variables']], ['#/planning', 'Voir le planning', ICON_PATHS['#/planning']]]
+    .filter(([h]) => ROUTES[h] && ROUTES[h].roles.includes(ME.user.role));
+  v.innerHTML = `<section class="dash-hero"><div><span class="dash-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase()))}</span>
+      <h1>Bonjour${first ? ` ${esc(first)}` : ''}</h1><p class="muted">${alerts.length ? `${alerts.length} point${alerts.length > 1 ? 's' : ''} à regarder chez <strong>${esc(ME.company.name)}</strong>.` : `Tout est à jour chez <strong>${esc(ME.company.name)}</strong>.`}</p></div>
+      <div class="qa">${qa.map(([h, l, ic]) => `<a class="qa-t" href="${h}"><span class="qa-i"><svg class="ic" viewBox="0 0 24 24">${ic || ''}</svg></span>${esc(l)}</a>`).join('')}</div></section>
+    <div id="onb"></div>
+    <div class="kpis">${['high', 'medium', 'low'].map((l) => `<button type="button" class="kpi-c ${l}" data-lv="${l}"><span class="kpi-dot"></span><span class="kpi-l">${lv[l]}</span><span class="kpi">${count(l)}</span></button>`).join('')}</div>
+    <div class="dash-grid">
+      <div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Alertes RH</h2><div class="seg" id="alseg">${[['', 'Tout'], ['high', 'Urgent'], ['medium', 'À traiter'], ['low', 'À surveiller']].map(([k, l]) => `<button type="button" class="${k ? '' : 'on'}" data-lv="${k}">${l}</button>`).join('')}</div></div>
+        <div class="alist">${alerts.map((a) => { const h = alertHref(a); return `<${h ? `a href="${h}"` : 'div'} class="al ${a.level}" data-lv="${a.level}"><span class="al-dot"></span><span class="al-b"><strong>${esc(a.title)}</strong>${a.detail ? `<small>${esc(a.detail)}</small>` : ''}</span>${h ? '<span class="al-go">›</span>' : ''}</${h ? 'a' : 'div'}>`; }).join('') || '<p class="muted">Aucune alerte. Tout est à jour.</p>'}</div></div>
+      <aside class="dash-side"><div class="card" id="dnews"><h2>Actualités RH</h2><p class="small muted">Chargement…</p></div>
+        <div class="card dash-learn"><h2>Un mot à comprendre ?</h2><p class="small muted">Le dictionnaire et les micro-formations expliquent la RH et la paie avec des mots simples.</p><a class="btnlike ghost small" href="#/apprendre">Ouvrir Apprendre</a></div></aside>
+    </div>`;
+  const filterAl = (l) => {
+    v.querySelectorAll('.alist .al').forEach((x) => { x.hidden = Boolean(l) && x.dataset.lv !== l; });
+    v.querySelectorAll('#alseg button').forEach((b) => b.classList.toggle('on', b.dataset.lv === l));
+  };
+  v.querySelectorAll('#alseg button, .kpi-c').forEach((b) => b.addEventListener('click', () => filterAl(b.dataset.lv)));
+  newsWidget($('#dnews'), 3);
 }
 
 // ---------------- Salariés ----------------
@@ -5917,15 +5947,43 @@ async function viewMutuelleRh(v) {
 /* ---------- Communauté : fil d'actualité et affichage ---------- */
 /** Aides et droits des salariés : informations générales et liens officiels, complétés par l'entreprise. */
 // ---------------- Actualités : flux officiels et repères calculés par ZotRH ----------------
+/** Carte d'article façon magazine : vignette, rubrique, titre, date, résumé. */
+const actuWhen = (x) => (x.date ? new Date(x.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+const actuImg = (x) => (x.image ? `/api/actualites/image?u=${encodeURIComponent(x.image)}` : '');
+function actuCard(x, opts = {}) {
+  const tag = x.category || x.source;
+  const img = actuImg(x);
+  return `<a class="nc${opts.big ? ' big' : ''}${img ? '' : ' noimg'}" ${x.link ? `href="${esc(x.link)}" target="_blank" rel="noopener"` : ''}>
+    <div class="nc-img">${img ? `<img src="${img}" alt="" loading="lazy" onerror="this.parentElement.classList.add('ko');this.remove()">` : ''}<span class="nc-src">${esc(x.source)}</span></div>
+    <div class="nc-body"><span class="nc-tag">${esc(tag)}</span><strong class="nc-t">${esc(x.title)}</strong>
+      ${opts.summary !== false && x.summary ? `<p class="nc-s">${esc(x.summary)}</p>` : ''}<small class="nc-d">${esc(actuWhen(x))}${opts.isNew ? ' · <b>nouveau</b>' : ''}</small></div></a>`;
+}
+/** Encadré « Actualités RH » (tableau de bord, accueil salarié) : les derniers articles des sources. */
+async function newsWidget(box, n = 3) {
+  if (!box) return;
+  try {
+    const d = await api('GET', '/api/actualites');
+    const list = d.items.filter((x) => x.link && x.source !== 'ZotRH').slice(0, n);
+    if (!list.length) { box.remove(); return; }
+    box.innerHTML = `<div class="row" style="justify-content:space-between;align-items:baseline"><h2>Actualités RH</h2><a class="small" href="#/actualites">Tout voir ›</a></div>
+      <div class="nw">${list.map((x) => actuCard(x, { summary: false })).join('')}</div>`;
+  } catch { box.remove(); }
+}
+
+let ACTU_SRC = '';
 async function viewActualites(v) {
   v.innerHTML = `${commTabs('actualites')}<div class="card"><p class="muted small">Chargement des actualités…</p></div>`;
   const d = await api('GET', '/api/actualites');
-  const when = (x) => (x.date ? new Date(x.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
   const icon = { ZotRH: ICO.pinned, 'Convention collective': ICO.doc };
   // Mes thèmes (gardés sur cet appareil) et date de dernière visite (badge « nouveau »)
   let mine = []; let last = ''; try { mine = JSON.parse(localStorage.getItem('zotrh-actu-themes') || '[]'); last = localStorage.getItem('zotrh-actu-seen') || ''; localStorage.setItem('zotrh-actu-seen', new Date().toISOString()); } catch { /* */ }
   mine = mine.filter((k) => d.themes[k]);
   const count = (k) => d.items.filter((x) => (x.themes || []).includes(k)).length;
+  // Repères calculés par ZotRH en haut, articles des sources en cartes
+  const reperes = d.items.filter((x) => !x.link && (x.source === 'ZotRH' || x.source === 'Convention collective'));
+  const arts = d.items.filter((x) => !reperes.includes(x));
+  const srcs = [...new Set(arts.map((x) => x.source))];
+  if (!srcs.includes(ACTU_SRC)) ACTU_SRC = '';
   v.innerHTML = `${commTabs('actualites')}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Actualités sociales et RH</h2>${ME.user.role === 'admin' ? '<button type="button" class="ghost small" id="actsrc">Sources</button>' : ''}</div>
       <p class="small muted">Sources : ${d.sources.map(esc).join(', ')}, convention collective et repères de paie suivis par ZotRH${d.updated_at ? ` · mis à jour le ${dateTime(d.updated_at)}` : ''}.</p>
@@ -5934,21 +5992,23 @@ async function viewActualites(v) {
       <p class="small" style="margin:8px 0 4px"><strong>Mes thèmes</strong> <span class="muted">cliquez pour choisir ce qui vous intéresse (aucun = tout)</span></p>
       <div class="row actthemes" style="flex-wrap:wrap;gap:6px">${Object.entries(d.themes).map(([k, l]) => `<button type="button" class="small ${mine.includes(k) ? '' : 'ghost'}" data-th="${k}">${esc(l)} <small>${count(k)}</small></button>`).join('')}</div>
       <div class="row" style="gap:8px;margin:10px 0"><input type="search" id="actq" placeholder="Rechercher dans les actualités…" style="flex:1"><label class="row small" style="gap:6px;white-space:nowrap"><input type="checkbox" id="actnew" style="width:auto"> Nouvelles depuis ma dernière visite</label></div>
-      <div class="actus">${d.items.map((x) => `<article class="actu" data-th="${(x.themes || []).join(' ')}" data-new="${last && x.date && x.date > last ? 1 : 0}" data-s="${esc(`${x.title} ${x.summary || ''}`.toLowerCase())}">
-        <div class="actu-meta"><span class="pill">${icon[x.source] || ICO.news} ${esc(x.source)}</span>${last && x.date && x.date > last ? '<span class="pill ok">nouveau</span>' : ''}<small class="muted">${esc(when(x))}</small>${(x.themes || []).map((t) => `<small class="tag">${esc(d.themes[t] || t)}</small>`).join('')}</div>
-        <strong>${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}</strong>
-        ${x.summary ? `<p class="small">${esc(x.summary)}</p>` : ''}</article>`).join('') || '<p class="muted">Aucune actualité pour le moment.</p>'}</div>
+      ${reperes.length ? `<div class="reperes">${reperes.map((x) => `<div class="repere"><span class="pill">${icon[x.source] || ICO.news} ${esc(x.source)}</span><strong>${esc(x.title)}</strong>${x.summary ? `<small class="muted">${esc(x.summary)}</small>` : ''}</div>`).join('')}</div>` : ''}
+      ${srcs.length > 1 ? `<div class="row actsrcs" style="flex-wrap:wrap;gap:6px;margin:4px 0 14px">${['', ...srcs].map((x) => `<button type="button" class="small ${x === ACTU_SRC ? '' : 'ghost'}" data-src="${esc(x)}">${x ? esc(x) : 'Toutes les sources'}</button>`).join('')}</div>` : ''}
+      <div class="ngrid">${arts.map((x, i) => `<div class="actu${i === 0 ? ' lead' : ''}" data-th="${(x.themes || []).join(' ')}" data-src="${esc(x.source)}" data-new="${last && x.date && x.date > last ? 1 : 0}" data-s="${esc(`${x.title} ${x.summary || ''} ${x.category || ''}`.toLowerCase())}">${actuCard(x, { big: i === 0, isNew: last && x.date && x.date > last })}</div>`).join('') || '<p class="muted">Aucune actualité pour le moment.</p>'}</div>
       <p class="muted small" id="actnone" hidden>Aucune actualité pour ces critères.</p>
       <p class="notice">Informations générales : vérifiez toujours sur le site officiel avant d'agir. Les repères ZotRH (SMIC, plafond) viennent du moteur de calcul officiel de l'Urssaf. Un mot inconnu ? Voir <a href="#/apprendre">Apprendre</a>.</p></div>`;
   const apply = () => {
     const t = $('#actq').value.trim().toLowerCase(), onlyNew = $('#actnew').checked; let n = 0;
-    v.querySelectorAll('.actu').forEach((a) => { const th = a.dataset.th.split(' '); const ok = (!mine.length || mine.some((k) => th.includes(k))) && (!t || a.dataset.s.includes(t)) && (!onlyNew || a.dataset.new === '1'); a.hidden = !ok; if (ok) n++; });
-    $('#actnone').hidden = n > 0;
+    v.querySelectorAll('.actu').forEach((a) => { const th = a.dataset.th.split(' '); const ok = (!mine.length || mine.some((k) => th.includes(k))) && (!t || a.dataset.s.includes(t)) && (!onlyNew || a.dataset.new === '1') && (!ACTU_SRC || a.dataset.src === ACTU_SRC); a.hidden = !ok; if (ok) n++; });
+    // La première carte visible est mise en avant
+    let first = true; v.querySelectorAll('.actu').forEach((a) => { const lead = !a.hidden && first; if (!a.hidden) first = false; a.classList.toggle('lead', lead); a.querySelector('.nc')?.classList.toggle('big', lead); });
+    $('#actnone').hidden = n > 0 || !arts.length;
   };
   v.querySelectorAll('[data-th]').forEach((b) => { if (b.tagName !== 'BUTTON') return; b.addEventListener('click', () => {
     const k = b.dataset.th; mine = mine.includes(k) ? mine.filter((x) => x !== k) : [...mine, k]; b.classList.toggle('ghost', !mine.includes(k));
     try { localStorage.setItem('zotrh-actu-themes', JSON.stringify(mine)); } catch { /* */ } apply();
   }); });
+  v.querySelectorAll('[data-src]').forEach((b) => { if (b.tagName !== 'BUTTON') return; b.addEventListener('click', () => { ACTU_SRC = b.dataset.src; v.querySelectorAll('button[data-src]').forEach((x) => x.classList.toggle('ghost', x !== b)); apply(); }); });
   $('#actq').addEventListener('input', apply); $('#actnew').addEventListener('change', apply); apply();
   $('#actsrc')?.addEventListener('click', async () => {
     const box = $('#actsrcbox'); if (box.innerHTML) { box.innerHTML = ''; return; }
