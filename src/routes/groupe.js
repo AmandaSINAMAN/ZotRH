@@ -23,11 +23,32 @@ function gerantMail(company, url) {
   };
 }
 
+const ROLE_TXT = {
+  admin: { name: 'administrateur RH', what: "Vous pourrez gérer les salariés, les documents, les absences, le planning et la préparation de la paie." },
+  manager: { name: 'responsable', what: 'Vous pourrez suivre votre équipe : planning, absences, validations et annuaire.' },
+};
+/** Texte de l'invitation d'un administrateur ou d'un responsable. */
+function staffMail(company, role, name, url) {
+  const t = ROLE_TXT[role] || ROLE_TXT.manager;
+  const hello = name ? `Bonjour ${name},` : 'Bonjour,';
+  const lines = [
+    `${company} vous ouvre un accès ${t.name} à ZotRH, le logiciel RH de la structure.`, t.what,
+    'Pour créer votre accès, cliquez sur le bouton ci-dessous et choisissez votre mot de passe (10 caractères minimum). Le lien est valable 7 jours.',
+    "Votre mot de passe n'est connu que de vous.",
+  ];
+  return { subject: `Votre accès ${t.name} ${company} sur ZotRH`, title: hello, lines,
+    text: (u) => `${hello}\n\n${lines[0]}\n${lines[1]}\n\nPour créer votre accès, ouvrez ce lien et choisissez votre mot de passe (10 caractères minimum) ; il est valable 7 jours :\n${u}\n\n${lines[3]}` };
+}
+
 function register(app, ctx) {
   const { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin, mail, token, sha256 } = ctx;
   db.exec(`CREATE TABLE IF NOT EXISTS group_invites (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
     group_id INTEGER NOT NULL, email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_by INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  // Invitations étendues aux administrateurs et responsables : rôle, société visée, prénom et nom
+  for (const sql of ["ALTER TABLE group_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'gerant'", 'ALTER TABLE group_invites ADD COLUMN target_company_id INTEGER',
+    'ALTER TABLE group_invites ADD COLUMN display_name TEXT', 'ALTER TABLE users ADD COLUMN display_name TEXT']) { try { db.exec(sql); } catch { /* colonne déjà là */ } }
+  const cleanName = (x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const today = () => R.localDate(clock());
 
   const memberships = (userId) => q.all(`SELECT m.company_id, m.role, c.name, c.siret, c.region, c.group_id FROM memberships m
@@ -100,15 +121,24 @@ function register(app, ctx) {
     const g = groupOf(req.user.company_id);
     const companyIds = g ? q.all('SELECT id FROM companies WHERE group_id = ?', g.id).map((c) => c.id) : [req.user.company_id];
     const mine = companyIds.filter((id) => adminOf(req.user.id, id));
-    const rows = q.all(`SELECT u.id AS user_id, u.email, m.company_id, m.role, c.name AS company FROM memberships m JOIN users u ON u.id = m.user_id
-      JOIN companies c ON c.id = m.company_id WHERE m.company_id IN (${mine.map(() => '?').join(',') || 'NULL'}) AND m.role IN ('admin','manager')
+    const rows = q.all(`SELECT u.id AS user_id, u.email, m.company_id, m.role, c.name AS company,
+      COALESCE(NULLIF(u.display_name, ''), CASE WHEN e.id IS NOT NULL THEN e.first_name || ' ' || upper(e.last_name) END) AS name
+      FROM memberships m JOIN users u ON u.id = m.user_id JOIN companies c ON c.id = m.company_id LEFT JOIN employees e ON e.id = COALESCE(m.employee_id, u.employee_id) WHERE m.company_id IN (${mine.map(() => '?').join(',') || 'NULL'}) AND m.role IN ('admin','manager')
       ORDER BY u.email, c.name`, ...mine);
-    const viewers = g ? q.all('SELECT u.id AS user_id, u.email FROM group_viewers v JOIN users u ON u.id = v.user_id WHERE v.group_id = ?', g.id) : [];
-    res.json({ rows, viewers, companies: q.all(`SELECT id, name, region FROM companies WHERE id IN (${mine.map(() => '?').join(',') || 'NULL'})`, ...mine) });
+    const now = new Date().toISOString();
+    const pending = q.all(`SELECT gi.id, gi.email, gi.role, gi.display_name AS name, gi.expires_at, c.name AS company FROM group_invites gi
+      JOIN companies c ON c.id = COALESCE(gi.target_company_id, gi.company_id)
+      WHERE gi.used_at IS NULL AND gi.expires_at > ? AND (COALESCE(gi.target_company_id, gi.company_id) IN (${mine.map(() => '?').join(',') || 'NULL'})${g ? ' OR gi.group_id = ?' : ''})
+      ORDER BY gi.created_at DESC`, now, ...mine, ...(g ? [g.id] : []));
+    const viewers = g ? q.all('SELECT u.id AS user_id, u.email, u.display_name AS name FROM group_viewers v JOIN users u ON u.id = v.user_id WHERE v.group_id = ?', g.id) : [];
+    res.json({ rows, viewers, pending, companies: q.all(`SELECT id, name, region FROM companies WHERE id IN (${mine.map(() => '?').join(',') || 'NULL'})`, ...mine) });
   });
 
   app.post('/api/group/access', auth, role('admin'), async (req, res, next) => { try {
-    const { email, password, company_id, role: r } = req.body || {};
+    const { password, company_id, role: r } = req.body || {};
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    const first = cleanName((req.body || {}).first_name), last = cleanName((req.body || {}).last_name).toUpperCase();
+    const name = [first, last].filter(Boolean).join(' ');
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('E-mail invalide');
     if (!['admin', 'manager', 'gerant'].includes(r)) throw bad('Rôle inconnu');
     const target = Number(company_id || req.user.company_id);
@@ -118,20 +148,21 @@ function register(app, ctx) {
     if (r === 'gerant') { /* aucun droit de gestion donné */ } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
     if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
-    // Gérant sans compte et sans mot de passe provisoire : invitation par lien, il choisit lui-même son mot de passe
-    if (r === 'gerant' && !u && !password) {
+    // Nouveau compte sans mot de passe : invitation par lien, la personne choisit elle-même son mot de passe
+    if (!u && !password) {
       if (!token) throw bad('Indiquez un mot de passe provisoire');
-      const t = token();
-      q.run('DELETE FROM group_invites WHERE email = ? AND group_id = ? AND used_at IS NULL', email.toLowerCase(), g.id);
-      q.run('INSERT INTO group_invites (company_id, group_id, email, token_hash, expires_at, created_by) VALUES (?,?,?,?,?,?)', req.user.company_id, g.id, email.toLowerCase(),
-        sha256(Buffer.from(t)), new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id);
+      const t = token(), gid = r === 'gerant' ? g.id : (g?.id ?? 0), tgt = r === 'gerant' ? null : target;
+      q.run('DELETE FROM group_invites WHERE email = ? AND used_at IS NULL AND role = ? AND COALESCE(target_company_id, 0) = ?', email, r, tgt || 0);
+      q.run('INSERT INTO group_invites (company_id, group_id, email, token_hash, expires_at, created_by, role, target_company_id, display_name) VALUES (?,?,?,?,?,?,?,?,?)',
+        req.user.company_id, gid, email, sha256(Buffer.from(t)), new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id, r, tgt, name || null);
       const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
       const url = `${origin}/?invitation=${t}`;
-      const co = q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id)?.name || '';
-      const { text, ...invite } = gerantMail(co, url);
+      const co = q.get('SELECT name FROM companies WHERE id = ?', tgt || req.user.company_id)?.name || '';
+      const { text, ...invite } = r === 'gerant' ? gerantMail(co, url) : staffMail(co, r, first, url);
+      if (r === 'gerant' && first) invite.title = `Bonjour ${first},`;
       let sent = null;
-      if (mail && mail.cfgOf(req.user.company_id).enabled) sent = await mail.send(req.user.company_id, { to: email, ...invite, url, button: 'Créer mon accès', category: 'invitation' });
-      audit(req, 'group.invite_gerant', { emailed: Boolean(sent?.ok) });
+      if (mail && mail.cfgOf(req.user.company_id).enabled) sent = await mail.send(req.user.company_id, { to: email, name, ...invite, url, button: 'Créer mon accès', category: 'invitation' });
+      audit(req, r === 'gerant' ? 'group.invite_gerant' : 'group.invite', { role: r, company_id: tgt, emailed: Boolean(sent?.ok) });
       return res.status(201).json({ ok: true, invited: true, url, emailed: Boolean(sent?.ok), email_error: sent && !sent.ok ? sent.error : null, preview: { ...invite, text: text(url) } });
     }
     db.exec('BEGIN');
@@ -154,6 +185,18 @@ function register(app, ctx) {
     audit(req, 'group.access', { user_id: u.id, company_id: target, role: r });
     res.status(201).json({ ok: true });
   } catch (err) { next(err); } });
+
+  // Annuler une invitation pas encore utilisée
+  app.delete('/api/group/invite/:id', auth, role('admin'), (req, res) => {
+    const gi = q.get('SELECT * FROM group_invites WHERE id = ? AND used_at IS NULL', req.params.id);
+    if (!gi) throw new HttpError(404, 'Invitation introuvable');
+    const g = groupOf(req.user.company_id);
+    const ok = gi.target_company_id ? adminOf(req.user.id, gi.target_company_id) : (g && gi.group_id === g.id) || gi.company_id === req.user.company_id;
+    if (!ok) throw new HttpError(403, "Cette invitation ne dépend pas de vous");
+    q.run('DELETE FROM group_invites WHERE id = ?', gi.id);
+    audit(req, 'group.invite_cancel', { role: gi.role });
+    res.json({ ok: true });
+  });
 
   app.delete('/api/group/access', auth, role('admin'), (req, res) => {
     const { user_id, company_id, role: r } = req.body || {};

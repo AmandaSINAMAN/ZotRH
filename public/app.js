@@ -368,7 +368,8 @@ async function viewInvitation() {
   try { inv = await api('GET', `/api/invitations/${encodeURIComponent(INVITE_TOKEN)}`); }
   catch (e) { v.innerHTML = `<div class="card auth-single"><h1>Lien invalide</h1><p>${esc(e.message)}</p><p><a href="#/connexion" id="tologin">Se connecter</a></p></div>`; $('#tologin').addEventListener('click', () => { INVITE_TOKEN = null; }); return; }
   v.innerHTML = `<div class="card auth-single"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
-    ${inv.gerant ? `<h1>Bienvenue !</h1><p>${esc(inv.company)} vous ouvre un <strong>accès gérant</strong> : vue de pilotage en lecture seule (effectif, entrées et sorties, fins de contrat, coût de la paie), annuaire et organigramme.</p>` : `<h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>`}
+    ${inv.staff_role ? `<h1>Bienvenue${inv.first_name ? ` ${esc(inv.first_name)}` : ''} !</h1><p>${esc(inv.company)} vous ouvre un <strong>accès ${inv.staff_role === 'admin' ? 'administrateur RH' : 'responsable'}</strong> à ZotRH. Choisissez votre mot de passe pour l'activer.</p>`
+      : inv.gerant ? `<h1>Bienvenue${inv.first_name ? ` ${esc(inv.first_name)}` : ''} !</h1><p>${esc(inv.company)} vous ouvre un <strong>accès gérant</strong> : vue de pilotage en lecture seule (effectif, entrées et sorties, fins de contrat, coût de la paie), annuaire et organigramme.</p>` : `<h1>Bienvenue ${esc(inv.first_name)} !</h1><p>${esc(inv.company)} vous invite à créer votre espace salarié : badgeage, planning, congés, coffre-fort, mutuelle…</p>`}
     ${inv.separate ? '<p class="alert info small">Vous créez votre <strong>compte personnel de salarié(e)</strong>. Utilisez votre adresse personnelle : elle ne sera visible de personne. Votre compte actuel restera votre compte professionnel d\'administration.</p>' : ''}
     <form id="ivacc">${inv.email ? `<label>Votre identifiant<input value="${esc(inv.email)}" disabled></label>` : '<label>Votre adresse e-mail de connexion <small class="muted">(personne d\'autre ne la verra)</small><input type="email" name="email" required autocomplete="email"></label>'}
       <label>Choisissez votre mot de passe (10 caractères minimum)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
@@ -4945,22 +4946,28 @@ async function viewGroupe(v) {
         <label>Secteur de gestion<input name="region" placeholder="France, Réunion…" list="regions"></label><datalist id="regions"><option>Réunion</option><option>France</option></datalist><div><button type="submit">Créer la société</button></div></form></div>
     <div class="card"><h2>Accès par société</h2>
       ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill ok">gérant (tout le groupe)</span> <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
-      ${acc.rows.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
-      <form id="gaf" class="grid"><label>E-mail<input type="email" name="email" required></label><label>Mot de passe provisoire <small class="muted">(facultatif pour un gérant : sans mot de passe, il reçoit un lien pour créer son accès)</small><input name="password" minlength="10" data-allow-empty="1"></label>
+      ${acc.rows.map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
+      ${(acc.pending || []).map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill warn">invitation envoyée</span> <span class="pill">${{ admin: 'administrateur', manager: 'responsable', gerant: 'gérant' }[x.role] || x.role}</span> <button class="ghost small" data-rmi="${x.id}">Annuler</button></span></div>`).join('')}
+      <h2 style="margin-top:18px">Inviter une personne</h2>
+      <p class="small muted">Indiquez son nom et son e-mail : elle reçoit un lien et choisit elle-même son mot de passe. Personne d'autre ne le connaît.</p>
+      <form id="gaf" class="grid"><label>Prénom<input name="first_name" required autocomplete="off"></label><label>Nom<input name="last_name" required autocomplete="off"></label>
+        <label style="grid-column:1/-1">E-mail<input type="email" name="email" required autocomplete="off"></label>
         <label>Rôle<select name="role"><option value="admin">Administrateur RH de la société</option><option value="manager">Responsable</option><option value="gerant">Gérant (vue de tout le groupe)</option></select></label>
-        <label>Société<select name="company_id">${acc.companies.map((c) => `<option value="${c.id}" ${c.id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><div><button type="submit">Donner l'accès</button></div></form>` : ''}</div></div>` : ''}`;
+        <label>Société<select name="company_id">${acc.companies.map((c) => `<option value="${c.id}" ${c.id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><div><button type="submit">Envoyer l'invitation</button></div></form>` : ''}</div></div>` : ''}`;
+  v.querySelectorAll('[data-rmi]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Annuler cette invitation ? Le lien ne fonctionnera plus.')) return; try { await api('DELETE', `/api/group/invite/${b.dataset.rmi}`); toast('Invitation annulée'); viewGroupe(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', async () => { await api('POST', '/api/session/company', { company_id: Number(b.dataset.go) }); ME = null; location.hash = ''; router(); }));
   if ($('#ncf')) onSubmit($('#ncf'), async (d) => { await api('POST', '/api/companies', d); toast('Société ajoutée au groupe'); ME = null; router(); });
   if ($('#gaf')) onSubmit($('#gaf'), async (d) => {
     const r = await api('POST', '/api/group/access', { ...d, company_id: Number(d.company_id) });
-    if (!r.invited) { toast('Accès donné'); viewGroupe(v); return; }
+    if (!r.invited) { toast('Accès donné : cette personne avait déjà un compte, elle se connecte avec son mot de passe habituel'); viewGroupe(v); return; }
     // Invitation du gérant : e-mail envoyé (Brevo) ou message prêt à copier
     const box = document.createElement('div'); box.className = 'overlay';
-    box.innerHTML = `<div class="card dialog"><h2>Invitation du gérant</h2>
-      <p class="small">${r.emailed ? `L'invitation est partie par e-mail à <strong>${esc(d.email)}</strong>. Voici ce qu'il reçoit :` : `Les e-mails automatiques ne sont pas activés${r.email_error ? ` (${esc(r.email_error)})` : ''} : copiez ce message et envoyez-le-lui (e-mail, WhatsApp…).`}</p>
+    const who = `${d.first_name} ${String(d.last_name).toUpperCase()}`.trim();
+    box.innerHTML = `<div class="card dialog"><h2>Invitation de ${esc(who)}</h2>
+      <p class="small">${r.emailed ? `L'invitation est partie par e-mail à <strong>${esc(d.email)}</strong>. Voici le message envoyé :` : `Les e-mails automatiques ne sont pas activés${r.email_error ? ` (${esc(r.email_error)})` : ''} : copiez ce message et envoyez-le-lui (e-mail, WhatsApp…).`}</p>
       <div class="mailprev"><div class="small muted">Objet : ${esc(r.preview.subject)}</div><p>${esc(r.preview.title)}</p>${r.preview.lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}<p><span class="btnlike small">Créer mon accès</span></p></div>
       <div class="row"><button type="button" id="gicopy">Copier le message avec le lien</button><button type="button" class="ghost" id="gix">Fermer</button></div>
-      <p class="small muted">Le lien est valable 7 jours. Le gérant choisit lui-même son mot de passe ; il n'a accès qu'à la vue de pilotage, en lecture seule.</p></div>`;
+      <p class="small muted">Le lien est valable 7 jours. Cette personne choisit elle-même son mot de passe.${d.role === 'gerant' ? " Le gérant n'a accès qu'à la vue de pilotage, en lecture seule." : ''}</p></div>`;
     document.body.appendChild(box);
     box.querySelector('#gicopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.preview.text); toast('Message copié'); } catch { prompt('Copiez ce message :', r.preview.text); } });
     box.querySelector('#gix').addEventListener('click', () => { box.remove(); viewGroupe(v); });

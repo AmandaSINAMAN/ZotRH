@@ -571,14 +571,18 @@ function createApp(db, opts = {}) {
   const ownerOf = (companyId) => q.get('SELECT owner_user_id FROM companies WHERE id = ?', companyId)?.owner_user_id;
   function adminsOf(companyId) {
     const owner = ownerOf(companyId);
-    return q.all(`SELECT u.id, m.role, e.first_name, e.last_name, e.job_title FROM memberships m JOIN users u ON u.id = m.user_id
+    return q.all(`SELECT u.id, m.role, e.first_name, e.last_name, e.job_title, u.display_name FROM memberships m JOIN users u ON u.id = m.user_id
       LEFT JOIN employees e ON e.id = m.employee_id WHERE m.company_id = ? AND m.role = 'admin' ORDER BY u.id`, companyId)
-      .map((a) => ({ id: a.id, owner: a.id === owner, name: a.first_name ? `${a.first_name} ${a.last_name}` : `Compte d'administration n°${a.id}`, job: a.job_title || '' }));
+      .map((a) => ({ id: a.id, owner: a.id === owner, name: a.first_name ? `${a.first_name} ${a.last_name}` : a.display_name || `Compte d'administration n°${a.id}`, job: a.job_title || '' }));
   }
+  const pendingStaffAdmins = (companyId) => {
+    try { return q.get("SELECT COUNT(*) AS n FROM group_invites WHERE target_company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n; } catch { return 0; }
+  };
   function assertCanGrantAdmin(req, companyId = req.user.company_id) {
     if (ownerOf(companyId) !== req.user.id) throw new HttpError(403, "Seul le créateur de l'espace peut nommer un administrateur");
     const named = adminsOf(companyId).filter((a) => !a.owner).length
-      + q.get("SELECT COUNT(*) AS n FROM invitations WHERE company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n;
+      + q.get("SELECT COUNT(*) AS n FROM invitations WHERE company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n
+      + pendingStaffAdmins(companyId);
     if (named >= MAX_ADMINS) throw bad(`${MAX_ADMINS} administrateurs au maximum en plus du créateur : retirez d'abord un administrateur`);
   }
   app.get('/api/admins', auth, role('admin'), (req, res) => {
@@ -707,7 +711,10 @@ function createApp(db, opts = {}) {
   };
   app.get('/api/invitations/:token', (req, res, next) => {
     const g = gerantInvite(req.params.token);
-    if (g) return res.json({ first_name: '', last_name: '', company: g.company, email: g.email, gerant: true });
+    if (g) {
+      const role = g.role || 'gerant', co = g.target_company_id ? q.get('SELECT name FROM companies WHERE id = ?', g.target_company_id)?.name : g.company;
+      return res.json({ first_name: String(g.display_name || '').split(' ')[0] || '', last_name: '', company: co, email: g.email, gerant: role === 'gerant', staff_role: role === 'gerant' ? null : role });
+    }
     next();
   });
   app.post('/api/invitations/:token', (req, res, next) => {
@@ -719,11 +726,19 @@ function createApp(db, opts = {}) {
     db.exec('BEGIN');
     let nu;
     try {
-      nu = q.run("INSERT INTO users (company_id, email, password_hash, role) VALUES (?,?,?,'employee')", g.company_id, g.email, hashPassword(password));
-      q.run("INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,'employee')", nu.lastInsertRowid, g.company_id);
-      q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', nu.lastInsertRowid, g.group_id);
+      const role = g.role || 'gerant';
+      if (role === 'gerant') {
+        nu = q.run("INSERT INTO users (company_id, email, password_hash, role, display_name) VALUES (?,?,?,'employee',?)", g.company_id, g.email, hashPassword(password), g.display_name || null);
+        q.run("INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,'employee')", nu.lastInsertRowid, g.company_id);
+        q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', nu.lastInsertRowid, g.group_id);
+      } else {
+        // Administrateur RH ou responsable : compte de gestion dans la société visée (sans fiche salarié)
+        const tgt = g.target_company_id || g.company_id;
+        nu = q.run('INSERT INTO users (company_id, email, password_hash, role, display_name) VALUES (?,?,?,?,?)', tgt, g.email, hashPassword(password), role, g.display_name || null);
+        q.run('INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,?)', nu.lastInsertRowid, tgt, role);
+      }
       q.run("UPDATE group_invites SET used_at = datetime('now') WHERE id = ?", g.id);
-      q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, 'invitation.gerant_accept', '{}');
+      q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, role === 'gerant' ? 'invitation.gerant_accept' : 'invitation.staff_accept', JSON.stringify({ role }));
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
     startSession(res, nu.lastInsertRowid);
