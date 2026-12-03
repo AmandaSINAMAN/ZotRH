@@ -233,7 +233,7 @@ function createApp(db, opts = {}) {
       company: publicCompany(c, req.user.role === 'admin'),
       companies: q.all('SELECT m.company_id, m.role, co.name, co.region FROM memberships m JOIN companies co ON co.id = m.company_id WHERE m.user_id = ? ORDER BY co.region, co.name', req.user.id),
       group_viewer: Boolean(c.group_id && q.get('SELECT 1 FROM group_viewers WHERE user_id = ? AND group_id = ?', req.user.id, c.group_id)),
-      operator: Boolean(fz && commerce() && fz.isOperator(req.user)), commerce: commerce(),
+      operator: Boolean(fz && commerce() && fz.isOperator(req.user)), commerce: commerce(), publisher: Boolean(fz && fz.isPublisher(req.user)),
     });
   });
 

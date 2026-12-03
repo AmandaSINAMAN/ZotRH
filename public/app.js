@@ -142,6 +142,7 @@ const ROUTES = {
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
+  '#/mentions-site': { label: 'Mentions légales du site', section: 'Paramètres', roles: ['admin'], view: viewMentionsSite, show: () => Boolean(ME.publisher) },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/rgpd': { label: 'RGPD', section: 'Paramètres', roles: ['admin'], view: viewRgpd },
   '#/parametres': { label: 'Paramètres', section: 'Paramètres', roles: ['admin'], view: viewSettings },
@@ -628,7 +629,7 @@ function viewAuth() {
     <h2>Prêt à simplifier votre RH ?</h2><p>Connectez-vous à votre espace, ou créez celui de votre structure.</p>
     <div class="lp-cta-b"><button type="button" class="lp-btn light" data-goto="lp-login">Se connecter</button><a class="lp-btn outline" href="#/inscription" data-signup>Créer mon espace</a></div>
   </div></section>
-  <footer class="lp-foot"><div class="lp-in"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div><small>Logiciel RH et paie pour les débutants · La Réunion</small></div></footer>
+  <footer class="lp-foot"><div class="lp-in"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div><small>Logiciel RH et paie pour les débutants · La Réunion · <a href="/mentions-legales">Mentions légales</a></small></div></footer>
   </div>`;
   v.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => {
     const t = document.getElementById(b.dataset.goto); t?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -6389,6 +6390,26 @@ function flipBook(host, pages) {
   render();
   bookEl.focus({ preventScroll: true });
 }
+/** Mentions légales du site (éditrice de ZotRH) : seuls les champs remplis sont publiés. */
+async function viewMentionsSite(v) {
+  const L = await api('GET', '/api/editeur/mentions');
+  const f = (k, label, ph, hint = '') => `<label>${label}<input name="${k}" value="${esc(L[k] || '')}" placeholder="${esc(ph)}" data-allow-empty="1" maxlength="300">${hint ? `<small class="muted">${hint}</small>` : ''}</label>`;
+  v.innerHTML = `<h1>Mentions légales du site</h1>
+    ${modeEmploi('mentions-site', ['Tout site professionnel doit afficher des mentions légales : qui édite le site, comment le contacter, qui l\'héberge. Elles sont publiées sur <a href="/mentions-legales" target="_blank" rel="noopener">la page Mentions légales</a>, en lien en bas de la page d\'accueil.',
+      '<strong>Seuls les champs que vous remplissez sont publiés.</strong> Rien n\'est repris de vos informations de facturation.',
+      'Pour ne pas publier votre adresse personnelle, indiquez l\'adresse d\'une <strong>domiciliation d\'entreprise</strong> (quelques euros par mois) et une adresse e-mail professionnelle. Le téléphone peut être une ligne professionnelle.'])}
+    <form id="mlf" class="card grid">
+      ${f('brand', 'Nom commercial', 'ZotRH')}${f('publisher', 'Éditeur (raison sociale, ou nom de l\'entrepreneur)', 'ex. ZotRH, ou Prénom NOM EI', 'Obligatoire. Pour une entreprise individuelle, le nom de l\'entrepreneur est exigé.')}
+      ${f('status', 'Statut', 'ex. Entreprise individuelle (micro-entreprise)')}${f('siren', 'SIREN ou SIRET', '123 456 789')}
+      ${f('registry', 'Immatriculation', 'ex. Registre national des entreprises')}${f('tva', 'N° de TVA (si vous en avez un)', '')}
+      ${f('address', 'Adresse publiée', 'adresse de domiciliation de préférence', 'Évitez votre adresse personnelle : une adresse de domiciliation convient.')}
+      ${f('email', 'E-mail de contact', 'contact@zotrh.com')}${f('phone', 'Téléphone (professionnel)', '', 'Facultatif ici ; une ligne professionnelle plutôt que votre numéro personnel.')}
+      ${f('director', 'Directrice de la publication', 'en général l\'éditrice')}${f('dpo', 'Contact pour les données personnelles', 'ex. rgpd@zotrh.com')}
+      ${f('host_name', 'Hébergeur', 'OVH SAS')}${f('host_address', 'Adresse de l\'hébergeur', '')}${f('host_phone', 'Téléphone de l\'hébergeur', '')}
+      <div class="row"><button type="submit">Enregistrer et publier</button><a class="btnlike ghost" href="/mentions-legales" target="_blank" rel="noopener">Voir la page publiée</a></div></form>`;
+  onSubmit($('#mlf'), async (d) => { await api('PUT', '/api/editeur/mentions', d); toast('Mentions légales publiées'); });
+}
+
 async function viewMutuelleRh(v) {
   const a = await api('GET', '/api/mutuelle/admin');
   const s = a.settings, f = s.formulas || [], o = s.options || [], pc = s.pieces || [];

@@ -23,8 +23,9 @@ function register(app, ctx) {
       issued_at TEXT NOT NULL, due_at TEXT, data TEXT NOT NULL, ht_cents INTEGER NOT NULL, tva_cents INTEGER NOT NULL, ttc_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'emise', paid_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')));`);
 
-  const isOperator = (user) => {
-    if (process.env.ZOTRH_COMMERCE !== '1') return false;
+  const isOperator = (user) => process.env.ZOTRH_COMMERCE === '1' && isPublisher(user);
+  /** Éditrice de ZotRH sur ce serveur : adresses de ZOTRH_OPERATOR_EMAILS, sinon créatrice du premier espace. */
+  const isPublisher = (user) => {
     const list = String(process.env.ZOTRH_OPERATOR_EMAILS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
     if (list.length) return list.includes(String(user.email || '').toLowerCase());
     const first = q.get('SELECT owner_user_id FROM companies ORDER BY id LIMIT 1');
@@ -195,7 +196,41 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
-  return { isOperator };
+  // ---------- Mentions légales du site (obligatoires pour un site professionnel, loi pour la confiance dans
+  // l'économie numérique, art. 6 III). Seuls les champs remplis par l'éditrice sont publiés : rien n'est repris
+  // automatiquement des informations de facturation (adresse personnelle, IBAN…).
+  const LEGAL_FIELDS = ['brand', 'publisher', 'status', 'siren', 'registry', 'tva', 'address', 'email', 'phone', 'director', 'host_name', 'host_address', 'host_phone', 'dpo'];
+  const HOST_DEFAULT = { host_name: 'OVH SAS', host_address: '2 rue Kellermann, 59100 Roubaix, France', host_phone: '1007' };
+  const legal = () => { try { return { ...HOST_DEFAULT, ...JSON.parse(q.get("SELECT value FROM app_settings WHERE key = 'legal'")?.value || '{}') }; } catch { return { ...HOST_DEFAULT }; } };
+  const publisherOnly = (req, res, next) => (isPublisher(req.user) ? next() : next(new HttpError(403, 'Réservé à l\'éditrice de ZotRH')));
+  app.get('/api/editeur/mentions', auth, publisherOnly, (req, res) => res.json(legal()));
+  app.put('/api/editeur/mentions', auth, publisherOnly, (req, res) => {
+    const b = req.body || {}, v = {};
+    for (const k of LEGAL_FIELDS) v[k] = String(b[k] ?? '').replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, 300);
+    if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) throw bad('Adresse e-mail invalide');
+    q.run("INSERT INTO app_settings (key, value) VALUES ('legal', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(v));
+    audit(req, 'editeur.mentions', {});
+    res.json(legal());
+  });
+  app.get(['/mentions-legales', '/mentions-legales.html'], (req, res) => {
+    const L = legal(), h = (x) => String(x || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const line = (label, val) => (val ? `<p><strong>${label} :</strong> ${h(val)}</p>` : '');
+    const brand = L.brand || 'ZotRH';
+    res.set('Cache-Control', 'no-cache').type('html').send(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mentions légales · ${h(brand)}</title><link rel="icon" href="/logo.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+<style>body{background:var(--bg,#f6f3f0)} .ml{max-width:760px;margin:0 auto;padding:32px 16px 64px} .ml h2{margin-top:28px;font-size:1.15rem} .ml p{margin:6px 0;line-height:1.55}</style></head>
+<body><main class="ml"><p><a href="/">‹ Retour à ${h(brand)}</a></p><h1>Mentions légales</h1>
+<h2>Éditeur du site</h2>${line('Nom commercial', brand)}${line('Éditeur', L.publisher)}${line('Statut', L.status)}${line('SIREN / SIRET', L.siren)}${line('Immatriculation', L.registry)}${line('N° de TVA', L.tva)}${line('Adresse', L.address)}${line('Contact', L.email)}${line('Téléphone', L.phone)}${line('Directrice ou directeur de la publication', L.director || L.publisher)}
+${L.publisher || L.address || L.email ? '' : '<p class="muted">Informations de l\'éditeur en cours de mise à jour.</p>'}
+<h2>Hébergement</h2>${line('Hébergeur', L.host_name)}${line('Adresse', L.host_address)}${line('Téléphone', L.host_phone)}<p>Les données sont hébergées en France.</p>
+<h2>Données personnelles</h2><p>Les données des salariés sont traitées pour le compte de chaque employeur utilisateur, qui en est responsable. ${h(brand)} agit comme sous-traitant au sens du RGPD : hébergement en France, chiffrement des documents, accès limité selon le rôle, journal des accès.</p>
+<p>Pour exercer vos droits (accès, rectification, effacement…), adressez-vous d'abord à votre employeur${L.dpo || L.email ? `, ou écrivez à ${h(L.dpo || L.email)}` : ''}. Vous pouvez aussi saisir la CNIL (cnil.fr).</p>
+<h2>Cookies</h2><p>Le site n'utilise qu'un cookie technique de session, nécessaire à la connexion. Aucun cookie publicitaire ni de mesure d'audience.</p>
+<h2>Propriété intellectuelle</h2><p>Le logiciel ${h(brand)}, sa marque, ses textes et ses visuels sont protégés. Toute reproduction sans autorisation est interdite.</p>
+</main></body></html>`);
+  });
+
+  return { isOperator, isPublisher };
 }
 
 module.exports = { register };
