@@ -105,6 +105,7 @@ const ROUTES = {
   '#/coffre': { group: 'Documents', label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mes-coordonnees': { label: 'Mes coordonnées', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesCoordonnees, show: () => Boolean(ME.employee) },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
+  '#/bien-etre': { label: 'Bien-être', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewBienEtre },
   '#/mutuelle': { label: 'Ma mutuelle', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMutuelle, show: () => Boolean(ME.employee) },
   '#/planning': { label: 'Planning', section: (r) => (r === 'employee' ? 'Mon espace' : 'Équipe'), roles: ['admin', 'manager', 'employee'], view: viewPlanning },
   '#/equipe': { label: 'Communauté', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: (v) => viewDiscussions(v), badge: 'nb-comm' },
@@ -130,6 +131,7 @@ const ROUTES = {
   '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { group: 'Pilotage', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
+  '#/meteo': { group: 'Pilotage', label: "Météo de l'équipe", section: 'RH', roles: ['admin'], view: viewMeteoRh },
   '#/contacts': { group: 'Pilotage', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
@@ -351,6 +353,8 @@ const ICON_PATHS = {
   '#/temps': '<path d="M4 20V11M10 20V5M16 20v-6M2 20h20"/>',
   '#/conges': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M9 15l2 2 4-4"/>',
   '#/coffre': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  '#/bien-etre': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  '#/meteo': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   '#/mutuelle': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
   '#/mutuelle-rh': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
   '#/temps-salaries': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -6001,6 +6005,64 @@ function mutuelleSign(v, id, kind) {
   });
 }
 
+// Bien-être : réponse anonyme hebdomadaire, météo de l'équipe (à partir de 5 réponses), contacts d'écoute
+const MOOD_LABELS = { top: 'Au top', bien: 'Bien', moyen: 'Moyen', fatigue: 'Fatigué·e', pasbien: 'Pas bien' };
+function moodBars(res, threshold) {
+  if (!res || !res.counts) return `<p class="muted small">${res && res.total ? `${res.total} réponse(s) pour l'instant. ` : ''}Résultats affichés seulement à partir de ${threshold} réponses, pour que personne ne soit reconnaissable.</p>`;
+  const max = Math.max(1, ...Object.values(res.counts));
+  return `<div class="mood-bars">${Object.keys(MOOD_LABELS).map((m) => `<div class="repart"><span><i class="mood-dot mood-${m}"></i>${MOOD_LABELS[m]}</span><span class="rbar"><i class="mood-${m}" style="width:${Math.round(res.counts[m] / max * 100)}%"></i></span><strong>${res.counts[m]}</strong></div>`).join('')}</div>
+    <p class="small muted">${res.total} réponse(s). Résultats affichés seulement à partir de ${threshold} réponses, pour que personne ne soit reconnaissable.</p>`;
+}
+function referentCard(ref) {
+  const tel = (n) => `<a href="tel:${esc(String(n).replace(/[^\d+]/g, ''))}">${esc(n)}</a>`;
+  return `<div class="card"><h2>Besoin d'en parler ?</h2>
+    ${ref ? `<p>${esc(ref.note || 'Une personne de confiance t\'écoute, en toute confidentialité et sans passer par la direction.')}</p>
+      <p><strong>${esc(ref.name || '')}</strong>${ref.role ? ` <span class="muted">· ${esc(ref.role)}</span>` : ''}<br>${ref.phone ? tel(ref.phone) : ''}${ref.phone && ref.email ? ' · ' : ''}${ref.email ? `<a href="mailto:${esc(ref.email)}">${esc(ref.email)}</a>` : ''}</p>`
+    : '<p>Tu peux contacter le <strong>médecin du travail</strong> (service de prévention et de santé au travail) : il est tenu au secret médical et ne rapporte rien à la direction. Demande ses coordonnées au service RH, ou consulte le panneau d\'affichage obligatoire (Communauté › Affichage).</p>'}
+    <div class="sos"><div class="small muted" style="letter-spacing:.06em;font-weight:600">EN CAS D'URGENCE</div>
+      <div class="sos-row"><a class="sos-num" href="tel:3114">3114</a><span>Prévention du suicide · gratuit, 24 h/24, 7 j/7, aussi à La Réunion</span></div>
+      <div class="sos-row"><a class="sos-num" href="tel:15">15</a><span>Samu, urgence médicale</span></div>
+      <div class="sos-row"><a class="sos-num" href="tel:112">112</a><span>Numéro d'urgence européen</span></div></div></div>`;
+}
+async function viewBienEtre(v) {
+  const d = await api('GET', '/api/bienetre');
+  v.innerHTML = `<h1>Bien-être</h1>
+    <div class="card"><p class="muted">Un espace confidentiel. Personne ne voit tes réponses individuelles, pas même la direction : ZotRH ne garde que le nombre total de réponses par humeur, sans ton nom ni l'heure.</p>
+      <h2>Comment te sens-tu cette semaine ?</h2>
+      ${d.voted ? '<p class="alert low">Merci, ta réponse de la semaine est enregistrée. Tu pourras répondre à nouveau lundi prochain.</p>'
+        : `<div class="mood-pick">${d.moods.map((m) => `<button type="button" class="ghost mood-btn" data-mood="${m}"><i class="mood-dot mood-${m}"></i>${MOOD_LABELS[m]}</button>`).join('')}</div>`}</div>
+    <div class="card"><h2>La météo de l'équipe</h2>${moodBars(d.team, d.threshold)}
+      ${!d.team.counts && d.last_week.counts ? `<h3>La semaine dernière</h3>${moodBars(d.last_week, d.threshold)}` : ''}</div>
+    ${referentCard(d.referent)}`;
+  v.querySelectorAll('[data-mood]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Répondre « ${MOOD_LABELS[b.dataset.mood]} » pour cette semaine ? (une seule réponse par semaine, anonyme)`)) return;
+    try { await api('POST', '/api/bienetre', { mood: b.dataset.mood }); toast('Merci pour ta réponse'); viewBienEtre(v); } catch (e) { toast(e.message); }
+  }));
+}
+async function viewMeteoRh(v) {
+  const d = await api('GET', '/api/bienetre/historique');
+  const r = d.referent || {};
+  const weekLabel = (w) => `semaine ${Number(w.split('-W')[1])}`;
+  const shown = d.weeks.filter((w) => w.total).reverse();
+  v.innerHTML = `<h1>Météo de l'équipe</h1>
+    ${modeEmploi('meteo', ['Chaque semaine, les salariés peuvent dire comment ils se sentent, dans leur espace « Bien-être ».',
+      '<strong>Anonymat garanti</strong> : ZotRH n\'enregistre jamais qui a répondu quoi, seulement le total par humeur. Les résultats d\'une semaine n\'apparaissent qu\'à partir de ' + d.threshold + ' réponses.',
+      'Indiquez ci-dessous une personne de confiance à contacter (médecin du travail, référent harcèlement, psychologue…) : ses coordonnées s\'affichent dans l\'espace des salariés.'])}
+    <div class="card"><h2>12 dernières semaines</h2>${shown.length ? shown.map((w) => `<h3>${weekLabel(w.week)}</h3>${moodBars(w, d.threshold)}`).join('') : '<p class="muted small">Aucune réponse pour le moment.</p>'}</div>
+    <div class="card"><h2>Personne à contacter, affichée aux salariés</h2>
+      <form id="refform" class="grid2">
+        <label>Nom<input name="name" value="${esc(r.name || '')}" placeholder="ex. Dr Martin"></label>
+        <label>Fonction<input name="role" value="${esc(r.role || '')}" placeholder="ex. Médecin du travail, référent harcèlement"></label>
+        <label>Téléphone<input name="phone" value="${esc(r.phone || '')}" inputmode="tel"></label>
+        <label>E-mail<input name="email" value="${esc(r.email || '')}" type="email"></label>
+        <label style="grid-column:1/-1">Message (facultatif)<input name="note" value="${esc(r.note || '')}" placeholder="Un référent t'écoute, en toute confidentialité et sans passer par la direction."></label>
+        <div><button>Enregistrer</button></div></form>
+      <p class="small muted">Sans personne indiquée, les salariés sont invités à contacter le médecin du travail. Les numéros d'urgence (3114, 15, 112) sont toujours affichés.</p></div>`;
+  $('#refform').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try { await api('PUT', '/api/bienetre/referent', Object.fromEntries(new FormData(ev.target))); toast('Enregistré'); } catch (e) { toast(e.message); }
+  });
+}
 async function viewMutuelleRh(v) {
   const a = await api('GET', '/api/mutuelle/admin');
   const s = a.settings, f = s.formulas || [], o = s.options || [], pc = s.pieces || [];

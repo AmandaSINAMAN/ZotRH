@@ -1429,3 +1429,19 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .tpl-req { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
 #ihtxt { width: 100%; font-family: inherit; }
 @media (max-width: 720px) { .tplrow4 { grid-template-columns: 1fr 1fr; } .tplrow4 strong { grid-column: 1 / -1; } .tplrow4 .tpl-sep, .tplhead { display: none; } }
+
+/* Bien-être : humeurs (toujours accompagnées de leur nom, la couleur n'est qu'un repère) */
+:root { --mood-top: #1f6b4a; --mood-bien: #5f9c72; --mood-moyen: #a8957d; --mood-fatigue: #c0773a; --mood-pasbien: #9b1c2e; }
+:root[data-theme="dark"] { --mood-top: #4fae80; --mood-bien: #8cc49b; --mood-moyen: #b9a891; --mood-fatigue: #e09a5c; --mood-pasbien: #e0707f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --mood-top: #4fae80; --mood-bien: #8cc49b; --mood-moyen: #b9a891; --mood-fatigue: #e09a5c; --mood-pasbien: #e0707f; } }
+.mood-top { background: var(--mood-top); } .mood-bien { background: var(--mood-bien); } .mood-moyen { background: var(--mood-moyen); }
+.mood-fatigue { background: var(--mood-fatigue); } .mood-pasbien { background: var(--mood-pasbien); }
+.mood-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+.mood-pick { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.mood-btn { min-width: 120px; padding: 12px 16px; font-size: 15px; }
+.mood-bars .rbar i { display: block; height: 100%; border-radius: 4px; }
+.sos { margin-top: 16px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--hover, #f4f1ef); }
+.sos-row { display: flex; align-items: center; gap: 14px; padding: 6px 0; }
+.sos-num { font-size: 1.5rem; font-weight: 700; min-width: 64px; text-decoration: none; color: var(--accent); }
+.rbar i.mood-top { background: var(--mood-top); } .rbar i.mood-bien { background: var(--mood-bien); } .rbar i.mood-moyen { background: var(--mood-moyen); }
+.rbar i.mood-fatigue { background: var(--mood-fatigue); } .rbar i.mood-pasbien { background: var(--mood-pasbien); }
