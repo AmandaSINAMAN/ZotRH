@@ -247,7 +247,7 @@ async function viewHome(v) {
   }
   if (!few) doms.sort((a, b) => ((DOMAIN_ORDER.indexOf(a.name) + 99) % 99) - ((DOMAIN_ORDER.indexOf(b.name) + 99) % 99));
   const hour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Indian/Reunion', hour: '2-digit', hour12: false }));
-  v.innerHTML = `<div class="home">
+  v.innerHTML = `<div class="home-bg" aria-hidden="true"><img src="/logo.svg" alt=""></div><div class="home">
     <header class="home-top"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
       <div class="home-top-r">
         ${dual ? `<div class="hswitch" role="group" aria-label="Espace"><button type="button" class="${VIEW === 'perso' ? '' : 'on adm'}" data-vw="admin">${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</button><button type="button" class="${VIEW === 'perso' ? 'on per' : ''}" data-vw="perso">Mon espace</button></div>` : ''}

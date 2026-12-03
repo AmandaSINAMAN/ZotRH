@@ -1411,3 +1411,9 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .gstat span { font-size: .8rem; color: var(--muted); line-height: 1.3; }
 .gco-t { font-size: .95rem; margin: 18px 0 6px; }
 .gsites td, .gsites th { padding: 10px 12px; }
+/* Logo en filigrane flouté derrière l'accueil */
+.home-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; display: grid; place-items: center; }
+.home-bg img { width: min(78vh, 80vw); height: auto; opacity: .11; filter: blur(3px); transform: translate(18%, 8%); }
+.home { position: relative; z-index: 1; }
+.htile { background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+@media (max-width: 720px) { .home-bg img { width: 120vw; transform: translate(10%, 20%); } }
