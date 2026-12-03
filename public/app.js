@@ -100,7 +100,7 @@ const ROUTES = {
   '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
-  '#/frais': { group: 'Salariés et dossiers', label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
+  '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { group: 'Documents', label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
   '#/mes-coordonnees': { label: 'Mes coordonnées', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesCoordonnees, show: () => Boolean(ME.employee) },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
@@ -115,24 +115,24 @@ const ROUTES = {
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
-  '#/tableau': { label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
-  '#/indicateurs': { label: 'Indicateurs', section: 'RH', roles: ['admin'], view: viewIndicateurs },
+  '#/tableau': { group: 'Pilotage', label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/indicateurs': { group: 'Pilotage', label: 'Indicateurs', section: 'RH', roles: ['admin'], view: viewIndicateurs },
   '#/salaries': { group: 'Salariés et dossiers', label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { group: 'Salariés et dossiers', label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
   '#/arrets': { label: 'Arrêts de travail', section: 'Paie', roles: ['admin', 'manager'], view: viewArrets, nav: false, parent: '#/variables' },
   '#/materiel': { group: 'Salariés et dossiers', label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { group: 'Documents', label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
   '#/modeles': { group: 'Documents', label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
-  '#/registre': { group: 'Salariés et dossiers', label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
+  '#/registre': { group: 'Pilotage', label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { group: 'Salariés et dossiers', label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
   '#/recrutement': { group: 'Recruter et former', label: 'Recrutement', section: 'RH', roles: ['admin'], view: viewRecrutement, badge: 'nb-recru' },
   '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
-  '#/obligations': { group: 'Conformité', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
-  '#/contacts': { group: 'Conformité', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
+  '#/obligations': { group: 'Pilotage', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
+  '#/contacts': { group: 'Pilotage', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
   '#/variables': { label: 'Absences et variables', section: 'Paie', roles: ['admin', 'manager'], view: viewVariables },
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
-  '#/simulateur': { label: "Simulateur d'embauche", section: 'Paie', roles: ['admin'], view: viewSimulateur },
+  '#/simulateur': { group: 'Recruter et former', label: "Simulateur d'embauche", section: 'RH', roles: ['admin'], view: viewSimulateur },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
@@ -231,7 +231,8 @@ async function router() {
 window.addEventListener('hashchange', router);
 
 /** Page d'accueil : une grande tuile par rubrique, sans menu. */
-const DOMAIN_PREF = { RH: '#/tableau', 'Équipe': '#/planning', 'Mon espace': '#/badger', Paie: '#/variables', 'Salariés et dossiers': '#/salaries', Documents: '#/coffre' };
+const DOMAIN_ORDER = ['Mon espace', 'Salariés et dossiers', 'Équipe', 'Paie', 'Documents', 'Recruter et former', 'Pilotage', 'Paramètres'];
+const DOMAIN_PREF = { Pilotage: '#/tableau', RH: '#/tableau', 'Équipe': '#/planning', 'Mon espace': '#/badger', Paie: '#/variables', 'Salariés et dossiers': '#/salaries', Documents: '#/coffre' };
 const DOMAIN_TONE = ['bdx', 'bleu', 'vert', 'or'];
 async function viewHome(v) {
   const e = ME.employee || {};
@@ -244,6 +245,7 @@ async function viewHome(v) {
     if (!x) { x = { name: d, items: [] }; doms.push(x); }
     x.items.push([h, r]);
   }
+  if (!few) doms.sort((a, b) => ((DOMAIN_ORDER.indexOf(a.name) + 99) % 99) - ((DOMAIN_ORDER.indexOf(b.name) + 99) % 99));
   const hour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Indian/Reunion', hour: '2-digit', hour12: false }));
   v.innerHTML = `<div class="home">
     <header class="home-top"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
@@ -5088,13 +5090,21 @@ async function viewGroupe(v) {
       <div class="card"><div class="muted small">Effectif du groupe</div><div class="kpi">${ov.totals.headcount}</div><div class="small muted">${num(ov.totals.etp)} ETP · ${ov.totals.apprentices} apprenti(s)</div></div>
       ${ov.regions.map((r) => `<div class="card"><div class="muted small">${esc(r.region)}</div><div class="kpi">${r.headcount}</div><div class="small muted">${r.companies} société(s) · ${num(r.etp)} ETP${r.cost ? ` · coût ${euros(r.cost * 100)}` : ''}</div></div>`).join('')}
     </div>
-    <div class="card"><div class="table-wrap"><table><thead><tr><th>Société</th><th>Secteur</th><th class="num">Établissements</th><th class="num">Effectif</th><th class="num">ETP</th><th class="num">Apprentis</th><th class="num">Fins de CDD (45 j)</th><th class="num">Départs 12 mois</th><th class="num">À valider</th><th class="num">Visites méd. à faire</th><th>Dernière paie</th><th></th></tr></thead><tbody>
-      ${ov.companies.map((c) => `<tr><td><strong>${esc(c.name)}</strong>${c.siren ? `<small class="muted" style="display:block">SIREN ${esc(c.siren)}</small>` : ''}</td><td>${esc(c.region || '—')}</td><td class="num">${c.sites}</td>
-        <td class="num">${c.headcount}</td><td class="num">${num(c.etp)}</td><td class="num">${c.apprentices}</td><td class="num">${c.cdd_ending ? `<span class="pill warn">${c.cdd_ending}</span>` : 0}</td><td class="num">${c.departures_12m}</td>
-        <td class="num">${c.pending_leaves + c.pending_time ? `<span class="pill warn">${c.pending_leaves + c.pending_time}</span>` : 0}</td><td class="num">${c.medical_todo ? `<span class="pill warn">${c.medical_todo}</span>` : 0}</td>
-        <td>${c.payroll ? `${monthLabel(c.payroll.period)}<small class="muted" style="display:block">coût ${euros(c.payroll.cost * 100)}</small>` : '<span class="muted small">—</span>'}</td>
-        <td>${ME.companies.some((m) => m.company_id === c.id) && c.id !== ME.company.id ? `<button class="ghost small" data-go="${c.id}">Ouvrir</button>` : c.id === ME.company.id ? '<span class="pill">active</span>' : ''}</td></tr>`).join('')}</tbody></table></div>
-      <p class="notice">${ov.viewer ? 'Vue gérant : lecture seule, consolidée sur toutes les sociétés du groupe. La gestion reste aux administrateurs de chaque société.' : 'Vue des sociétés que vous administrez.'} Chaque société (SIREN) garde sa paie, sa DSN et ses registres séparés.</p></div>`}
+    ${ov.companies.map((c) => {
+      const stat = (n, l, warn) => `<div class="gstat"><strong class="${warn && n ? 'warnt' : ''}">${n}</strong><span>${l}</span></div>`;
+      const sl = c.site_list || [];
+      return `<div class="card gco">
+      <div class="gco-h"><div><h2>${esc(c.name)}</h2><span class="muted small">${c.siren ? `SIREN ${esc(c.siren)}` : ''}${c.region ? ` · ${esc(c.region)}` : ''}</span></div>
+        <div>${ME.companies.some((m) => m.company_id === c.id) && c.id !== ME.company.id ? `<button class="ghost small" data-go="${c.id}">Ouvrir</button>` : c.id === ME.company.id ? '<span class="pill ok">société ouverte</span>' : ''}</div></div>
+      <div class="gstats">${stat(c.headcount, 'salariés')}${stat(num(c.etp), 'ETP')}${stat(c.apprentices, 'apprentis')}${stat(c.cdd_ending, 'fins de CDD sous 45 j', true)}${stat(c.departures_12m, 'départs sur 12 mois')}${stat(c.pending_leaves + c.pending_time, 'demandes à valider', true)}${stat(c.medical_todo, 'visites médicales à faire', true)}${stat(c.payroll ? monthLabel(c.payroll.period) : '—', c.payroll ? `dernière paie · ${euros(c.payroll.cost * 100)}` : 'dernière paie')}</div>
+      <h3 class="gco-t">Établissements</h3>
+      ${sl.length ? `<div class="table-wrap"><table class="gsites"><thead><tr><th>Établissement</th><th>SIRET</th><th class="num">Salariés</th></tr></thead><tbody>
+        ${sl.map((s) => `<tr><td>${s.none ? `<span class="muted">${esc(s.name)}</span>` : `<strong>${esc(s.name)}</strong>`}</td><td>${s.siret ? esc(String(s.siret).replace(/^(\d{3})(\d{3})(\d{3})(\d{5})$/, '$1 $2 $3 $4')) : s.none ? '' : '<span class="muted small">à renseigner</span>'}</td><td class="num"><strong>${s.headcount}</strong></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted small">Aucun établissement : ajoutez-les dans Paramètres → Sites, avec leur SIRET.</p>'}
+    </div>`;
+    }).join('')}
+    <div>
+      <p class="small muted" style="margin:0 4px 16px">${ov.viewer ? 'Vue gérant : lecture seule, consolidée sur toutes les sociétés du groupe. La gestion reste aux administrateurs de chaque société.' : 'Vue des sociétés que vous administrez.'} Chaque société (SIREN) garde sa paie, sa DSN et ses registres séparés.</p></div>`}
     ${ME.user.role === 'admin' ? `<div class="grid2"><div class="card"><h2>Ajouter une société au groupe</h2>
       <p class="small muted">Pour une société sous un autre SIREN (ex. filiale en France). Un nouvel établissement de la même société (même SIREN) s'ajoute dans Paramètres → Sites, avec son SIRET.</p>
       <form id="ncf" class="grid"><label>Raison sociale<input name="name" required></label><label>SIRET du siège<input name="siret" inputmode="numeric" pattern="\\d{14}"></label>

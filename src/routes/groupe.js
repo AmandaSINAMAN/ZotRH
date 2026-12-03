@@ -233,6 +233,9 @@ function register(app, ctx) {
       medical_todo: active.filter((e) => !e.medical_visit_date && e.contract_type !== 'STAGE').length,
       payroll: lastPeriod ? { period: lastPeriod, gross: Math.round(pay.reduce((s, p) => s + p.brut, 0) * 100) / 100, cost: Math.round(pay.reduce((s, p) => s + p.totals.employer_cost, 0) * 100) / 100, net: Math.round(pay.reduce((s, p) => s + p.totals.net_paid, 0) * 100) / 100 } : null,
       cyclone_level: c.cyclone_level,
+      // Salariés actifs par établissement (SIRET) ; le site principal de chaque salarié fait foi
+      site_list: [...q.all('SELECT id, name, siret FROM sites WHERE company_id = ? ORDER BY name', c.id).map((s) => ({ name: s.name, siret: s.siret || null, headcount: active.filter((e) => e.site_id === s.id).length })),
+        ...(active.some((e) => !e.site_id) ? [{ name: 'Sans établissement', siret: null, headcount: active.filter((e) => !e.site_id).length, none: true }] : [])],
     };
   }
 
