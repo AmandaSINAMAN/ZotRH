@@ -44,3 +44,26 @@ test('accès par société : prénom, nom, e-mail, la personne choisit son mot d
   const r3 = await rh('POST', '/api/group/access', { first_name: 'Jo', last_name: 'Grondin', email: 'jo@d.re', role: 'admin', company_id: companyId });
   assert.equal(r3.status, 201); assert.equal(r3.data.invited, undefined);
 });
+
+test('invitation renvoyée : l\'ancien lien reste valable, le premier utilisé ferme les autres', async (t) => {
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const mk = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
+  const rh = mk();
+  await rh('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'rh@d.re', password: 'motdepasse123' });
+  const companyId = (await rh('GET', '/api/me')).data.company.id;
+  const body = { first_name: 'Amanda', last_name: 'Test', email: 'amanda@d.re', role: 'admin', company_id: companyId };
+  const a = await rh('POST', '/api/group/access', body);
+  const b = await rh('POST', '/api/group/access', body);
+  assert.equal(b.status, 201, JSON.stringify(b.data));
+  assert.equal((await rh('GET', '/api/group/access')).data.pending.length, 1);
+  const t1 = new URL(a.data.url).searchParams.get('invitation'), t2 = new URL(b.data.url).searchParams.get('invitation');
+  const m = mk();
+  assert.equal((await m('GET', `/api/invitations/${t1}`)).status, 200);
+  assert.equal((await m('POST', `/api/invitations/${t1}`, { password: 'monmotdepasse1' })).status, 201);
+  const again = await mk()('GET', `/api/invitations/${t2}`);
+  assert.equal(again.status, 404); assert.match(again.data.error, /déjà servi/);
+  const unknown = await mk()('GET', '/api/invitations/abc');
+  assert.match(unknown.data.error, /incomplet ou a été annulé/);
+});

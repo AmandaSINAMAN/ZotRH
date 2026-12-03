@@ -18,7 +18,8 @@ let ME = null;
 let QR_TOKEN = new URLSearchParams(location.search).get('qr');
 if (QR_TOKEN) history.replaceState(null, '', '/' + (location.hash || '#/badger'));
 // Lien d'invitation reçu par le salarié : /?invitation=<code>
-let INVITE_TOKEN = new URLSearchParams(location.search).get('invitation');
+// Seuls les caractères du code comptent : un point ou une parenthèse collés au lien (WhatsApp, e-mail) sont ignorés
+let INVITE_TOKEN = (/^[A-Za-z0-9_-]+/.exec(new URLSearchParams(location.search).get('invitation') || '') || [])[0] || null;
 // Lien d'inscription de l'équipe : /?inscription=<code>
 let SIGNUP_TOKEN = new URLSearchParams(location.search).get('inscription');
 if (SIGNUP_TOKEN) history.replaceState(null, '', '/#/demande-acces');
@@ -163,6 +164,8 @@ async function router() {
       }
     }
   }
+  // Lien d'invitation ouvert dans un navigateur déjà connecté (ex. compte personnel de l'administrateur) : on l'affiche quand même
+  if (ME && INVITE_TOKEN && location.hash === '#/invitation') { $('#topbar').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; document.body.classList.remove('home-on'); return viewInvitation(); }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; return INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }

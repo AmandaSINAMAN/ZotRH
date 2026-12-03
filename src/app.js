@@ -575,14 +575,15 @@ function createApp(db, opts = {}) {
       LEFT JOIN employees e ON e.id = m.employee_id WHERE m.company_id = ? AND m.role = 'admin' ORDER BY u.id`, companyId)
       .map((a) => ({ id: a.id, owner: a.id === owner, name: a.first_name ? `${a.first_name} ${a.last_name}` : a.display_name || `Compte d'administration n°${a.id}`, job: a.job_title || '' }));
   }
-  const pendingStaffAdmins = (companyId) => {
-    try { return q.get("SELECT COUNT(*) AS n FROM group_invites WHERE target_company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n; } catch { return 0; }
+  // Invitations d'administrateur en attente (une par personne ; un renvoi à la même personne ne compte pas en plus)
+  const pendingStaffAdmins = (companyId, except = '') => {
+    try { return q.get("SELECT COUNT(DISTINCT lower(email)) AS n FROM group_invites WHERE target_company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ? AND lower(email) <> lower(?)", companyId, new Date().toISOString(), except || '').n; } catch { return 0; }
   };
-  function assertCanGrantAdmin(req, companyId = req.user.company_id) {
+  function assertCanGrantAdmin(req, companyId = req.user.company_id, inviteEmail = '') {
     if (ownerOf(companyId) !== req.user.id) throw new HttpError(403, "Seul le créateur de l'espace peut nommer un administrateur");
     const named = adminsOf(companyId).filter((a) => !a.owner).length
       + q.get("SELECT COUNT(*) AS n FROM invitations WHERE company_id = ? AND role = 'admin' AND used_at IS NULL AND expires_at > ?", companyId, new Date().toISOString()).n
-      + pendingStaffAdmins(companyId);
+      + pendingStaffAdmins(companyId, inviteEmail);
     if (named >= MAX_ADMINS) throw bad(`${MAX_ADMINS} administrateurs au maximum en plus du créateur : retirez d'abord un administrateur`);
   }
   app.get('/api/admins', auth, role('admin'), (req, res) => {
@@ -636,7 +637,7 @@ function createApp(db, opts = {}) {
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
     if (q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id)) throw bad('Ce salarié a déjà un accès');
     if (email && q.get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw bad('Adresse déjà utilisée par un autre compte');
-    q.run('DELETE FROM invitations WHERE employee_id = ? AND used_at IS NULL', e.id);
+    // Les liens déjà envoyés restent valables jusqu'à leur échéance : le premier utilisé ferme les autres
     const t = token();
     q.run('INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by) VALUES (?,?,?,?,?,?,?)',
       req.user.company_id, e.id, sha256(Buffer.from(t)), email, r, new Date(Date.now() + INVITE_DAYS * 86400000).toISOString(), req.user.id);
@@ -674,13 +675,12 @@ function createApp(db, opts = {}) {
   // Comptes séparés : l'administrateur (compte pro) crée son compte salarié personnel, avec une adresse que personne ne verra
   app.post('/api/me/separate', auth, role('admin', 'manager'), (req, res) => {
     if (!req.user.employee_id) throw bad('Votre compte n\'est rattaché à aucune fiche salarié');
-    q.run('DELETE FROM invitations WHERE employee_id = ? AND used_at IS NULL', req.user.employee_id);
     const t = token();
     q.run("INSERT INTO invitations (company_id, employee_id, token_hash, email, role, expires_at, created_by, separate) VALUES (?,?,?,'','employee',?,?,1)",
-      req.user.company_id, req.user.employee_id, sha256(Buffer.from(t)), new Date(Date.now() + 2 * 86400000).toISOString(), req.user.id);
+      req.user.company_id, req.user.employee_id, sha256(Buffer.from(t)), new Date(Date.now() + INVITE_DAYS * 86400000).toISOString(), req.user.id);
     audit(req, 'account.separate_start', { employee_id: req.user.employee_id });
     const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: 2 });
+    res.status(201).json({ url: `${origin}/?invitation=${t}`, expires_days: INVITE_DAYS });
   });
   // Compte personnel déjà créé à part (autre fiche) : le compte d'administration se détache de sa fiche,
   // qui passe hors effectif (doublon) au lieu d'apparaître deux fois dans l'organigramme et l'annuaire.
@@ -696,17 +696,23 @@ function createApp(db, opts = {}) {
     audit(req, 'account.detach', { from_employee_id: old, personal_employee_id: target.id });
     res.json({ ok: true });
   });
+  // Message précis selon la raison : déjà utilisé, expiré, ou lien inconnu (incomplet, annulé)
+  const inviteError = (row, who) => {
+    if (!row) return new HttpError(404, `Ce lien d'invitation est incomplet ou a été annulé. Vérifiez qu'il a été ouvert en entier depuis l'e-mail, ou demandez-en un nouveau ${who}.`);
+    if (row.used_at) return new HttpError(404, "Ce lien a déjà servi : l'accès est créé. Connectez-vous avec votre adresse e-mail et votre mot de passe (« Mot de passe oublié » si besoin).");
+    return new HttpError(404, `Ce lien a expiré. Demandez-en un nouveau ${who}.`);
+  };
   const invitationOf = (t) => {
     const i = q.get(`SELECT i.*, e.first_name, e.last_name, c.name AS company FROM invitations i JOIN employees e ON e.id = i.employee_id JOIN companies c ON c.id = i.company_id
       WHERE i.token_hash = ?`, sha256(Buffer.from(String(t || ''))));
-    if (!i || i.used_at || i.expires_at < new Date().toISOString()) throw new HttpError(404, "Lien d'invitation invalide ou expiré : demandez-en un nouveau à votre service RH.");
+    if (!i || i.used_at || i.expires_at < new Date().toISOString()) throw inviteError(i, 'à votre service RH');
     return i;
   };
   // Invitation d'un gérant (vue de pilotage en lecture seule, sans fiche salarié)
   const gerantInvite = (t) => {
     let g = null;
     try { g = q.get('SELECT gi.*, c.name AS company FROM group_invites gi JOIN companies c ON c.id = gi.company_id WHERE gi.token_hash = ?', sha256(Buffer.from(String(t || '')))); } catch { /* table absente */ }
-    if (g && (g.used_at || g.expires_at < new Date().toISOString())) throw new HttpError(404, "Lien d'invitation invalide ou expiré : demandez-en un nouveau au service RH.");
+    if (g && (g.used_at || g.expires_at < new Date().toISOString())) throw inviteError(g, 'au service RH');
     return g;
   };
   app.get('/api/invitations/:token', (req, res, next) => {
@@ -737,7 +743,7 @@ function createApp(db, opts = {}) {
         nu = q.run('INSERT INTO users (company_id, email, password_hash, role, display_name) VALUES (?,?,?,?,?)', tgt, g.email, hashPassword(password), role, g.display_name || null);
         q.run('INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,?)', nu.lastInsertRowid, tgt, role);
       }
-      q.run("UPDATE group_invites SET used_at = datetime('now') WHERE id = ?", g.id);
+      q.run("UPDATE group_invites SET used_at = datetime('now') WHERE id = ? OR (lower(email) = lower(?) AND used_at IS NULL)", g.id, g.email);
       q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, role === 'gerant' ? 'invitation.gerant_accept' : 'invitation.staff_accept', JSON.stringify({ role }));
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
@@ -768,7 +774,7 @@ function createApp(db, opts = {}) {
       nu = q.run('INSERT INTO users (company_id, employee_id, email, password_hash, role) VALUES (?,?,?,?,?)', i.company_id, i.employee_id, email, hashPassword(password), i.role);
     } catch (err) { db.exec('ROLLBACK'); throw err; }
     q.run('INSERT INTO memberships (user_id, company_id, role, employee_id) VALUES (?,?,?,?)', nu.lastInsertRowid, i.company_id, i.role, i.employee_id);
-    q.run("UPDATE invitations SET used_at = datetime('now') WHERE id = ?", i.id);
+    q.run("UPDATE invitations SET used_at = datetime('now') WHERE id = ? OR (employee_id = ? AND separate IS ? AND used_at IS NULL)", i.id, i.employee_id, i.separate);
     q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', i.company_id, nu.lastInsertRowid, i.separate ? 'account.separate_done' : 'invitation.accept', JSON.stringify({ employee_id: i.employee_id }));
     db.exec('COMMIT');
     startSession(res, nu.lastInsertRowid);

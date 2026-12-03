@@ -129,7 +129,9 @@ function register(app, ctx) {
     const pending = q.all(`SELECT gi.id, gi.email, gi.role, gi.display_name AS name, gi.expires_at, c.name AS company FROM group_invites gi
       JOIN companies c ON c.id = COALESCE(gi.target_company_id, gi.company_id)
       WHERE gi.used_at IS NULL AND gi.expires_at > ? AND (COALESCE(gi.target_company_id, gi.company_id) IN (${mine.map(() => '?').join(',') || 'NULL'})${g ? ' OR gi.group_id = ?' : ''})
-      ORDER BY gi.created_at DESC`, now, ...mine, ...(g ? [g.id] : []));
+      ORDER BY gi.created_at DESC`, now, ...mine, ...(g ? [g.id] : []))
+      // Une invitation renvoyée garde ses anciens liens valables : une seule ligne par personne et par rôle
+      .filter((x, i, all) => all.findIndex((y) => y.email === x.email && y.role === x.role && y.company === x.company) === i);
     const viewers = g ? q.all('SELECT u.id AS user_id, u.email, u.display_name AS name FROM group_viewers v JOIN users u ON u.id = v.user_id WHERE v.group_id = ?', g.id) : [];
     res.json({ rows, viewers, pending, companies: q.all(`SELECT id, name, region FROM companies WHERE id IN (${mine.map(() => '?').join(',') || 'NULL'})`, ...mine) });
   });
@@ -146,13 +148,12 @@ function register(app, ctx) {
     if (r === 'gerant' && !groupOf(req.user.company_id)) ensureGroup(req.user.company_id);
     const g = groupOf(req.user.company_id);
     if (r === 'gerant') { /* aucun droit de gestion donné */ } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
-    if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target);
+    if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target, email);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
     // Nouveau compte sans mot de passe : invitation par lien, la personne choisit elle-même son mot de passe
     if (!u && !password) {
       if (!token) throw bad('Indiquez un mot de passe provisoire');
       const t = token(), gid = r === 'gerant' ? g.id : (g?.id ?? 0), tgt = r === 'gerant' ? null : target;
-      q.run('DELETE FROM group_invites WHERE email = ? AND used_at IS NULL AND role = ? AND COALESCE(target_company_id, 0) = ?', email, r, tgt || 0);
       q.run('INSERT INTO group_invites (company_id, group_id, email, token_hash, expires_at, created_by, role, target_company_id, display_name) VALUES (?,?,?,?,?,?,?,?,?)',
         req.user.company_id, gid, email, sha256(Buffer.from(t)), new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id, r, tgt, name || null);
       const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
@@ -193,7 +194,7 @@ function register(app, ctx) {
     const g = groupOf(req.user.company_id);
     const ok = gi.target_company_id ? adminOf(req.user.id, gi.target_company_id) : (g && gi.group_id === g.id) || gi.company_id === req.user.company_id;
     if (!ok) throw new HttpError(403, "Cette invitation ne dépend pas de vous");
-    q.run('DELETE FROM group_invites WHERE id = ?', gi.id);
+    q.run('DELETE FROM group_invites WHERE used_at IS NULL AND (id = ? OR (lower(email) = lower(?) AND role = ? AND COALESCE(target_company_id, 0) = ?))', gi.id, gi.email, gi.role, gi.target_company_id || 0);
     audit(req, 'group.invite_cancel', { role: gi.role });
     res.json({ ok: true });
   });
