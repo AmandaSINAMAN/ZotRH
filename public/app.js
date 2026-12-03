@@ -275,7 +275,7 @@ async function viewHome(v) {
       <div class="home-top-r">
         ${dual ? `<div class="hswitch" role="group" aria-label="Espace"><button type="button" class="${VIEW === 'perso' ? '' : 'on adm'}" data-vw="admin">${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</button><button type="button" class="${VIEW === 'perso' ? 'on per' : ''}" data-vw="perso">Mon espace</button></div>` : ''}
         ${(ME.companies || []).length > 1 ? `<select id="hcosel" aria-label="Société">${ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
-        <span class="home-user">${avatar(name || '?', null, e.id)}<span class="home-user-t"><strong>${esc(name)}</strong><small>${esc(ME.company.name)}</small></span></span>
+        ${aiBtn()}<span class="home-user">${avatar(name || '?', null, e.id)}<span class="home-user-t"><strong>${esc(name)}</strong><small>${esc(ME.company.name)}</small></span></span>
         <button type="button" class="ghost small" id="hlogout" title="Se déconnecter"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/></svg></button>
       </div></header>
     <section class="home-hello"><h1>${hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir'}${e.first_name ? ` ${esc(e.first_name)}` : ''}</h1>
@@ -308,7 +308,7 @@ function shellChrome(hash) {
   else if (pb) {
     pb.hidden = false;
     pb.innerHTML = `<nav class="crumbs" aria-label="Vous êtes ici">${crumbs.map((c, i) => `<span class="${i === crumbs.length - 1 ? 'cur' : ''}">${esc(c)}</span>`).join('<span class="sep">›</span>')}</nav>
-      <span class="pb-r"><span class="pb-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }))}</span><a class="pb-help" href="#/apprendre" title="Apprendre : dictionnaire et micro-formations">?</a><span class="uc-av sm">${av}</span></span>`;
+      <span class="pb-r"><span class="pb-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }))}</span>${aiBtn()}<a class="pb-help" href="#/apprendre" title="Apprendre : dictionnaire et micro-formations">?</a><span class="uc-av sm">${av}</span></span>`;
   }
 }
 // Fond blanc par défaut ; « automatique » suit le réglage clair/sombre de l'appareil
@@ -321,10 +321,34 @@ $('#themebtn')?.addEventListener('click', () => {
 
 /* Assistant RH : bulle flottante. La conversation reste dans le navigateur (onglet), jamais stockée par ZotRH. */
 let CHAT = null;
+/* Bouton « Assistant RH » bien visible en haut à droite de chaque écran (à côté du « ? »).
+   Visible par tous quand l'assistant est activé ; sinon seulement par l'administrateur, pour savoir comment l'activer. */
+let chatToggle = null;
+function aiBtn() {
+  return `<button type="button" class="aibtn ${ME?.user?.role === 'admin' ? '' : 'ai-opt'}" data-ai title="Poser une question à l'assistant RH">${ICO.chat}<span>Assistant RH</span></button>`;
+}
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('[data-ai]')) return;
+  if (CHAT && chatToggle) { chatToggle(); return; }
+  if (CHAT === null) { toast('Un instant, l\'assistant se prépare…'); return; }
+  const box = document.createElement('div'); box.className = 'overlay';
+  box.innerHTML = `<div class="card dialog"><h2>Activer l'assistant RH</h2>
+    <p class="small">L'assistant répond aux questions de chacun (congés, bulletins, actualité de la paie, disponibilité d'un collègue, chiffres pour le gérant). Il fonctionne avec une <strong>clé d'accès Anthropic</strong> que vous créez vous-même, une seule fois.</p>
+    <ol class="small"><li>Créez une clé sur <strong>console.anthropic.com</strong> (rubrique API Keys).</li>
+      <li>Sur le serveur, ouvrez le fichier <code>/etc/zotrh/zotrh.env</code> et ajoutez la ligne <code>ANTHROPIC_API_KEY=</code> suivie de votre clé.</li>
+      <li>Redémarrez ZotRH : <code>systemctl restart zotrh</code>. Le bouton ouvre alors la discussion, pour tout le monde.</li></ol>
+    <p class="small muted">Ne communiquez jamais cette clé, à personne (ni par e-mail, ni en capture d'écran) : c'est l'équivalent d'un mot de passe.</p>
+    <div class="row"><button type="button" data-x>J'ai compris</button></div></div>`;
+  document.body.appendChild(box);
+  box.querySelector('[data-x]').onclick = () => box.remove();
+  box.addEventListener('click', (e) => { if (e.target === box) box.remove(); });
+});
+
 async function setupChat() {
   if (CHAT !== null) { $('#chatbtn') && ($('#chatbtn').hidden = !CHAT); return; }
   CHAT = false;
   try { CHAT = (await api('GET', '/api/chat/status')).enabled; } catch { return; }
+  document.documentElement.dataset.ai = CHAT ? 'on' : 'off';
   if (!CHAT) return;
   const msgs = [];
   const btn = document.createElement('button');
@@ -351,6 +375,7 @@ async function setupChat() {
     finally { form.q.disabled = false; form.q.focus(); }
   };
   btn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) form.q.focus(); };
+  chatToggle = btn.onclick;
   box.querySelector('[data-x]').onclick = () => { box.hidden = true; };
   box.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', () => ask(b.textContent)));
   form.addEventListener('submit', (ev) => { ev.preventDefault(); const t = form.q.value.trim(); if (t) { form.q.value = ''; ask(t); } });
@@ -3178,21 +3203,133 @@ async function viewFournisseur(v) {
   }));
 }
 
-/** Logo de l'entreprise : apposé sur tous les documents produits par ZotRH. */
+/** Logo de l'entreprise : apposé sur tous les documents produits par ZotRH.
+ * Tout format d'image lisible par le navigateur (PNG, JPEG, WebP, SVG, GIF…), par fichier, glisser-déposer ou copier-coller ;
+ * retrait du fond uni (blanc ou couleur) dans le navigateur, puis envoi en PNG transparent. */
 async function logoCard(box) {
   const has = await fetch('/api/company/logo', { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
   box.innerHTML = `<h2>Logo de l'entreprise</h2>
-    <div class="row" style="align-items:center;gap:16px">${has ? `<img src="/api/company/logo?t=${Date.now()}" alt="Logo" class="logoprev">` : '<div class="logoprev empty">Pas de logo</div>'}
-      <div><p class="small" style="margin:0 0 8px">Il apparaît en haut à droite des contrats, courriers, certificats, bulletins, fiches et de vos modèles. PNG ou JPEG, 1 Mo maximum (fond transparent conseillé).</p>
-      <div class="row"><label class="ghost-file"><input type="file" id="logof" accept="image/png,image/jpeg" hidden><span class="btnlike">${has ? 'Remplacer' : 'Ajouter le logo'}</span></label>${has ? '<button type="button" class="ghost" id="logodel">Retirer</button>' : ''}</div></div></div>`;
-  box.querySelector('#logof').addEventListener('change', async (ev) => {
-    const f = ev.target.files[0]; if (!f) return;
-    if (!['image/png', 'image/jpeg'].includes(f.type) || f.size > 1024 * 1024) { toast('Logo : PNG ou JPEG de 1 Mo maximum'); return; }
-    const r = await fetch('/api/company/logo', { method: 'POST', headers: { 'Content-Type': f.type }, body: f });
-    if (!r.ok) { toast((await r.json().catch(() => ({}))).error || 'Envoi impossible'); return; }
-    toast('Logo enregistré'); logoCard(box);
-  });
+    <p class="small muted" style="margin-top:0">Il apparaît en haut à droite des contrats, courriers, certificats, bulletins, fiches et de vos modèles.</p>
+    <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
+      <div>${has ? `<img src="/api/company/logo?t=${Date.now()}" alt="Logo actuel" class="logoprev checker">` : '<div class="logoprev empty">Pas de logo</div>'}
+        ${has ? '<div><button type="button" class="ghost small" id="logodel">Retirer le logo</button></div>' : ''}</div>
+      <div class="logodrop" id="logodrop" tabindex="0" role="button" aria-label="Choisir une image">
+        <strong>${has ? 'Remplacer le logo' : 'Ajouter le logo'}</strong>
+        <span class="small muted">Cliquez pour choisir un fichier, glissez-le ici, ou copiez l'image puis faites Cmd + V (Ctrl + V sur PC).<br>PNG, JPEG, WebP, SVG, GIF… tous formats d'image.</span>
+        <input type="file" id="logof" accept="image/*,.svg" hidden></div></div>
+    <div id="logoedit" hidden></div>`;
+  const drop = box.querySelector('#logodrop'), input = box.querySelector('#logof');
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) edit(f); });
+  input.addEventListener('change', () => { if (input.files[0]) edit(input.files[0]); });
+  const onPaste = (e) => { if (!document.body.contains(box)) { document.removeEventListener('paste', onPaste); return; }
+    const it = [...(e.clipboardData?.items || [])].find((x) => x.type.startsWith('image/')); if (it) { e.preventDefault(); edit(it.getAsFile()); } };
+  document.addEventListener('paste', onPaste);
   box.querySelector('#logodel')?.addEventListener('click', async () => { if (!confirm('Retirer le logo des documents ?')) return; await api('DELETE', '/api/company/logo'); logoCard(box); });
+
+  async function edit(file) {
+    if (!file.type.startsWith('image/') && !/\.svg$/i.test(file.name || '')) { toast('Ce fichier n\'est pas une image'); return; }
+    if (file.size > 15 * 1024 * 1024) { toast('Image trop lourde (15 Mo maximum)'); return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    try { await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; }); } catch { toast('Image illisible'); return; }
+    // Taille de travail : 900 px au plus sur le grand côté (net à l'impression, léger à l'envoi)
+    const W0 = img.naturalWidth || 600, H0 = img.naturalHeight || 300, k = Math.min(1, 900 / Math.max(W0, H0));
+    const W = Math.max(1, Math.round(W0 * k)), H = Math.max(1, Math.round(H0 * k));
+    const src = document.createElement('canvas'); src.width = W; src.height = H;
+    src.getContext('2d').drawImage(img, 0, 0, W, H); URL.revokeObjectURL(url);
+    const base = src.getContext('2d').getImageData(0, 0, W, H);
+    // Couleur du fond : la plus fréquente parmi les coins
+    const px = (x, y) => { const i = (y * W + x) * 4; return [base.data[i], base.data[i + 1], base.data[i + 2], base.data[i + 3]]; };
+    const corners = [px(0, 0), px(W - 1, 0), px(0, H - 1), px(W - 1, H - 1)];
+    const bg = corners.sort((a, b) => corners.filter((c) => Math.abs(c[0] - b[0]) + Math.abs(c[1] - b[1]) + Math.abs(c[2] - b[2]) < 30).length - corners.filter((c) => Math.abs(c[0] - a[0]) + Math.abs(c[1] - a[1]) + Math.abs(c[2] - a[2]) < 30).length)[0];
+    const hasAlpha = corners.some((c) => c[3] < 250);
+    const ed = box.querySelector('#logoedit'); ed.hidden = false;
+    ed.innerHTML = `<div class="logoed">
+      <div><div class="small muted">Aperçu sur fond transparent</div><canvas id="lgc" class="logoprev checker big"></canvas></div>
+      <div><div class="small muted">Aperçu sur un document</div><div class="logodoc"><canvas id="lgd"></canvas><div class="ld-l"></div><div class="ld-l s"></div><div class="ld-l"></div></div></div>
+      <div class="logoopts">
+        <label class="check"><input type="checkbox" id="lgbg" ${hasAlpha ? '' : 'checked'}> Retirer le fond <span class="swatch" style="background:rgb(${bg[0]},${bg[1]},${bg[2]})"></span></label>
+        <label>Précision du détourage<input type="range" id="lgtol" min="5" max="120" value="40"></label>
+        <label class="check"><input type="checkbox" id="lgtrim" checked> Rogner les marges vides</label>
+        <div class="row"><button type="button" id="lgsave">Enregistrer ce logo</button><button type="button" class="ghost" id="lgcancel">Annuler</button></div>
+        <p class="small muted">Le détourage retire la couleur du fond (souvent le blanc) tout autour et à l'intérieur du logo. Si une partie du logo disparaît, baissez la précision.</p></div></div>`;
+    let out = null;
+    const render = () => {
+      const tol = Number(ed.querySelector('#lgtol').value), rm = ed.querySelector('#lgbg').checked, trim = ed.querySelector('#lgtrim').checked;
+      const d = new ImageData(new Uint8ClampedArray(base.data), W, H);
+      if (rm) for (let i = 0; i < d.data.length; i += 4) {
+        const dist = Math.abs(d.data[i] - bg[0]) + Math.abs(d.data[i + 1] - bg[1]) + Math.abs(d.data[i + 2] - bg[2]);
+        if (dist <= tol) d.data[i + 3] = 0;
+        else if (dist <= tol * 1.6) d.data[i + 3] = Math.min(d.data[i + 3], Math.round(255 * (dist - tol) / (tol * 0.6))); // bord adouci
+      }
+      let x0 = 0, y0 = 0, x1 = W - 1, y1 = H - 1;
+      if (trim) {
+        const solid = (x, y) => d.data[(y * W + x) * 4 + 3] > 12;
+        x0 = W; y0 = H; x1 = -1; y1 = -1;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (solid(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        if (x1 < 0) { x0 = 0; y0 = 0; x1 = W - 1; y1 = H - 1; }
+      }
+      const c = document.createElement('canvas'); c.width = x1 - x0 + 1; c.height = y1 - y0 + 1;
+      const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H; tmp.getContext('2d').putImageData(d, 0, 0);
+      c.getContext('2d').drawImage(tmp, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+      out = c;
+      for (const [sel, max] of [['#lgc', 260], ['#lgd', 110]]) {
+        const v = ed.querySelector(sel), kk = Math.min(max / c.width, (sel === '#lgd' ? 38 : 130) / c.height, 2);
+        v.width = Math.round(c.width * kk); v.height = Math.round(c.height * kk);
+        v.getContext('2d').drawImage(c, 0, 0, v.width, v.height);
+      }
+    };
+    ['#lgbg', '#lgtol', '#lgtrim'].forEach((s2) => ed.querySelector(s2).addEventListener('input', render));
+    render();
+    ed.querySelector('#lgcancel').addEventListener('click', () => { ed.hidden = true; ed.innerHTML = ''; });
+    ed.querySelector('#lgsave').addEventListener('click', async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const blob = await new Promise((ok) => out.toBlob(ok, 'image/png'));
+        const r = await fetch('/api/company/logo', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: blob });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Envoi impossible');
+        toast('Logo enregistré'); logoCard(box);
+      } catch (e) { toast(e.message); ev.target.disabled = false; }
+    });
+  }
+}
+
+/** Modèle de bulletin : présentation au choix (comme les modèles de documents), aperçu avec des données fictives. */
+async function bulletinStyleCard(box) {
+  const { style, models } = await api('GET', '/api/paie/bulletin-style');
+  let st = { ...style };
+  const COLORS = ['#6e1c2b', '#1f4e79', '#1f6b4f', '#7a4b1f', '#5b2a86', '#c0392b', '#0f766e', '#333333'];
+  const thumb = (m) => `<span class="bthumb bt-${m}" style="--c:${st.color}"><i></i><b></b><b></b><b></b><u></u></span>`;
+  const draw = () => {
+    box.innerHTML = `<h2>Modèle de bulletin</h2>
+      <p class="small muted" style="margin-top:0">Choisissez la présentation de vos bulletins. Seule l'apparence change : les mentions obligatoires (format clarifié) sont toujours présentes. Votre logo est ajouté automatiquement.</p>
+      <div class="bmodels">${Object.entries(models).map(([k, l]) => `<button type="button" class="bmodel ${st.model === k ? 'on' : ''}" data-m="${k}" aria-pressed="${st.model === k}">${thumb(k)}<strong>${esc(l.split(' : ')[0])}</strong><span class="small muted">${esc(l.split(' : ')[1] || '')}</span></button>`).join('')}</div>
+      <div class="row" style="margin-top:10px;align-items:center;flex-wrap:wrap">${st.model === 'sobre' ? '<span class="small muted">Modèle noir et blanc : pas de couleur.</span>' : `<span class="small">Couleur</span>${COLORS.map((c) => `<button type="button" class="bcol ${st.color === c ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="Couleur ${c}"></button>`).join('')}
+        <label class="small" style="margin:0">Autre<input type="color" id="bcolor" value="${st.color}" style="width:42px;height:28px;padding:0"></label>`}</div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" data-o="show_cost" ${st.show_cost ? 'checked' : ''}> Afficher le coût total employeur</label>
+        <label class="check"><input type="checkbox" data-o="show_leave" ${st.show_leave ? 'checked' : ''}> Afficher le solde de congés</label>
+        <label class="check"><input type="checkbox" data-o="show_engine" ${st.show_engine ? 'checked' : ''}> Mentionner le moteur de calcul</label></div>
+      <div class="row" style="margin-top:10px"><button type="button" id="bsave">Enregistrer ce modèle</button><button type="button" class="ghost" id="bprev">Voir l'aperçu</button></div>
+      <div id="bprevbox"></div>`;
+    box.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => { st.model = b.dataset.m; draw(); preview(); }));
+    box.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', () => { st.color = b.dataset.c; draw(); preview(); }));
+    box.querySelector('#bcolor')?.addEventListener('change', (e) => { st.color = e.target.value; draw(); preview(); });
+    box.querySelectorAll('[data-o]').forEach((b) => b.addEventListener('change', () => { st[b.dataset.o] = b.checked; preview(); }));
+    box.querySelector('#bprev').addEventListener('click', () => preview(true));
+    box.querySelector('#bsave').addEventListener('click', async () => { await api('PUT', '/api/paie/bulletin-style', st); toast('Modèle de bulletin enregistré : il s\'applique aux prochains bulletins'); });
+  };
+  let shown = false;
+  const preview = (force) => {
+    if (!shown && !force) return; shown = true;
+    const q = new URLSearchParams({ model: st.model, color: st.color, show_cost: st.show_cost ? 1 : 0, show_leave: st.show_leave ? 1 : 0, show_engine: st.show_engine ? 1 : 0 });
+    box.querySelector('#bprevbox').innerHTML = `<p class="small muted">Aperçu avec un salarié fictif.</p><iframe class="bprev" title="Aperçu du bulletin" src="/api/paie/bulletin-apercu?${q}#toolbar=0&view=FitH"></iframe>`;
+  };
+  draw();
 }
 
 async function openPdf(url) {
@@ -3466,7 +3603,7 @@ async function crEditor(id, onClose) {
 /** Espace salarié : préparer ses entretiens. Les réponses restent privées tant qu'elles ne sont pas transmises. */
 async function viewMesEntretiens(v) {
   const list = await api('GET', '/api/me/entretiens');
-  v.innerHTML = `<h1>Mes entretiens</h1>
+  v.innerHTML = `<h1>Mes entretiens</h1><div class="card" id="entmod" hidden></div>
     ${list.length ? '' : '<div class="card"><p class="muted">Aucun entretien à préparer pour le moment. Quand votre responsable vous enverra une préparation, elle apparaîtra ici.</p></div>'}
     ${list.map((p) => `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.kind_label)}${p.planned ? ` <small class="muted">prévu le ${fr(p.planned)}</small>` : ''}</h2>
         ${p.status === 'termine' ? '<span class="pill ok">entretien réalisé</span>' : p.shared_at ? `<span class="pill ok">transmise le ${fr(p.shared_at.slice(0, 10))}</span>` : '<span class="pill warn">à préparer</span>'}</div>
@@ -3483,6 +3620,38 @@ async function viewMesEntretiens(v) {
     f.querySelector('[data-mesave]')?.addEventListener('click', () => send(false));
     f.addEventListener('submit', (ev) => { ev.preventDefault(); if (confirm('Transmettre vos réponses ? Vous ne pourrez plus les modifier ensuite.')) send(true); });
   });
+  interviewTemplates($('#entmod'), [], false);
+}
+
+/** Modèles d'entretien de l'entreprise : déposés une fois, retrouvés au même endroit (et partagés avec les salariés si on le souhaite). */
+async function interviewTemplates(box, rules = [], staff = false) {
+  if (!box) return;
+  const list = await api('GET', '/api/entretiens/modeles').catch(() => []);
+  if (!staff && !list.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const ruleName = (id) => rules.find((r) => r.id === id)?.name || '';
+  const icon = (e) => ({ pdf: 'PDF', doc: 'Word', docx: 'Word', odt: 'Texte', xls: 'Excel', xlsx: 'Excel', ods: 'Tableur' }[e] || e.toUpperCase());
+  box.innerHTML = `<h2>${staff ? 'Modèles d\'entretien de l\'entreprise' : 'Modèles d\'entretien'}</h2>
+    <p class="small muted" style="margin-top:0">${staff ? 'Déposez ici vos propres trames (Word, PDF, LibreOffice, Excel) : elles sont rangées au même endroit, chiffrées, et téléchargeables à tout moment. Cochez « visible des salariés » pour qu\'ils puissent les préparer.' : 'Les trames de votre entreprise, pour préparer votre entretien.'}</p>
+    ${list.length ? `<div class="tpllist">${list.map((t) => `<div class="tplit"><span class="pill">${icon(t.ext)}</span><a href="/api/entretiens/modeles/${t.id}/file" target="_blank" rel="noopener"><strong>${esc(t.title)}</strong></a>
+      <small class="muted">${t.rule_id ? esc(ruleName(t.rule_id)) + ' · ' : ''}${staff ? (t.shared ? 'visible des salariés' : 'réservé aux RH') + ' · ' : ''}déposé le ${fr(t.uploaded_at.slice(0, 10))}</small>
+      ${staff ? `<span class="acts"><button type="button" class="ghost small" data-tsh="${t.id}" data-v="${t.shared ? 0 : 1}">${t.shared ? 'Masquer aux salariés' : 'Montrer aux salariés'}</button><button type="button" class="ghost small danger" data-tdel="${t.id}">Retirer</button></span>` : ''}</div>`).join('')}</div>` : '<p class="small muted">Aucun modèle déposé pour le moment.</p>'}
+    ${staff ? `<form id="tplf" class="row" style="margin-top:10px;flex-wrap:wrap;align-items:flex-end">
+      <label style="margin:0">Fichier<input type="file" name="file" accept=".pdf,.doc,.docx,.odt,.xls,.xlsx,.ods" required></label>
+      <label style="margin:0">Nom<input name="title" placeholder="ex. Trame entretien annuel 2026"></label>
+      <label style="margin:0">Pour<select name="rule_id"><option value="">Tous les entretiens</option>${rules.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select></label>
+      <label class="check" style="margin:0"><input type="checkbox" name="shared" checked> Visible des salariés</label>
+      <button type="submit">Déposer le modèle</button></form>` : ''}`;
+  if (!staff) return;
+  box.querySelector('#tplf').addEventListener('submit', async (ev) => {
+    ev.preventDefault(); const f = ev.target, file = f.file.files[0]; if (!file) return;
+    const qs = new URLSearchParams({ name: file.name, title: f.title.value || file.name, rule_id: f.rule_id.value, shared: f.shared.checked ? '1' : '0' });
+    const r = await fetch(`/api/entretiens/modeles?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+    if (!r.ok) { toast((await r.json().catch(() => ({}))).error || 'Envoi impossible'); return; }
+    toast('Modèle déposé'); interviewTemplates(box, rules, staff);
+  });
+  box.querySelectorAll('[data-tsh]').forEach((b) => b.addEventListener('click', async () => { await api('PUT', `/api/entretiens/modeles/${b.dataset.tsh}`, { shared: b.dataset.v === '1' }); interviewTemplates(box, rules, staff); }));
+  box.querySelectorAll('[data-tdel]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Retirer ce modèle ?')) return; await api('DELETE', `/api/entretiens/modeles/${b.dataset.tdel}`); interviewTemplates(box, rules, staff); }));
 }
 
 // ---------------- Recrutement ----------------
@@ -3701,7 +3870,8 @@ async function viewEntretiens(v) {
     && (!ENT_FILTER.rule || r.rule_id === ENT_FILTER.rule)
     && (ENT_FILTER.status === 'tous' || (ENT_FILTER.status === 'a_traiter' ? ['en_retard', 'bientot'].includes(r.status) : r.status === ENT_FILTER.status)));
   const count = (st) => d.rows.filter((r) => r.status === st).length;
-  v.innerHTML = `<h1>Entretiens</h1>
+  v.innerHTML = `<h1>Entretiens individuels</h1>
+    <div class="card" id="entmod"></div>
     <div class="grid">
       <div class="card"><div class="muted small">En retard</div><div class="kpi" style="color:${count('en_retard') ? 'var(--danger)' : 'var(--ok)'}">${count('en_retard')}</div></div>
       <div class="card"><div class="muted small">Dans les 30 jours</div><div class="kpi">${count('bientot')}</div></div>
@@ -3730,6 +3900,7 @@ async function viewEntretiens(v) {
     try { const r = await api('POST', '/api/entretiens/preparations', { employee_id: Number(employee_id), rule_id, seq: Number(seq), planned, message }); toast(`Préparation envoyée (${pr.kinds?.[r.kind] || 'questionnaire'})`); viewEntretiens(v); } catch (e) { toast(e.message); }
   }));
   v.querySelectorAll('[data-encr]').forEach((b) => b.addEventListener('click', () => crEditor(Number(b.dataset.encr), () => viewEntretiens(v))));
+  interviewTemplates($('#entmod'), d.rules, true);
   v.querySelectorAll('[data-endone]').forEach((b) => b.addEventListener('click', async () => {
     const [employee_id, rule_id, seq] = b.dataset.endone.split('|');
     const date = prompt("Date de l'entretien (JJ/MM/AAAA) :", fr(today())); if (!date) return;
@@ -5368,12 +5539,13 @@ async function viewGroupe(v) {
     <div class="card"><h2>Accès par société</h2>
       ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill ok">gérant (tout le groupe)</span> <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
       ${acc.rows.map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
-      ${(acc.pending || []).map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill warn">invitation envoyée</span> <span class="pill">${{ admin: 'administrateur', manager: 'responsable', gerant: 'gérant' }[x.role] || x.role}</span> <button class="ghost small" data-rmi="${x.id}">Annuler</button></span></div>`).join('')}
+      ${(acc.pending || []).map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill warn">invitation envoyée</span> <span class="pill">${{ admin: 'administrateur', manager: 'responsable', gerant: 'gérant', gerant_admin: 'gérant administrateur' }[x.role] || x.role}</span> <button class="ghost small" data-rmi="${x.id}">Annuler</button></span></div>`).join('')}
       <h2 style="margin-top:18px">Inviter une personne</h2>
       <p class="small muted">Indiquez son nom et son e-mail : elle reçoit un lien et choisit elle-même son mot de passe. Personne d'autre ne le connaît.</p>
       <form id="gaf" class="grid"><label>Prénom<input name="first_name" required autocomplete="off"></label><label>Nom<input name="last_name" required autocomplete="off"></label>
         <label style="grid-column:1/-1">E-mail<input type="email" name="email" required autocomplete="off"></label>
-        <label>Rôle<select name="role"><option value="admin">Administrateur RH de la société</option><option value="manager">Responsable</option><option value="gerant">Gérant (vue de tout le groupe)</option></select></label>
+        <label>Rôle<select name="role"><option value="admin">Administrateur RH de la société</option><option value="manager">Responsable</option><option value="gerant">Gérant (vue de tout le groupe, lecture seule)</option><option value="gerant_admin">Gérant qui gère aussi (administrateur)</option></select></label>
+        <p class="small muted" style="grid-column:1/-1;margin:0">« Gérant qui gère aussi » : pour le gérant qui touche à tout. Il voit tout le groupe et administre la société choisie (paie, salariés, paramètres). Il compte parmi les 2 administrateurs maximum.</p>
         <label>Société<select name="company_id">${acc.companies.map((c) => `<option value="${c.id}" ${c.id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><div><button type="submit">Envoyer l'invitation</button></div></form>` : ''}</div></div>` : ''}`;
   v.querySelectorAll('[data-rmi]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Annuler cette invitation ? Le lien ne fonctionnera plus.')) return; try { await api('DELETE', `/api/group/invite/${b.dataset.rmi}`); toast('Invitation annulée'); viewGroupe(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', async () => { await api('POST', '/api/session/company', { company_id: Number(b.dataset.go) }); ME = null; location.hash = ''; router(); }));
@@ -5388,7 +5560,7 @@ async function viewGroupe(v) {
       <p class="small">${r.emailed ? `L'invitation est partie par e-mail à <strong>${esc(d.email)}</strong>. Voici le message envoyé :` : `Les e-mails automatiques ne sont pas activés${r.email_error ? ` (${esc(r.email_error)})` : ''} : copiez ce message et envoyez-le-lui (e-mail, WhatsApp…).`}</p>
       <div class="mailprev"><div class="small muted">Objet : ${esc(r.preview.subject)}</div><p>${esc(r.preview.title)}</p>${r.preview.lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}<p><span class="btnlike small">Créer mon accès</span></p></div>
       <div class="row"><button type="button" id="gicopy">Copier le message avec le lien</button><button type="button" class="ghost" id="gix">Fermer</button></div>
-      <p class="small muted">Le lien est valable 7 jours. Cette personne choisit elle-même son mot de passe.${d.role === 'gerant' ? " Le gérant n'a accès qu'à la vue de pilotage, en lecture seule." : ''}</p></div>`;
+      <p class="small muted">Le lien est valable 7 jours. Cette personne choisit elle-même son mot de passe.${d.role === 'gerant' ? " Le gérant n'a accès qu'à la vue de pilotage, en lecture seule." : d.role === 'gerant_admin' ? " Ce gérant aura aussi les droits d'administrateur de la société." : ''}</p></div>`;
     document.body.appendChild(box);
     box.querySelector('#gicopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.preview.text); toast('Message copié'); } catch { prompt('Copiez ce message :', r.preview.text); } });
     box.querySelector('#gix').addEventListener('click', () => { box.remove(); viewGroupe(v); });
@@ -5515,6 +5687,7 @@ async function viewPaie(v) {
         <button type="submit" class="ghost">Écritures pour logiciel comptable (format FEC)</button></form>
       <p class="small muted">Une écriture par mois (journal PAIE), bulletins validés uniquement, au format des écritures comptables (FEC) : s'importe dans la plupart des logiciels (Sage, EBP, Cegid, Quadra, Pennylane…). Transmettez-le à votre expert-comptable.</p>
       <details id="cptacc"><summary><strong>Numéros de comptes</strong> <small class="muted">plan comptable général par défaut, à valider avec votre expert-comptable</small></summary><div id="cptbox"><p class="muted small">Chargement…</p></div></details></div>
+    <div class="card" id="bstyle"></div>
     <div class="card" id="lodcard"><h2>Contrôle de la LODEOM</h2><div id="lodelig"><p class="muted small">Chargement…</p></div>
       <div class="row"><button type="button" class="ghost" id="lodrun" ${done.length ? '' : 'disabled'}>Contrôler ${monthLabel(period)}</button><button type="button" class="ghost" id="lodrun2" ${done.length ? '' : 'disabled'}>Contrôler et comparer au simulateur Urssaf</button></div>
       <div id="lodres"></div></div>
@@ -5563,6 +5736,7 @@ async function viewPaie(v) {
   api('GET', '/api/controles').then((c) => { $('#ofcard').hidden = !c.openfisca_url; if (!c.urssaf_online) $('#lodrun2').hidden = true; }).catch(() => {});
   $('#ofrun').addEventListener('click', () => openfiscaCheck($('#ofres2'), period).catch((e) => toast(e.message)));
   $('#lodrun2').addEventListener('click', () => lodeomCheck($('#lodres'), period, true).catch((e) => toast(e.message)));
+  if ($('#bstyle')) bulletinStyleCard($('#bstyle'));
   if ($('#fecf')) onSubmit($('#fecf'), async (d) => { await download(`/api/compta/fec?from=${d.from}&to=${d.to}`, `ecritures-paie-${d.from}-${d.to}.txt`); });
   v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
   $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });

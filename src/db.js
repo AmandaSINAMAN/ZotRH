@@ -766,6 +766,7 @@ function migrate(db) {
   add('employees', 'iban_changed_by', 'INTEGER');
   add('employees', 'iban_checked_at', 'TEXT'); // RIB confirmé auprès du salarié (appel, rencontre)
   add('companies', 'iban_changed_at', 'TEXT');
+  add('companies', 'bulletin_style', 'TEXT'); // modèle de bulletin (présentation)
   add('companies', 'dual_approval', 'INTEGER NOT NULL DEFAULT 0'); // virements validés par un second administrateur
   add('users', 'totp_secret_enc', 'TEXT'); // double authentification : clé de l'application (chiffrée)
   add('users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');

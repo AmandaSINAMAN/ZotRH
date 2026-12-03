@@ -6,7 +6,7 @@ const Logo = require('../lib/logo');
 const express = require('express');
 const { computePayslip, keyParameters } = require('../lib/payroll');
 const Eff = require('../lib/effectif');
-const { renderBulletin } = require('../lib/bulletin');
+const { renderBulletin, MODELS, styleOf } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
@@ -195,6 +195,48 @@ function register(app, ctx) {
     prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
     tr_value_euros: c.tr_value_cents != null ? c.tr_value_cents / 100 : null, tr_employer_pct: c.tr_employer_pct, km_rate: c.km_rate,
     tva_regime: c.tva_regime || null, tva_ratio: c.tva_ratio ?? null,
+  });
+  // ---------- Modèle de bulletin (présentation uniquement : les mentions légales restent identiques) ----------
+  const cleanStyle = (b) => {
+    const o = {};
+    if (b.model !== undefined) { if (!MODELS[b.model]) throw bad('Modèle inconnu'); o.model = b.model; }
+    if (b.color !== undefined) { if (!/^#[0-9a-f]{6}$/i.test(b.color)) throw bad('Couleur invalide'); o.color = b.color; }
+    for (const k of ['show_cost', 'show_leave', 'show_engine']) if (b[k] !== undefined) o[k] = Boolean(b[k]);
+    return o;
+  };
+  app.get('/api/paie/bulletin-style', auth, role('admin'), (req, res) => res.json({ style: styleOf(company(req.user.company_id)), models: MODELS }));
+  app.put('/api/paie/bulletin-style', auth, role('admin'), (req, res) => {
+    const c = company(req.user.company_id);
+    const st = { ...styleOf(c), ...cleanStyle(req.body || {}) };
+    q.run('UPDATE companies SET bulletin_style = ? WHERE id = ?', JSON.stringify(st), c.id);
+    audit(req, 'paie.bulletin_style', { model: st.model });
+    res.json({ style: st });
+  });
+  /** Aperçu avec des données fictives (aucun salarié réel). */
+  app.get('/api/paie/bulletin-apercu', auth, role('admin'), async (req, res, next) => {
+    try {
+      const c = company(req.user.company_id);
+      const st = { ...styleOf(c), ...cleanStyle({ model: req.query.model, color: req.query.color, show_cost: req.query.show_cost === undefined ? undefined : req.query.show_cost === '1', show_leave: req.query.show_leave === undefined ? undefined : req.query.show_leave === '1', show_engine: req.query.show_engine === undefined ? undefined : req.query.show_engine === '1' }) };
+      const p = new Date().toISOString().slice(0, 7);
+      const slip = { period: p, parameters: { monthly_hours: 151.67 }, brut: 2000, regime: null, engine: { version: 'exemple' },
+        gross: [{ label: 'Salaire de base', base: 151.67, rate: 13.1866, amount: 2000 }],
+        lines: [
+          { group: 'Santé', label: 'Sécurité sociale - maladie, maternité, invalidité, décès', employee: 0, employer: 140 },
+          { group: 'Santé', label: 'Complémentaire santé', employee: 30, employer: 30 },
+          { group: 'Retraite', label: 'Sécurité sociale plafonnée', employee: 138, employer: 171 },
+          { group: 'Retraite', label: 'Complémentaire tranche 1', employee: 80.6, employer: 120.8 },
+          { group: 'Famille', label: 'Allocations familiales', employee: 0, employer: 66.5 },
+          { group: 'Assurance chômage', label: 'Chômage', employee: 0, employer: 81 },
+          { group: 'CSG / CRDS', label: 'CSG déductible de l\'impôt sur le revenu', employee: 133.7, employer: 0 },
+          { group: 'CSG / CRDS', label: 'CSG/CRDS non déductible', employee: 59, employer: 0 },
+          { group: 'Allègements', label: 'Réduction de cotisations patronales', employee: 0, employer: -310 },
+        ],
+        totals: { employee: 441.3, employer: 299.3, net_social: 1570, net_before_tax: 1558.7, pas_base: 1617.7, pas_rate: 2.5, pas_neutral: false, pas: 40.44,
+          net_taxable: 1617.7, expenses: 0, expense_lines: [], ijss_net: 0, aen_deduction: 0, meals: 0, advance: 0, net_paid: 1518.26, employer_cost: 2299.3, exonerations: 310 } };
+      const emp = { first_name: 'Camille', last_name: 'Exemple', matricule: '000001', job_title: 'Assistante administrative', contract_type: 'CDI', cadre: 0, start_date: '2024-01-08' };
+      const buf = await Logo.apply(c.id, await renderBulletin({ company: { ...c, bulletin_style: JSON.stringify(st) }, employee: emp, slip, draft: false, leaveBalance: 12.5 }), { allPages: false });
+      res.set('Content-Type', 'application/pdf').set('Cache-Control', 'no-store').set('Content-Disposition', 'inline; filename="apercu-bulletin.pdf"').send(buf);
+    } catch (err) { next(err); }
   });
   app.get('/api/paie/settings', auth, role('admin'), (req, res) => res.json(settingsOut(company(req.user.company_id))));
 

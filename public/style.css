@@ -1579,3 +1579,45 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .fb-story p { font-size: clamp(.76rem, 1.12vw, .9rem) !important; line-height: 1.42 !important; }
 .fb-story h3 { margin: 6px 0 1px !important; }
 .fb-book.two .fb-l:has(+ .fb-r:empty) { border-radius: 6px 14px 14px 6px; }
+/* Logo : envoi, détourage, aperçu */
+.checker { background-color: #fff; background-image: linear-gradient(45deg, #e9e4df 25%, transparent 25%, transparent 75%, #e9e4df 75%), linear-gradient(45deg, #e9e4df 25%, transparent 25%, transparent 75%, #e9e4df 75%); background-size: 14px 14px; background-position: 0 0, 7px 7px; }
+.logoprev.big { width: auto; height: auto; max-width: 280px; }
+.logodrop { flex: 1; min-width: 240px; border: 2px dashed var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: border-color .15s, background .15s; }
+.logodrop:hover, .logodrop:focus, .logodrop.over { border-color: var(--accent, #7a1f33); background: rgba(122, 31, 51, .04); outline: none; }
+.logoed { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.logoopts { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 8px; }
+.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); vertical-align: middle; }
+.logodoc { position: relative; width: 210px; height: 140px; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.08); padding: 10px; }
+.logodoc canvas { position: absolute; top: 8px; right: 10px; }
+.logodoc .ld-l { height: 6px; background: #eee; border-radius: 3px; margin: 8px 0; width: 60%; }
+.logodoc .ld-l:first-of-type { margin-top: 54px; }
+.logodoc .ld-l.s { width: 85%; }
+/* Modèles de bulletin */
+.bmodels { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.bmodel { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; background: var(--card, #fff); color: inherit; border: 2px solid var(--line); border-radius: 12px; padding: 10px; cursor: pointer; }
+.bmodel.on { border-color: var(--accent, #7a1f33); box-shadow: 0 0 0 3px rgba(122, 31, 51, .12); }
+.bthumb { display: block; width: 100%; height: 86px; background: #fff; border: 1px solid #e6e0da; border-radius: 6px; position: relative; overflow: hidden; }
+.bthumb i { position: absolute; left: 0; right: 0; top: 0; height: 14px; background: var(--c); }
+.bthumb b { position: absolute; left: 10%; right: 10%; height: 5px; background: #e9e4df; border-radius: 2px; }
+.bthumb b:nth-of-type(1) { top: 26px; } .bthumb b:nth-of-type(2) { top: 38px; } .bthumb b:nth-of-type(3) { top: 50px; }
+.bthumb u { position: absolute; left: 10%; right: 10%; bottom: 10px; height: 10px; background: #dfeae4; border-radius: 3px; }
+.bt-moderne i { left: 8px; right: auto; width: 3px; top: 6px; height: 14px; } .bt-moderne u { background: color-mix(in srgb, var(--c) 18%, #fff); border: 1px solid var(--c); border-radius: 5px; }
+.bt-sobre i { background: #333; left: 8px; right: auto; width: 3px; top: 6px; height: 14px; } .bt-sobre u { background: #e5e5e5; }
+.bt-compact b { height: 3px; } .bt-compact b:nth-of-type(1) { top: 22px; } .bt-compact b:nth-of-type(2) { top: 29px; } .bt-compact b:nth-of-type(3) { top: 36px; }
+.bcol { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); padding: 0; cursor: pointer; }
+.bcol.on { box-shadow: 0 0 0 2px var(--text, #222); }
+.bprev { width: 100%; height: 620px; border: 1px solid var(--line); border-radius: 10px; margin-top: 6px; background: #fff; }
+.tpllist { display: flex; flex-direction: column; gap: 6px; }
+.tplit { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.tplit small { flex: 1; min-width: 160px; }
+
+/* Bouton « Assistant RH » en haut à droite */
+.aibtn { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px 0 11px; border-radius: 999px; border: 0;
+  background: linear-gradient(135deg, var(--bordeaux), #a8324a); color: #fff; font-weight: 700; font-size: .88rem; cursor: pointer;
+  box-shadow: 0 3px 10px rgba(110, 28, 43, .28); white-space: nowrap; }
+.aibtn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.aibtn .ico, .aibtn svg { width: 18px; height: 18px; }
+html[data-ai="on"] .aibtn::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #7ee2a8; margin-left: 2px; }
+html:not([data-ai="on"]) .aibtn.ai-opt { display: none; }
+html[data-ai="off"] .aibtn { background: var(--surface); color: var(--bordeaux); border: 1.5px dashed var(--bordeaux); box-shadow: none; }
+@media (max-width: 560px) { .aibtn span { display: none; } .aibtn { padding: 0 9px; } }

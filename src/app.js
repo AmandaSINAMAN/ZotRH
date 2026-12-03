@@ -885,9 +885,11 @@ function createApp(db, opts = {}) {
         q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', nu.lastInsertRowid, g.group_id);
       } else {
         // Administrateur RH ou responsable : compte de gestion dans la société visée (sans fiche salarié)
-        const tgt = g.target_company_id || g.company_id;
-        nu = q.run('INSERT INTO users (company_id, email, password_hash, role, display_name) VALUES (?,?,?,?,?)', tgt, g.email, hashPassword(password), role, g.display_name || null);
-        q.run('INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,?)', nu.lastInsertRowid, tgt, role);
+        const tgt = g.target_company_id || g.company_id, r0 = role === 'gerant_admin' ? 'admin' : role;
+        nu = q.run('INSERT INTO users (company_id, email, password_hash, role, display_name) VALUES (?,?,?,?,?)', tgt, g.email, hashPassword(password), r0, g.display_name || null);
+        q.run('INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,?)', nu.lastInsertRowid, tgt, r0);
+        // Gérant qui gère aussi : vue de pilotage du groupe en plus
+        if (role === 'gerant_admin' && g.group_id) q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', nu.lastInsertRowid, g.group_id);
       }
       q.run("UPDATE group_invites SET used_at = datetime('now') WHERE id = ? OR (lower(email) = lower(?) AND used_at IS NULL)", g.id, g.email);
       q.run('INSERT INTO audit_log (company_id, user_id, action, detail) VALUES (?,?,?,?)', g.company_id, nu.lastInsertRowid, role === 'gerant' ? 'invitation.gerant_accept' : 'invitation.staff_accept', JSON.stringify({ role }));
@@ -2213,10 +2215,10 @@ function createApp(db, opts = {}) {
     if (!c || !c.logo_key) return null;
     try { return { bytes: decryptBuffer(fs.readFileSync(vaultPath(c.logo_key))), mime: c.logo_mime }; } catch { return null; }
   });
-  app.post('/api/company/logo', auth, role('admin'), express.raw({ type: ['image/png', 'image/jpeg'], limit: '1mb' }), (req, res) => {
+  app.post('/api/company/logo', auth, role('admin'), express.raw({ type: ['image/png', 'image/jpeg'], limit: '3mb' }), (req, res) => {
     const buf = req.body;
     const mime = Buffer.isBuffer(buf) ? Logo.imageType(buf) : null;
-    if (!mime) throw bad('Logo : image PNG ou JPEG de 1 Mo maximum');
+    if (!mime) throw bad('Logo : image PNG ou JPEG de 3 Mo maximum');
     const c = q.get('SELECT logo_key FROM companies WHERE id = ?', req.user.company_id);
     const key = `${req.user.company_id}/logo-${token()}.bin`;
     fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
@@ -2250,6 +2252,62 @@ function createApp(db, opts = {}) {
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return { mime: 'image/png', ext: 'png' };
     return { mime: 'application/pdf', ext: 'pdf' };
   }
+  // ---------- Modèles d'entretien de l'entreprise (Word, PDF…) : rangés au même endroit, téléchargeables ----------
+  db.exec(`CREATE TABLE IF NOT EXISTS interview_templates (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, rule_id TEXT, ext TEXT NOT NULL, storage_key TEXT NOT NULL, size_bytes INTEGER, shared INTEGER NOT NULL DEFAULT 1,
+    uploaded_by INTEGER, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  const TPL_EXT = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    odt: 'application/vnd.oasis.opendocument.text', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ods: 'application/vnd.oasis.opendocument.spreadsheet' };
+  const tplKind = (buf, name) => {
+    const ext = String(name || '').toLowerCase().split('.').pop();
+    if (buf.subarray(0, 4).toString('latin1') === '%PDF') return 'pdf';
+    if (buf[0] === 0x50 && buf[1] === 0x4b && ['docx', 'odt', 'xlsx', 'ods'].includes(ext)) return ext;
+    if (buf[0] === 0xd0 && buf[1] === 0xcf && ['doc', 'xls'].includes(ext)) return ext;
+    return null;
+  };
+  app.get('/api/entretiens/modeles', auth, (req, res) => {
+    const staff = ['admin', 'manager'].includes(req.user.role);
+    res.json(q.all(`SELECT id, title, rule_id, ext, size_bytes, shared, uploaded_at FROM interview_templates WHERE company_id = ? ${staff ? '' : 'AND shared = 1'} ORDER BY title`, req.user.company_id));
+  });
+  app.post('/api/entretiens/modeles', auth, role('admin', 'manager'), express.raw({ type: () => true, limit: '10mb' }), (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier vide');
+    const ext = tplKind(buf, req.query.name);
+    if (!ext) throw bad('Format accepté : PDF, Word (.doc, .docx), LibreOffice (.odt) ou Excel');
+    const title = String(req.query.title || req.query.name || 'Modèle d\'entretien').replace(/\.[a-z0-9]+$/i, '').trim().slice(0, 120) || 'Modèle d\'entretien';
+    const key = `${req.user.company_id}/tpl-${token()}.bin`;
+    fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+    fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+    const r = q.run('INSERT INTO interview_templates (company_id, title, rule_id, ext, storage_key, size_bytes, shared, uploaded_by) VALUES (?,?,?,?,?,?,?,?)',
+      req.user.company_id, title, req.query.rule_id ? String(req.query.rule_id).slice(0, 60) : null, ext, key, buf.length, req.query.shared === '0' ? 0 : 1, req.user.id);
+    audit(req, 'entretiens.modele_ajout', { id: Number(r.lastInsertRowid), ext });
+    res.status(201).json({ id: Number(r.lastInsertRowid), title, ext });
+  });
+  app.get('/api/entretiens/modeles/:id/file', auth, (req, res) => {
+    const staff = ['admin', 'manager'].includes(req.user.role);
+    const t = q.get(`SELECT * FROM interview_templates WHERE id = ? AND company_id = ? ${staff ? '' : 'AND shared = 1'}`, Number(req.params.id), req.user.company_id);
+    if (!t) throw new HttpError(404, 'Modèle introuvable');
+    const name = `${t.title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-')}.${t.ext}`;
+    res.set('Content-Type', TPL_EXT[t.ext]).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff')
+      .set('Content-Disposition', `${t.ext === 'pdf' ? 'inline' : 'attachment'}; filename="${name}"`).send(decryptBuffer(fs.readFileSync(vaultPath(t.storage_key))));
+  });
+  app.put('/api/entretiens/modeles/:id', auth, role('admin', 'manager'), (req, res) => {
+    const t = q.get('SELECT * FROM interview_templates WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!t) throw new HttpError(404, 'Modèle introuvable');
+    const b = req.body || {};
+    q.run('UPDATE interview_templates SET title = ?, rule_id = ?, shared = ? WHERE id = ?', String(b.title ?? t.title).trim().slice(0, 120) || t.title,
+      b.rule_id === undefined ? t.rule_id : (b.rule_id || null), b.shared === undefined ? t.shared : (b.shared ? 1 : 0), t.id);
+    res.json({ ok: true });
+  });
+  app.delete('/api/entretiens/modeles/:id', auth, role('admin', 'manager'), (req, res) => {
+    const t = q.get('SELECT * FROM interview_templates WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!t) throw new HttpError(404, 'Modèle introuvable');
+    fs.rmSync(vaultPath(t.storage_key), { force: true });
+    q.run('DELETE FROM interview_templates WHERE id = ?', t.id);
+    audit(req, 'entretiens.modele_retrait', { id: t.id });
+    res.json({ ok: true });
+  });
+
   function storeDocument(req, employeeId, kind, period, title, buf, { notify = true } = {}) {
     const key = `${req.user.company_id}/${token()}.bin`;
     fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });

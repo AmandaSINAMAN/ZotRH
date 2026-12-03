@@ -25,6 +25,7 @@ function gerantMail(company, url) {
 
 const ROLE_TXT = {
   admin: { name: 'administrateur RH', what: "Vous pourrez gérer les salariés, les documents, les absences, le planning et la préparation de la paie." },
+  gerant_admin: { name: 'gérant avec droits d\'administration', what: "Vous aurez la vue de pilotage du gérant et pourrez aussi tout gérer : salariés, documents, absences, planning, paie et virements." },
   manager: { name: 'responsable', what: 'Vous pourrez suivre votre équipe : planning, absences, validations et annuaire.' },
 };
 /** Texte de l'invitation d'un administrateur ou d'un responsable. */
@@ -142,18 +143,19 @@ function register(app, ctx) {
     const first = cleanName((req.body || {}).first_name), last = cleanName((req.body || {}).last_name).toUpperCase();
     const name = [first, last].filter(Boolean).join(' ');
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('E-mail invalide');
-    if (!['admin', 'manager', 'gerant'].includes(r)) throw bad('Rôle inconnu');
+    if (!['admin', 'manager', 'gerant', 'gerant_admin'].includes(r)) throw bad('Rôle inconnu');
     const target = Number(company_id || req.user.company_id);
     // Gérant : vue de pilotage en lecture seule, possible aussi pour une société seule (le « groupe » est alors cette société)
-    if (r === 'gerant' && !groupOf(req.user.company_id)) ensureGroup(req.user.company_id);
+    if ((r === 'gerant' || r === 'gerant_admin') && !groupOf(req.user.company_id)) ensureGroup(req.user.company_id);
     const g = groupOf(req.user.company_id);
     if (r === 'gerant') { /* aucun droit de gestion donné */ } else if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
-    if (r === 'admin' && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target, email);
+    // Gérant qui « touche à tout » : administrateur de la société en plus de la vue de pilotage (compte parmi les administrateurs)
+    if ((r === 'admin' || r === 'gerant_admin') && !adminOf(q.get('SELECT id FROM users WHERE email = ?', email)?.id ?? -1, target)) assertCanGrantAdmin(req, target, email);
     let u = q.get('SELECT * FROM users WHERE email = ?', email);
     // Nouveau compte sans mot de passe : invitation par lien, la personne choisit elle-même son mot de passe
     if (!u && !password) {
       if (!token) throw bad('Indiquez un mot de passe provisoire');
-      const t = token(), gid = r === 'gerant' ? g.id : (g?.id ?? 0), tgt = r === 'gerant' ? null : target;
+      const t = token(), gid = r === 'gerant' || r === 'gerant_admin' ? g.id : (g?.id ?? 0), tgt = r === 'gerant' ? null : target;
       q.run('INSERT INTO group_invites (company_id, group_id, email, token_hash, expires_at, created_by, role, target_company_id, display_name) VALUES (?,?,?,?,?,?,?,?,?)',
         req.user.company_id, gid, email, sha256(Buffer.from(t)), new Date(Date.now() + 7 * 86400000).toISOString(), req.user.id, r, tgt, name || null);
       const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
@@ -171,15 +173,16 @@ function register(app, ctx) {
       if (!u) {
         if (!password || password.length < 10) throw bad('Nouveau compte : mot de passe provisoire de 10 caractères minimum');
         // Le gérant n'a aucun pouvoir de gestion dans la société : rôle salarié, plus la vue de groupe
-        const role0 = r === 'gerant' ? 'employee' : r;
+        const role0 = r === 'gerant' ? 'employee' : r === 'gerant_admin' ? 'admin' : r;
         const x = q.run('INSERT INTO users (company_id, email, password_hash, role) VALUES (?,?,?,?)', target, email, hashPassword(password), role0);
         u = q.get('SELECT * FROM users WHERE id = ?', x.lastInsertRowid);
         q.run('INSERT OR IGNORE INTO memberships (user_id, company_id, role) VALUES (?,?,?)', u.id, target, role0);
       }
-      if (r === 'gerant') q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', u.id, g.id);
-      else {
+      if (r === 'gerant' || r === 'gerant_admin') q.run('INSERT OR IGNORE INTO group_viewers (user_id, group_id) VALUES (?,?)', u.id, g.id);
+      if (r !== 'gerant') {
         q.run(`INSERT INTO memberships (user_id, company_id, role) VALUES (?,?,?)
-          ON CONFLICT(user_id, company_id) DO UPDATE SET role = excluded.role`, u.id, target, r);
+          ON CONFLICT(user_id, company_id) DO UPDATE SET role = excluded.role`, u.id, target, r === 'gerant_admin' ? 'admin' : r);
+        if (u.company_id === target && r === 'gerant_admin') q.run("UPDATE users SET role = 'admin' WHERE id = ?", u.id);
       }
       db.exec('COMMIT');
     } catch (err) { db.exec('ROLLBACK'); throw err; }
