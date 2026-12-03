@@ -147,6 +147,7 @@ let NAV_ROLE = null; // rôle utilisé pour composer le menu (celui du compte, o
 const sectionOf = (r) => (typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section);
 
 async function router() {
+  document.body.classList.remove('lp-on');
   if (!ME) {
     try { ME = await api('GET', '/api/me'); } catch (err) {
       ME = null;
@@ -438,27 +439,33 @@ async function viewMesCoordonnees(v) {
 function viewAuth() {
   const v = $('#view');
   const signup = location.hash === '#/inscription';
-  v.innerHTML = `<div class="auth-wrap">
-    <section class="auth-hero">
-      <div>
-        <div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
-        <p class="slogan">Tout centraliser pour simplifier votre vie !</p>
-        <ul>
-          <li>Badgeage sur téléphone, contrôlé sur vos sites</li>
-          <li>Congés, heures supplémentaires et alertes RH</li>
-          <li>Variables de paie prêtes pour votre gestionnaire</li>
-          <li>Tous les salaires virés en une seule fois</li>
-        </ul>
-        <div class="hero-cards" aria-hidden="true">
-          <div class="hc hc1"><span class="hc-dot ok"></span><div><strong>Arrivée enregistrée</strong><small>08:02 · Site Nord</small></div></div>
-          <div class="hc hc2"><span class="hc-dot blue"></span><div><strong>Congés acceptés</strong><small>du 21 au 31 décembre</small></div></div>
-          <div class="hc hc3"><span class="hc-dot bdx"></span><div><strong>Bulletins déposés</strong><small>12 coffres-forts mis à jour</small></div></div>
-        </div>
+  document.body.classList.add('lp-on');
+  const ck = (t) => `<li><span class="lp-ck"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3.2 3L15 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>${t}</span></li>`;
+  const feat = (id, tag, title, text, items, mock, rev) => `<section class="lp-row${rev ? ' rev' : ''}" ${id ? `id="${id}"` : ''}><div class="lp-in lp-row-grid">
+    <div class="lp-row-txt"><span class="lp-badge">${tag}</span><h2>${title}</h2><p class="lp-sub">${text}</p><ul class="lp-check">${items.map(ck).join('')}</ul>
+      <button type="button" class="lp-btn" data-goto="lp-login">Accéder à mon espace</button></div>
+    <div class="lp-mock" aria-hidden="true">${mock}</div></div></section>`;
+  v.innerHTML = `<div class="lp">
+  <header class="lp-nav"><div class="lp-in">
+    <div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
+    <nav class="lp-links"><button type="button" data-goto="lp-f">Fonctionnalités</button><button type="button" data-goto="lp-run">La Réunion</button><button type="button" data-goto="lp-faq">Questions</button></nav>
+    <button type="button" class="lp-btn small" data-goto="lp-login">Se connecter</button>
+  </div></header>
+
+  <section class="lp-hero"><div class="lp-in lp-hero-grid">
+    <div class="lp-hero-txt">
+      <span class="lp-badge">RH et paie · La Réunion</span>
+      <h1>Le logiciel RH et paie <em>pour les débutants</em></h1>
+      <p class="lp-sub">Badgeage, congés, coffre-fort, préparation de la paie et DSN : tout est réuni au même endroit, avec un mode d'emploi à chaque étape.</p>
+      <ul class="lp-check lp-hero-ck">${['Badgeage sur téléphone, contrôlé sur vos sites', 'Congés, heures supplémentaires et alertes RH', 'Bulletins et documents dans un coffre-fort chiffré', 'Variables de paie et DSN prêtes à envoyer'].map(ck).join('')}</ul>
+      <div class="hero-cards" aria-hidden="true">
+        <div class="hc hc1"><span class="hc-dot ok"></span><div><strong>Arrivée enregistrée</strong><small>08:02 · Site Nord</small></div></div>
+        <div class="hc hc2"><span class="hc-dot blue"></span><div><strong>Congés acceptés</strong><small>du 21 au 31 décembre</small></div></div>
+        <div class="hc hc3"><span class="hc-dot bdx"></span><div><strong>Bulletins déposés</strong><small>12 coffres-forts mis à jour</small></div></div>
       </div>
-      <p class="foot">Pensé pour La Réunion : heure locale, 20 décembre férié, alerte cyclonique.</p>
-    </section>
-    <section class="auth-form">
-    ${signup ? `<h1>Créer votre espace</h1><form id="f" method="post" action="/" autocomplete="on">
+    </div>
+    <div class="lp-login card" id="lp-login">
+    ${signup ? `<h2 class="lp-formt">Créer votre espace</h2><form id="f" method="post" action="/" autocomplete="on">
       <fieldset class="profil"><legend>Vous créez l'espace en tant que</legend>
         <p class="small muted" style="margin:0 0 6px">Seul un gérant ou un administrateur crée l'espace. Vous inviterez ensuite chaque salarié depuis « Salariés » ; un salarié ne peut pas créer d'espace ni devenir administrateur de lui-même.</p>
         <label class="mcase"><input type="radio" name="profile" value="gerant" required><span><strong>Gérant(e) ou dirigeant(e)</strong><small class="muted">Vous dirigez la structure et gérez vous-même le personnel, ou le confierez à votre service RH.</small></span></label>
@@ -472,16 +479,58 @@ function viewAuth() {
       <label>Mot de passe (10 caractères min.)<input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
       <button type="submit">Créer mon espace entreprise</button>
       <p class="small"><a href="#/connexion">J'ai déjà un compte</a></p></form>`
-    : `<h1>Bon retour parmi nous</h1><form id="f" method="post" action="/" autocomplete="on">
+    : `<h2 class="lp-formt">Se connecter</h2><p class="small muted" style="margin-top:-4px">Accès réservé aux équipes déjà inscrites.</p><form id="f" method="post" action="/" autocomplete="on">
       <label>E-mail<input name="email" type="email" required autocomplete="username"></label>
       <label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
       <button type="submit">Se connecter</button>
-      <p class="small"><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
-    </section>
+      <p class="small" data-signup><a href="#/inscription">Créer un espace pour mon entreprise</a></p></form>`}
+    </div>
+  </div></section>
+
+  <section class="lp-strip"><div class="lp-in">
+    ${[['Heure de La Réunion', 'planning et badgeage à l\'heure locale'], ['20 décembre férié', 'et jours fériés locaux intégrés'], ['LODEOM contrôlée', 'allègements DOM vérifiés'], ['Données chiffrées', 'documents et informations sensibles']].map(([a, b]) => `<div><strong>${a}</strong><small>${b}</small></div>`).join('')}
+  </div></section>
+
+  ${feat('lp-f', 'Temps de travail', 'Un badgeage simple, des heures justes', 'Vos salariés pointent en deux gestes depuis leur téléphone. Vous voyez le prévu et le réalisé, et les heures supplémentaires se calculent seules.',
+    ['Badgeage contrôlé par site, même en équipes mobiles', 'Oublis de pointage signalés automatiquement', 'Compteurs d\'heures, RCC et majorations paramétrables', 'Planning partagé avec chaque salarié'],
+    `<div class="mk"><div class="mk-h"><strong>Aujourd'hui</strong><span class="pill ok">4 présents</span></div>
+      ${[['LH', 'Léa H.', '08:02', '—', 'ok'], ['KP', 'Kévin P.', '07:55', '12:01', 'ok'], ['IG', 'Inès G.', '—', '—', 'warn']].map(([i, n, a, d, st]) => `<div class="mk-r"><span class="mk-av">${i}</span><span class="mk-n">${n}</span><span class="mk-t">${a}</span><span class="mk-t">${d}</span><span class="pill ${st}">${st === 'ok' ? 'pointé' : 'oubli ?'}</span></div>`).join('')}
+      <div class="mk-bar"><span style="width:72%"></span></div><small class="muted">Heures de la semaine : 128 h sur 175 h prévues</small></div>`)}
+  ${feat('', 'Documents', 'Un coffre-fort pour chaque salarié', 'Déposez les bulletins et les contrats en une fois : ZotRH les range, les renomme et prévient chaque salarié. Signature et accusé de lecture inclus.',
+    ['Import en masse par glisser-déposer', 'Bulletins renommés « Paie juillet 2026 » automatiquement', 'Signature électronique avec preuve', 'Chaque salarié ne voit que ses documents'],
+    `<div class="mk">${[['Paie juillet 2026', 'Bulletin de paie', 'lu'], ['Contrat de travail', 'Contrat', 'signé'], ['Attestation mutuelle', 'Mutuelle', 'nouveau']].map(([t, k, st]) => `<div class="mk-doc"><span class="mk-file"></span><span><strong>${t}</strong><small>${k}</small></span><span class="pill ${st === 'nouveau' ? 'warn' : 'ok'}">${st}</span><span class="mk-dots">⋯</span></div>`).join('')}</div>`, true)}
+  ${feat('', 'Paie', 'La paie préparée, sans mauvaise surprise', 'Absences, primes et variables du mois sont rassemblées pour vous. Les bulletins, la DSN et les virements suivent, avec les règles de La Réunion déjà en place.',
+    ['Variables de paie prêtes pour votre gestionnaire', 'DSN mensuelle et signalements de fin de contrat', 'Tous les salaires virés en une seule fois', 'Simulateur de coût d\'embauche'],
+    `<div class="mk"><div class="mk-h"><strong>Paie de juillet</strong><span class="pill ok">prête</span></div>
+      ${[['Salaires bruts', '48 320 €'], ['Allègements LODEOM', '− 6 140 €'], ['Net à payer', '37 905 €']].map(([a, b]) => `<div class="mk-kv"><span>${a}</span><strong>${b}</strong></div>`).join('')}
+      <div class="mk-steps"><span class="on">Variables</span><span class="on">Bulletins</span><span class="on">DSN</span><span>Virements</span></div></div>`)}
+
+  <section class="lp-run" id="lp-run"><div class="lp-in">
+    <span class="lp-badge">Fait à La Réunion</span><h2>Pensé pour les structures réunionnaises</h2>
+    <div class="lp-cards">${[['Règles locales', 'Heure de La Réunion, 20 décembre férié, alerte cyclonique dans l\'application.'], ['Allègements DOM', 'LODEOM vérifiée salarié par salarié, avec les mises à jour légales.'], ['Conventions collectives', 'Grilles de salaires et règles de votre convention, prêtes à l\'emploi.'], ['Vos données protégées', 'Chiffrement, double authentification, export RGPD pour chaque salarié.']].map(([a, b]) => `<div class="lp-card"><strong>${a}</strong><p>${b}</p></div>`).join('')}</div>
+  </div></section>
+
+  <section class="lp-faq" id="lp-faq"><div class="lp-in lp-narrow">
+    <h2>Questions / réponses</h2>
+    ${[['Je débute en RH : est-ce fait pour moi ?', 'Oui. Chaque écran a un mode d\'emploi en quelques étapes, et l\'espace Apprendre explique les notions de paie et de droit du travail avec des mots simples.'],
+      ['Comment mes salariés accèdent-ils à leur espace ?', 'Vous les invitez depuis « Salariés » : chacun reçoit un lien par e-mail et choisit lui-même son mot de passe. Personne d\'autre ne le connaît.'],
+      ['Mes données sont-elles en sécurité ?', 'Les documents et les informations sensibles sont chiffrés. Les administrateurs se connectent avec une double authentification, et chaque salarié ne voit que ce qui le concerne.'],
+      ['Faut-il installer quelque chose ?', 'Non. ZotRH s\'ouvre dans le navigateur, sur ordinateur comme sur téléphone, et peut s\'ajouter à l\'écran d\'accueil comme une application.']].map(([q, a]) => `<details class="lp-q"><summary>${q}</summary><p>${a}</p></details>`).join('')}
+  </div></section>
+
+  <section class="lp-cta"><div class="lp-in">
+    <h2>Prêt à simplifier votre RH ?</h2><p>Connectez-vous à votre espace, ou créez celui de votre structure.</p>
+    <div class="lp-cta-b"><button type="button" class="lp-btn light" data-goto="lp-login">Se connecter</button><a class="lp-btn outline" href="#/inscription" data-signup>Créer mon espace</a></div>
+  </div></section>
+  <footer class="lp-foot"><div class="lp-in"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div><small>Logiciel RH et paie pour les débutants · La Réunion</small></div></footer>
   </div>`;
+  v.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => {
+    const t = document.getElementById(b.dataset.goto); t?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (b.dataset.goto === 'lp-login') setTimeout(() => t?.querySelector('input')?.focus({ preventScroll: true }), 450);
+  }));
   api('GET', '/api/config').then((c) => {
     if (c.signup) return;
-    v.querySelector('a[href="#/inscription"]')?.parentElement.remove();
+    v.querySelectorAll('[data-signup]').forEach((x) => x.remove());
     if (signup) $('#f').outerHTML = '<p>La création d\'un nouvel espace est fermée sur ce serveur. Demandez un accès à votre service RH.</p><p class="small"><a href="#/connexion">Se connecter</a></p>';
   }).catch(() => {});
   onSubmit($('#f'), async (d) => {
