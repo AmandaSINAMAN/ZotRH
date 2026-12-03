@@ -1369,9 +1369,11 @@ async function viewVault(v) {
     box.innerHTML = `<div class="vsplit">
       <aside class="vlist"><input type="search" id="vsq" placeholder="Rechercher un salarié…" autocomplete="off">
         ${sites.length > 1 ? `<select id="vss"><option value="">Tous les sites</option>${sites.map(([id, n]) => `<option value="${id}">${esc(n || '')}</option>`).join('')}</select>` : ''}
-        <div class="vemps">${active.map((x) => { const st = stats(x.id); return `<button type="button" class="vemp ${x.id === VAULT_EMP ? 'on' : ''}" data-ve="${x.id}" data-site="${x.site_id || ''}" data-n="${esc(`${x.last_name} ${x.first_name}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase())}">
+        <div class="vemps">${(() => { const one = (x) => { const st = stats(x.id); return `<button type="button" class="vemp ${x.id === VAULT_EMP ? 'on' : ''}" data-ve="${x.id}" data-site="${x.site_id || ''}" data-n="${esc(`${x.last_name} ${x.first_name}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase())}">
           ${avatar(`${x.first_name} ${x.last_name}`, null, x.id)}<span><strong>${pn(x)}</strong><small class="muted">${esc(x.job_title || '')}${x.active ? '' : ' · sorti(e)'}</small></span>
-          <span class="vcount">${st.todo ? `<span class="pill bad" title="à signer ou à lire">${st.todo}</span>` : ''}<small class="muted">${st.n}</small></span></button>`; }).join('') || '<p class="muted small">Aucun salarié.</p>'}</div></aside>
+          <span class="vcount">${st.todo ? `<span class="pill bad" title="à signer ou à lire">${st.todo}</span>` : ''}<small class="muted">${st.n}</small></span></button>`; };
+          const grp = [['Salariés en poste', active.filter((x) => x.active && x.contract_type !== 'STAGE')], ['Stagiaires', active.filter((x) => x.contract_type === 'STAGE')], ['Anciens salariés', active.filter((x) => !x.active && x.contract_type !== 'STAGE')]].filter(([, l]) => l.length);
+          return grp.map(([t, l]) => `<div class="vgrp"><small class="vgrp-t">${t} (${l.length})</small>${l.map(one).join('')}</div>`).join('') || '<p class="muted small">Aucun salarié.</p>'; })()}</div></aside>
       <section class="vdetail">${e ? `<div class="vhead">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<div><h2 style="margin:0">${pn(e)}</h2>
           <small class="muted">${esc([e.job_title, e.site_name, CONTRACTS[e.contract_type]].filter(Boolean).join(' · '))}</small></div>
           <span class="vkpis"><span><strong>${docs.length}</strong><small>documents</small></span><span><strong>${docs.filter((d) => d.action && !d.action_done_at).length}</strong><small>en attente</small></span><span><strong>${docs.filter((d) => d.action === 'sign' && d.action_done_at).length}</strong><small>signés</small></span></span></div>
@@ -1386,6 +1388,7 @@ async function viewVault(v) {
     const filt = () => {
       const w = ($('#vsq').value || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/\s+/).filter(Boolean), site = $('#vss')?.value || '';
       box.querySelectorAll('.vemp').forEach((b) => { b.hidden = !w.every((x) => b.dataset.n.includes(x)) || (site && b.dataset.site !== site); });
+      box.querySelectorAll('.vgrp').forEach((g) => { g.hidden = ![...g.querySelectorAll('.vemp')].some((b) => !b.hidden); });
     };
     $('#vsq').value = VAULT_EMP_Q; $('#vsq').addEventListener('input', () => { VAULT_EMP_Q = $('#vsq').value; filt(); }); $('#vss')?.addEventListener('change', filt); filt();
     box.querySelectorAll('[data-ve]').forEach((b) => b.addEventListener('click', () => { VAULT_EMP = Number(b.dataset.ve); renderSalaries(all, emps); }));
@@ -3395,9 +3398,27 @@ async function bulkImportPanel(box, onDone) {
     <details class="small" id="bjour"><summary><strong>Journal des imports</strong> <small class="muted">ce qui a été rangé, ignoré ou refusé, fichier par fichier</small></summary><div id="bjbox"><p class="muted">Chargement…</p></div></details>
     <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
   const results = [];
+  let empList = emps;
   const render = () => {
-    const ok = results.filter((r) => r.stored), dup = results.filter((r) => r.duplicate), ko = results.filter((r) => !r.stored && !r.duplicate);
+    const ok = results.filter((r) => r.stored), dup = results.filter((r) => r.duplicate), ko0 = results.filter((r) => !r.stored && !r.duplicate);
+    // Fichiers d'une même personne sans fiche (stagiaire, ancien salarié…) : regroupés par dossier
+    const groups = new Map();
+    for (const r of ko0.filter((x) => x.person)) {
+      const k = `${(r.path || '').split('/').slice(0, r.person_depth + 1).join('/')}`;
+      if (!groups.has(k)) groups.set(k, { key: k, name: r.person, first: r.person_first, last: r.person_last, depth: r.person_depth, files: [] });
+      groups.get(k).files.push(r);
+    }
+    const ko = ko0.filter((r) => !r.person);
+    const gl = [...groups.values()];
     box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span><span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
+      ${gl.length ? `<h3>Personnes sans fiche (${gl.length})</h3><p class="small muted">Stagiaires, anciens salariés… : ZotRH a reconnu un dossier au nom d'une personne qui n'a pas encore de fiche. Créez-la (elle n'entre pas dans l'effectif si elle est partie, et les stagiaires n'y comptent jamais), ou rattachez à une fiche existante : tous ses fichiers sont rangés d'un coup, avec leurs sous-dossiers.</p>
+        ${gl.map((g, gi) => `<div class="card imp-person"><div class="row" style="justify-content:space-between"><div><strong>${esc(g.name)}</strong> <span class="pill">${g.files.length} fichier(s)</span><small class="muted" style="display:block">${esc(g.key)}</small></div></div>
+          <form class="grid ipf" data-g="${gi}"><label>Prénom<input name="first_name" value="${esc(g.first || '')}" required></label><label>Nom<input name="last_name" value="${esc(g.last || '')}" required></label>
+            <label>C'est<select name="statut"><option value="stagiaire_fini" ${/stag/i.test(g.key) ? 'selected' : ''}>Un(e) stagiaire (stage terminé)</option><option value="stagiaire">Un(e) stagiaire (stage en cours)</option><option value="ancien" ${/stag/i.test(g.key) ? '' : 'selected'}>Un(e) ancien(ne) salarié(e)</option><option value="actuel">Un(e) salarié(e) en poste</option></select></label>
+            <label>Début (facultatif si parti)<input type="date" name="start_date" data-allow-empty="1"></label><label>Fin / départ (facultatif)<input type="date" name="end_date" data-allow-empty="1"></label>
+            <div><button type="submit" class="small">Créer la fiche et ranger</button></div></form>
+          <div class="row small" style="margin-top:6px">ou rattacher à <select data-gemp="${gi}" style="width:auto"><option value="">— fiche existante —</option>${empList.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('')}</select><button type="button" class="ghost small" data-ggo="${gi}">Ranger ses ${g.files.length} fichiers</button></div>
+          ${g.files.some((r) => !r.file) ? '<p class="small muted">Fichiers lus dans un ZIP : après avoir créé la fiche, importez de nouveau le ZIP, ils seront reconnus automatiquement.</p>' : ''}</div>`).join('')}` : ''}
       ${ko.length ? `<h3>À rattacher</h3>${ko.map((r) => `<div class="absent"><span>${esc(r.path || r.filename)}<small class="muted" style="display:block">${esc(r.reason || '')}</small></span>
         ${r.zipped && !r.file ? '<small class="muted">dans un ZIP : renommez le dossier comme la fiche du salarié, ou importez le fichier seul</small>' : ''}${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié —</option>${opts}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
       <details ${ok.length < 40 ? 'open' : ''}><summary><strong>Rangés</strong></summary><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Salarié</th><th>Type</th><th>Dossier</th><th>Fiche complétée</th></tr></thead><tbody>
@@ -3407,10 +3428,28 @@ async function bulkImportPanel(box, onDone) {
       if (!emp) { toast('Choisissez le salarié'); return; }
       Object.assign(r, await send(r.file, r.path, emp)); render();
     }));
+    const rangeGroup = async (g, empId) => {
+      const files = g.files.filter((r) => r.file);
+      let n = 0;
+      for (const r of files) { Object.assign(r, await send(r.file, r.path, empId, g.depth)); if (r.stored || r.duplicate) delete r.person; n++; box.querySelector('#bprog').innerHTML = `<p class="small">Rangement : ${n} / ${files.length}</p>`; }
+      box.querySelector('#bprog').innerHTML = '';
+      render();
+    };
+    box.querySelectorAll('.ipf').forEach((f) => onSubmit(f, async (d) => {
+      const g = gl[Number(f.dataset.g)];
+      const e = await api('POST', '/api/import/fiche', d);
+      empList = [...empList, e]; toast(`Fiche de ${e.first_name} ${e.last_name} créée`);
+      await rangeGroup(g, e.id);
+    }));
+    box.querySelectorAll('[data-ggo]').forEach((b) => b.addEventListener('click', async () => {
+      const g = gl[Number(b.dataset.ggo)], emp = box.querySelector(`[data-gemp="${b.dataset.ggo}"]`).value;
+      if (!emp) { toast('Choisissez la fiche'); return; }
+      await rangeGroup(g, emp);
+    }));
   };
   const batch = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} ${Math.random().toString(36).slice(2, 6)}`;
-  const send = async (f, path, empId) => {
-    const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId);
+  const send = async (f, path, empId, depth) => {
+    const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId); if (depth !== undefined) qs.set('depth', depth);
     try {
       // Coupure réseau ou serveur occupé : jusqu'à 3 nouvelles tentatives avant de signaler le fichier
       for (let attempt = 0; ; attempt++) {
@@ -4135,7 +4174,7 @@ function accessPanel(box, emps) {
     <p class="small muted">${list.filter((e) => e.has_account).length} espace(s) créé(s) · ${list.filter((e) => e.invited && !e.has_account).length} invitation(s) en attente · ${list.filter((e) => !e.invited && !e.has_account).length} pas encore invité(s)</p>
     <div class="table-wrap"><table id="acctab"><thead><tr><th>Salarié</th><th>Espace salarié</th><th>Inviter</th></tr></thead><tbody>
     ${list.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''}`)}" data-status="${e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite'}"><td><strong>${pn(e)}</strong>${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}<small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${mine(e) ? '<span class="pill ok">votre compte d\'administration</span>' : state(e)}</td>
-      <td style="white-space:normal">${mine(e) ? '<p class="small" style="margin:0">C\'est votre fiche, reliée à votre compte d\'administration. Pour avoir aussi votre espace salarié avec votre adresse personnelle :</p><button type="button" class="small" data-sep="1">Créer mon compte salarié personnel</button><div class="acres"></div>' : e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (facultatif)" style="width:200px;margin:0">
+      <td style="white-space:normal">${mine(e) ? '<p class="small" style="margin:0">C\'est votre fiche, reliée à votre compte d\'administration. Pour avoir aussi votre espace salarié avec votre adresse personnelle :</p><button type="button" class="small" data-sep="1">Créer mon compte salarié personnel</button><div class="acres"></div>' : e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (envoi automatique)" style="width:200px;margin:0">
         <select name="role" style="width:auto;margin:0"><option value="employee">Salarié</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select>
         <button type="submit" class="small">${e.invited ? 'Nouveau lien' : 'Créer le lien'}</button></form><div class="acres"></div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
     <button type="button" class="ghost" id="accx">Fermer</button></div>`;
@@ -4156,11 +4195,14 @@ function accessPanel(box, emps) {
     const r = await api('POST', `/api/employees/${f.dataset.id}/invite`, d);
     const msg = `Bonjour ${r.first_name}, voici le lien pour créer votre espace ZotRH (valable ${r.expires_days} jours) : ${r.url}`;
     const out = f.nextElementSibling;
-    out.innerHTML = `<div class="calurl"><input readonly value="${esc(r.url)}"><button type="button" class="small">Copier</button></div>
+    out.innerHTML = `${r.emailed ? `<div class="alert ok small">Invitation envoyée par e-mail à <strong>${esc(r.email)}</strong>.</div>` : r.email_error ? `<div class="alert medium small">E-mail non envoyé : ${esc(r.email_error)}</div>` : ''}
+      <form class="row ivmail" style="margin:4px 0"><input type="email" name="email" required placeholder="Adresse e-mail du salarié" value="${esc(r.email || '')}" style="width:220px;margin:0"><button type="submit" class="small">${r.emailed ? 'Renvoyer par e-mail' : 'Envoyer par e-mail'}</button></form>
+      <div class="calurl"><input readonly value="${esc(r.url)}"><button type="button" class="small">Copier</button></div>
       <div class="row small"><a href="mailto:${encodeURIComponent(r.email || '')}?subject=${encodeURIComponent('Votre espace ZotRH')}&body=${encodeURIComponent(msg)}">E-mail</a>
       <a href="sms:?&body=${encodeURIComponent(msg)}">SMS</a><a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a></div>`;
-    out.querySelector('button').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { out.querySelector('input').select(); } });
-    toast('Lien d\'invitation créé');
+    out.querySelector('.calurl button').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { out.querySelector('.calurl input').select(); } });
+    onSubmit(out.querySelector('.ivmail'), async (m) => { const x = await api('POST', `/api/employees/${f.dataset.id}/invite/email`, { email: m.email, url: r.url }); toast(`Invitation envoyée à ${x.email}`); });
+    toast(r.emailed ? `Invitation envoyée par e-mail à ${r.email}` : 'Lien d\'invitation créé');
   }));
 }
 

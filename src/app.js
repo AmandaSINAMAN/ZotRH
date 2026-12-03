@@ -648,6 +648,25 @@ function createApp(db, opts = {}) {
    } catch (err) { next(err); }
   });
 
+  // Envoi (ou renvoi) par e-mail d'un lien d'invitation déjà créé : le lien doit correspondre à une invitation en cours de ce salarié
+  app.post('/api/employees/:id/invite/email', auth, role('admin'), async (req, res, next) => {
+   try {
+    const e = ownEmployee(req, req.params.id);
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Adresse e-mail invalide');
+    const t = (/[?&]invitation=([A-Za-z0-9_-]+)/.exec(String((req.body || {}).url || '')) || [])[1];
+    const inv = t && q.get('SELECT * FROM invitations WHERE token_hash = ? AND employee_id = ? AND used_at IS NULL AND expires_at > ?', sha256(Buffer.from(t)), e.id, new Date().toISOString());
+    if (!inv) throw bad('Lien expiré ou déjà utilisé : créez un nouveau lien');
+    if (!mail.cfgOf(req.user.company_id).enabled) throw bad('Les e-mails ne sont pas activés (Paramètres › E-mails) : utilisez « Copier » ou SMS / WhatsApp');
+    const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+    const sent = await mail.send(req.user.company_id, { to: email, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, subject: 'Votre espace salarié ZotRH', title: `Bienvenue ${e.first_name} !`,
+      lines: ['Votre employeur vous invite à créer votre espace salarié ZotRH : planning, badgeage, congés, coffre-fort de vos documents.', 'Vous choisirez vous-même votre mot de passe.'], url: `${origin}/?invitation=${t}`, button: 'Créer mon espace', category: 'invitation' });
+    if (!sent.ok) throw bad(`E-mail non envoyé : ${sent.error || 'erreur inconnue'}`);
+    audit(req, 'invitation.email', { employee_id: e.id });
+    res.json({ ok: true, email });
+   } catch (err) { next(err); }
+  });
+
   // Comptes séparés : l'administrateur (compte pro) crée son compte salarié personnel, avec une adresse que personne ne verra
   app.post('/api/me/separate', auth, role('admin', 'manager'), (req, res) => {
     if (!req.user.employee_id) throw bad('Votre compte n\'est rattaché à aucune fiche salarié');

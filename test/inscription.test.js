@@ -93,3 +93,19 @@ test('prénom et nom inversés : repérage, proposition et correction ; ancien c
   const p = (await call('GET', `/api/employees/${b.id}/perso`)).data;
   assert.equal(p.phone, '0692 12 34 56'); assert.equal(p.email, 'lea.h@gmail.com'); assert.equal(p.note, '');
 });
+
+test("invitation : envoi par e-mail d'un lien déjà créé (lien vérifié, e-mails requis)", async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
+  const inv = (await call('POST', `/api/employees/${e.id}/invite`, {})).data;
+  const bad = await call('POST', `/api/employees/${e.id}/invite/email`, { email: 'lea@exemple.re', url: 'https://x/?invitation=faux' });
+  assert.equal(bad.status, 400); assert.match(bad.data.error, /expiré/);
+  const off = await call('POST', `/api/employees/${e.id}/invite/email`, { email: 'lea@exemple.re', url: inv.url });
+  assert.equal(off.status, 400); assert.match(off.data.error, /activés/);
+});

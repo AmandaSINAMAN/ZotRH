@@ -358,6 +358,17 @@ function register(app, ctx) {
     if (ext && BLOCKED.includes(ext)) return null;
     return 'application/octet-stream';
   }
+  // Mots des dossiers de classement (jamais un nom de personne)
+  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations'.split(' '));
+  /** Dossier du chemin qui ressemble à « Prénom NOM » : 2 à 4 mots, sans chiffre, pas un dossier de classement. */
+  function personDir(dirs) {
+    for (let i = dirs.length - 1; i >= 0; i--) {
+      const raw = dirs[i].replace(/[_.]+/g, ' ').trim(), words = key(raw).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean);
+      if (words.length < 2 || words.length > 4 || /\d/.test(raw) || words.some((w) => GENERIC.has(w)) || words.some((w) => w.length < 2)) continue;
+      return { depth: i, name: raw, ...splitName(raw) };
+    }
+    return null;
+  }
   /** Salarié reconnu dans un texte (nom de dossier ou de fichier). */
   function matchEmployee(emps, text) {
     const words = new Set(norm(text).split(' ').filter(Boolean));
@@ -411,10 +422,20 @@ function register(app, ctx) {
       const dirs = relPath.split('/').slice(0, -1);
       let found = opts.employee_id ? { emp: ownEmployee(req, opts.employee_id), method: 'choisi' } : null;
       let depth = -1;
+      // Salarié choisi à la main : ses sous-dossiers sont ceux sous le dossier qui porte son nom (ou le dossier indiqué)
+      if (found) {
+        for (let i = dirs.length - 1; i >= 0 && depth < 0; i--) if (matchEmployee([found.emp], dirs[i].replace(/[_\-.]+/g, ' '))) depth = i;
+        if (depth < 0 && opts.depth !== undefined && opts.depth !== '' && Number(opts.depth) >= -1) depth = Math.min(dirs.length - 1, Number(opts.depth));
+        if (depth < 0 && opts.depth === undefined) depth = dirs.length - 1; // fichier rangé seul : pas de dossiers de classement repris
+      }
       for (let i = dirs.length - 1; !found && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
       if (!found) found = matchEmployee(emps, clean);
-      if (!found) return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.' });
+      if (!found) {
+        // Dossier qui ressemble à une personne (« Quentin HIVANOHE ») : proposé pour créer la fiche (stagiaire, ancien salarié…)
+        const g = personDir(dirs);
+        return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
+      }
       const emp = found.emp;
       const hash = sha(buf);
       const dup = q.get('SELECT id, title FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, hash);
@@ -508,6 +529,29 @@ function register(app, ctx) {
     res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
 
+  /** Fiche créée depuis l'import : stagiaire (en cours ou terminé), ancien salarié, salarié actuel. */
+  app.post('/api/import/fiche', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    const first = capFirst(String(b.first_name || '').trim().slice(0, 60)), last = String(b.last_name || '').trim().slice(0, 60).toUpperCase();
+    if (!first || !last) throw bad('Prénom et nom obligatoires');
+    const STATUTS = { stagiaire: ['STAGE', 1], stagiaire_fini: ['STAGE', 0], ancien: ['CDI', 0], actuel: ['CDI', 1] };
+    const st = STATUTS[b.statut]; if (!st) throw bad('Statut inconnu');
+    const d = (x) => (/^\d{4}-\d{2}-\d{2}$/.test(String(x || '')) ? String(x) : null);
+    const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+    let start = d(b.start_date), end = d(b.end_date);
+    if (st[1] && !start) throw bad("Date d'entrée (ou de début de stage) obligatoire pour une personne en poste");
+    if (!st[1]) { end = end || today; start = start || end; }
+    if (start && end && end < start) throw bad('La date de fin est avant la date de début');
+    const ct = ['CDI', 'CDD', 'APPRENTISSAGE', 'STAGE'].includes(b.contract_type) ? b.contract_type : st[0];
+    const dup = q.get('SELECT id FROM employees WHERE company_id = ? AND lower(first_name) = lower(?) AND lower(last_name) = lower(?)', req.user.company_id, first, last);
+    if (dup) throw bad('Une fiche existe déjà à ce nom : choisissez-la dans la liste');
+    const r = q.run(`INSERT INTO employees (company_id, first_name, last_name, start_date, end_date, contract_type, job_title, active, exit_date, exit_reason)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, first, last, start, ct === 'CDI' ? null : end, ct, String(b.job_title || '').trim().slice(0, 120) || (ct === 'STAGE' ? 'Stagiaire' : null),
+    st[1], st[1] ? null : end, st[1] ? null : 'Reprise des archives (import des dossiers)');
+    audit(req, 'import.fiche', { employee_id: Number(r.lastInsertRowid), statut: b.statut });
+    res.status(201).json({ id: Number(r.lastInsertRowid), first_name: first, last_name: last, active: st[1], exit_date: st[1] ? null : end, contract_type: ct });
+  });
+
   app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {
     try {
       const buf = req.body;
@@ -515,7 +559,7 @@ function register(app, ctx) {
       const filename = String(req.query.filename || '').normalize('NFC').slice(0, 250) || 'document';
       const relPath = String(req.query.path || '').normalize('NFC').replace(/\\/g, '/').slice(0, 1000);
       const batch = String(req.query.batch || '').slice(0, 40) || new Date().toISOString().slice(0, 16);
-      const opts = { employee_id: req.query.employee_id, kind: req.query.kind };
+      const opts = { employee_id: req.query.employee_id, kind: req.query.kind, depth: req.query.depth };
       // Archive ZIP : chaque fichier est traité comme s'il était dans un dossier
       if (buf[0] === 0x50 && buf[1] === 0x4b && /\.zip$/i.test(filename)) {
         let zip; try { zip = await JSZip.loadAsync(buf, { decodeFileName: zipName }); } catch { throw bad('Archive ZIP illisible'); }

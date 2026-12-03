@@ -1005,3 +1005,6 @@ body.noscroll { overflow: hidden; }
 .repart { display: grid; grid-template-columns: minmax(90px, 1fr) 2fr auto; gap: 10px; align-items: center; padding: 4px 0; font-size: 14px; }
 .rbar { background: var(--bg, #f4f1ee); border-radius: 4px; height: 10px; overflow: hidden; }
 .rbar i { display: block; height: 100%; background: var(--chart); border-radius: 0 4px 4px 0; }
+.vgrp-t { display: block; margin: 12px 4px 4px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-size: 11px; }
+.vgrp:first-child .vgrp-t { margin-top: 4px; }
+.imp-person { padding: 14px 16px; margin: 8px 0; }
