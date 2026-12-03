@@ -1,5 +1,6 @@
 'use strict';
 process.env.ZOTRH_DATA_KEY = '4'.repeat(64);
+process.env.ZOTRH_VAULT = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'zotrh-compta-'));
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
@@ -47,4 +48,14 @@ test('documents pour le comptable : livre de paie, cotisations, écritures, comp
   assert.equal((await call('PUT', '/api/compta/comptes', { salaires: 'x y' })).status, 400);
   await call('PUT', '/api/compta/comptes', { salaires: '6411' });
   assert.match(await (await call('GET', '/api/compta/2026-11/ecritures.csv')).text(), /"6411"/);
+  // Format FEC : bulletins validés uniquement, écriture équilibrée
+  assert.equal((await call('GET', '/api/compta/fec?from=2026-11&to=2026-11')).status, 404, 'aucun bulletin validé');
+  await call('PUT', '/api/paie/settings', { payroll_live: true });
+  await call('POST', '/api/paie/2026-11/validate');
+  const fec = await call('GET', '/api/compta/fec?from=2026-01&to=2026-12');
+  assert.equal(fec.status, 200);
+  assert.equal(fec.headers.get('x-balanced'), 'true');
+  const lines = (await fec.text()).trim().split('\r\n');
+  assert.equal(lines[0].split('\t').length, 18);
+  assert.match(lines[1], /^PAIE\tJournal de paie\tPAIE202611\t20261130\t6411\t/);
 });

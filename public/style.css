@@ -1578,3 +1578,4 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .fb-story { gap: 6px; }
 .fb-story p { font-size: clamp(.76rem, 1.12vw, .9rem) !important; line-height: 1.42 !important; }
 .fb-story h3 { margin: 6px 0 1px !important; }
+.fb-book.two .fb-l:has(+ .fb-r:empty) { border-radius: 6px 14px 14px 6px; }

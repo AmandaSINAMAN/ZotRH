@@ -358,7 +358,7 @@ function createApp(db, opts = {}) {
       posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), payroll_mode: c.payroll_mode || 'zotrh', proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
-      out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic;
+      out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic; out.dual_approval = Boolean(c.dual_approval);
       out.bank_provider_id = c.bank_provider_id; out.bank_provider_name = c.bank_provider_name; out.bank_connect_available = bridge.configured();
     }
     return out;
@@ -1379,17 +1379,83 @@ function createApp(db, opts = {}) {
   }
   app.get('/api/payroll/:period/controle', auth, role('admin'), (req, res) => {
     if (!isPeriod(req.params.period)) throw bad('Période invalide');
-    res.json(transferChecks(req.user.company_id, req.params.period));
+    res.json({ ...transferChecks(req.user.company_id, req.params.period), dual: dualState(req.user.company_id, req.params.period), me: req.user.id });
   });
-  /** Avant tout ordre de virement : mot de passe ressaisi, RIB modifiés confirmés, points signalés relus. */
-  function guardTransfer(req, period) {
+  /** Empreinte de l'ordre : salariés, montants et IBAN. Toute modification après validation l'invalide. */
+  function transferSnapshot(companyId, period) {
+    const rows = q.all(`SELECT e.id, e.iban_enc, p.net_cents FROM payroll_nets p JOIN employees e ON e.id = p.employee_id
+      WHERE p.company_id = ? AND p.period = ? AND p.net_cents > 0 ORDER BY e.id`, companyId, period);
+    return require('node:crypto').createHash('sha256').update(JSON.stringify(rows.map((r) => [r.id, r.net_cents, r.iban_enc ? decrypt(r.iban_enc) : null]))).digest('hex');
+  }
+  const userName = (id) => { const u = q.get('SELECT u.email, u.display_name, e.first_name, e.last_name FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', id); return u ? (u.first_name ? `${u.first_name} ${u.last_name}` : u.display_name || u.email) : 'un administrateur'; };
+  function dualState(companyId, period) {
+    const c = q.get('SELECT dual_approval FROM companies WHERE id = ?', companyId);
+    const r = q.get("SELECT * FROM transfer_approvals WHERE company_id = ? AND period = ? AND status IN ('pending','approved') ORDER BY id DESC LIMIT 1", companyId, period);
+    const snap = transferSnapshot(companyId, period);
+    return { enabled: Boolean(c.dual_approval), admins: adminsOf(companyId).length,
+      request: r ? { id: r.id, status: r.status, count: r.count, total_cents: r.total_cents, requested_by: r.requested_by, requested_by_name: userName(r.requested_by), requested_at: r.requested_at,
+        decided_by_name: r.decided_by ? userName(r.decided_by) : null, decided_at: r.decided_at, stale: r.snapshot !== snap } : null };
+  }
+  /** Avant tout ordre de virement : mot de passe ressaisi, RIB modifiés confirmés, points signalés relus, double validation si activée. */
+  function guardTransfer(req, period, { approval = false } = {}) {
     const b = req.body || {};
     if (!verifyPassword(String(b.password || ''), req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect : il est demandé avant chaque virement');
     const ck = transferChecks(req.user.company_id, period);
     if (ck.to_confirm.length) throw bad(`RIB modifié récemment, à confirmer auprès du salarié avant de payer : ${ck.to_confirm.map((x) => x.name).join(', ')}`);
     if (ck.warnings && b.reviewed !== true) throw bad('Des points sont signalés dans le contrôle avant virement : relisez-les et cochez la case de vérification');
+    if (!approval) {
+      const d = dualState(req.user.company_id, period);
+      if (d.enabled) {
+        if (!d.request || d.request.status !== 'approved') throw bad('Double validation activée : le virement doit d\'abord être validé par un second administrateur');
+        if (d.request.stale) throw bad('Les montants ou les RIB ont changé depuis la validation : demandez une nouvelle validation');
+      }
+    }
     return ck;
   }
+  app.put('/api/payroll-dual', auth, role('admin'), (req, res) => {
+    const b = req.body || {};
+    if (!verifyPassword(String(b.password || ''), req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
+    const on = Boolean(b.enabled);
+    if (on && adminsOf(req.user.company_id).length < 2) throw bad('Il faut au moins deux administrateurs pour activer la double validation');
+    q.run('UPDATE companies SET dual_approval = ? WHERE id = ?', on ? 1 : 0, req.user.company_id);
+    audit(req, 'payroll.dual', { enabled: on });
+    for (const to of adminEmails(req.user.company_id)) {
+      mail.send(req.user.company_id, { to, subject: `Double validation des virements ${on ? 'activée' : 'désactivée'}`, title: `Double validation des virements ${on ? 'activée' : 'désactivée'}`, category: 'securite', force: true,
+        lines: [`La double validation des virements a été ${on ? 'activée' : 'désactivée'} par ${whoIs(req)}, le ${nowRe()}.`, on ? 'Chaque virement des salaires devra désormais être validé par un second administrateur.' : 'Si vous n\'êtes pas au courant, vérifiez sans attendre.'] }).catch(() => {});
+    }
+    res.json({ enabled: on });
+  });
+  app.post('/api/payroll/:period/approval', auth, role('admin'), (req, res) => {
+    const period = req.params.period;
+    if (!isPeriod(period)) throw bad('Période invalide');
+    const ck = guardTransfer(req, period, { approval: true });
+    if (!ck.count) throw bad('Aucun net à payer enregistré pour ce mois');
+    q.run("UPDATE transfer_approvals SET status = 'cancelled' WHERE company_id = ? AND period = ? AND status IN ('pending','approved')", req.user.company_id, period);
+    const r = q.run('INSERT INTO transfer_approvals (company_id, period, snapshot, count, total_cents, requested_by) VALUES (?,?,?,?,?,?)',
+      req.user.company_id, period, transferSnapshot(req.user.company_id, period), ck.count, ck.total_cents, req.user.id);
+    audit(req, 'payroll.approval_request', { period, count: ck.count, total_cents: ck.total_cents });
+    const me = q.get('SELECT email FROM users WHERE id = ?', req.user.id)?.email?.toLowerCase();
+    for (const to of adminEmails(req.user.company_id).filter((x) => x !== me)) {
+      mail.send(req.user.company_id, { to, subject: `Virement des salaires ${period} à valider`, title: 'Un virement attend votre validation', category: 'securite', force: true,
+        lines: [`${whoIs(req)} a préparé le virement des salaires de ${period} : ${ck.count} salarié(s), total ${(ck.total_cents / 100).toFixed(2).replace('.', ',')} €.`, 'Connectez-vous à ZotRH (Paie › Virements) pour le vérifier et le valider.'] }).catch(() => {});
+    }
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+  app.post('/api/payroll/:period/approval/:id/:decision', auth, role('admin'), (req, res) => {
+    const { period, id, decision } = req.params;
+    if (!['approve', 'reject'].includes(decision)) throw bad('Décision inconnue');
+    if (!verifyPassword(String((req.body || {}).password || ''), req.user.password_hash)) throw new HttpError(401, 'Mot de passe incorrect');
+    const r = q.get("SELECT * FROM transfer_approvals WHERE id = ? AND company_id = ? AND period = ? AND status = 'pending'", Number(id), req.user.company_id, period);
+    if (!r) throw bad('Demande de validation introuvable ou déjà traitée');
+    if (r.requested_by === req.user.id) throw new HttpError(403, 'La validation doit être faite par un autre administrateur que celui qui a préparé le virement');
+    if (decision === 'approve' && r.snapshot !== transferSnapshot(req.user.company_id, period)) throw bad('Les montants ou les RIB ont changé depuis la préparation : une nouvelle demande est nécessaire');
+    q.run("UPDATE transfer_approvals SET status = ?, decided_by = ?, decided_at = datetime('now') WHERE id = ?", decision === 'approve' ? 'approved' : 'cancelled', req.user.id, r.id);
+    audit(req, `payroll.approval_${decision}`, { period, id: r.id });
+    const asker = q.get('SELECT email FROM users WHERE id = ?', r.requested_by)?.email;
+    if (asker) mail.send(req.user.company_id, { to: asker, subject: `Virement ${period} ${decision === 'approve' ? 'validé' : 'refusé'}`, title: `Virement ${decision === 'approve' ? 'validé' : 'refusé'}`, category: 'securite', force: true,
+      lines: [`${whoIs(req)} a ${decision === 'approve' ? 'validé' : 'refusé'} le virement des salaires de ${period}.`, decision === 'approve' ? 'Vous pouvez maintenant le payer depuis Paie › Virements.' : 'Vérifiez les montants avec lui avant de refaire une demande.'] }).catch(() => {});
+    res.json({ ok: true });
+  });
   function transferMail(req, what, ck, period) {
     for (const to of adminEmails(req.user.company_id)) {
       mail.send(req.user.company_id, { to, subject: `Virement des salaires ${period} préparé`, title: 'Virement des salaires préparé', category: 'securite', force: true,

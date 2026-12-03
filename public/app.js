@@ -5511,6 +5511,9 @@ async function viewPaie(v) {
       <div class="row"><button type="button" class="ghost" data-cpt="livre.xlsx" ${done.length ? '' : 'disabled'}>Livre de paie (Excel)</button>
         <button type="button" class="ghost" data-cpt="cotisations.xlsx" ${done.length ? '' : 'disabled'}>Récapitulatif des cotisations (Excel)</button>
         <button type="button" class="ghost" data-cpt="ecritures.csv" ${done.length ? '' : 'disabled'}>Écritures comptables (CSV)</button></div>
+      <form id="fecf" class="row" style="margin-top:8px"><label style="margin:0">Du<input type="month" name="from" value="${period.slice(0, 4)}-01"></label><label style="margin:0">au<input type="month" name="to" value="${period}"></label>
+        <button type="submit" class="ghost">Écritures pour logiciel comptable (format FEC)</button></form>
+      <p class="small muted">Une écriture par mois (journal PAIE), bulletins validés uniquement, au format des écritures comptables (FEC) : s'importe dans la plupart des logiciels (Sage, EBP, Cegid, Quadra, Pennylane…). Transmettez-le à votre expert-comptable.</p>
       <details id="cptacc"><summary><strong>Numéros de comptes</strong> <small class="muted">plan comptable général par défaut, à valider avec votre expert-comptable</small></summary><div id="cptbox"><p class="muted small">Chargement…</p></div></details></div>
     <div class="card" id="lodcard"><h2>Contrôle de la LODEOM</h2><div id="lodelig"><p class="muted small">Chargement…</p></div>
       <div class="row"><button type="button" class="ghost" id="lodrun" ${done.length ? '' : 'disabled'}>Contrôler ${monthLabel(period)}</button><button type="button" class="ghost" id="lodrun2" ${done.length ? '' : 'disabled'}>Contrôler et comparer au simulateur Urssaf</button></div>
@@ -5560,6 +5563,7 @@ async function viewPaie(v) {
   api('GET', '/api/controles').then((c) => { $('#ofcard').hidden = !c.openfisca_url; if (!c.urssaf_online) $('#lodrun2').hidden = true; }).catch(() => {});
   $('#ofrun').addEventListener('click', () => openfiscaCheck($('#ofres2'), period).catch((e) => toast(e.message)));
   $('#lodrun2').addEventListener('click', () => lodeomCheck($('#lodres'), period, true).catch((e) => toast(e.message)));
+  if ($('#fecf')) onSubmit($('#fecf'), async (d) => { await download(`/api/compta/fec?from=${d.from}&to=${d.to}`, `ecritures-paie-${d.from}-${d.to}.txt`); });
   v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
   $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });
   $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
@@ -5731,7 +5735,20 @@ function paieDetail(v, period, r) {
 async function viewPayroll(v, period = today().slice(0, 7)) {
   const [rows, ck] = await Promise.all([api('GET', `/api/payroll/${period}`), api('GET', `/api/payroll/${period}/controle`)]);
   const total = rows.reduce((s, r) => s + (r.net_cents || 0), 0);
-  const blocked = ck.to_confirm.length > 0;
+  const dl = ck.dual, rq = dl.request;
+  const approvedOk = !dl.enabled || (rq && rq.status === 'approved' && !rq.stale);
+  const blocked = ck.to_confirm.length > 0 || !approvedOk;
+  const dualCard = dl.admins < 2 && !dl.enabled ? '' : `<div class="card"><h2>Double validation des virements</h2>
+    <p class="small muted">Quand elle est activée, un administrateur prépare le virement et un <strong>autre administrateur</strong> le valide avant qu'il puisse être payé. Si les montants ou les RIB changent après la validation, elle tombe. Chaque étape est envoyée par e-mail à tous les administrateurs.</p>
+    <form id="dtog" class="row"><label class="check" style="margin:0"><input type="checkbox" name="enabled" ${dl.enabled ? 'checked' : ''}> Activer la double validation</label>
+      <label style="margin:0">Mot de passe<input type="password" name="password" autocomplete="current-password" required></label><button type="submit" class="ghost">Enregistrer</button></form>
+    ${!dl.enabled ? '' : !rq || rq.stale ? `${rq?.stale ? '<p class="alert medium">Les montants ou les RIB ont changé depuis la dernière demande : refaites une demande.</p>' : ''}
+      <form id="dreq" class="row" style="margin-top:8px">${'{{PASS}}'}<button type="submit" ${ck.count && !ck.to_confirm.length ? '' : 'disabled'}>Demander la validation (${euros(ck.total_cents)})</button></form>`
+    : rq.status === 'approved' ? `<p class="alert info">Validé par <strong>${esc(rq.decided_by_name)}</strong> le ${dateTime(rq.decided_at.replace(' ', 'T') + 'Z')} : vous pouvez payer.</p>`
+    : rq.requested_by === ck.me ? `<p class="alert low">Demande envoyée le ${dateTime(rq.requested_at.replace(' ', 'T') + 'Z')} : en attente de la validation d'un autre administrateur.</p>`
+    : `<div class="alert medium"><strong>${esc(rq.requested_by_name)}</strong> demande la validation du virement : ${rq.count} salarié(s), ${euros(rq.total_cents)}. Vérifiez le contrôle ci-dessus avant de valider.
+      <form id="ddec" class="row" style="margin-top:6px"><label style="margin:0">Votre mot de passe<input type="password" name="password" autocomplete="current-password" required></label>
+      <button type="submit" data-dec="approve">Valider</button><button type="submit" class="ghost danger" data-dec="reject">Refuser</button></form></div>`}</div>`;
   const pass = `<label style="margin:0">Votre mot de passe<input type="password" name="password" autocomplete="current-password" required></label>
     ${ck.warnings ? '<label class="check" style="margin:0"><input type="checkbox" name="reviewed" required> J\'ai vérifié les points signalés dans le contrôle</label>' : ''}`;
   const checkCard = `<div class="card"><h2>Contrôle avant virement</h2>
@@ -5756,6 +5773,7 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
       <tfoot><tr><th colspan="2">Total enregistré</th><th class="num">${euros(total)}</th></tr></tfoot>
     </table></div><button type="submit">Enregistrer les montants</button></form></div>
     ${checkCard}
+    ${dualCard.replace('{{PASS}}', pass)}
     ${ME.company.bank_provider_id ? `<div class="card"><h2>Payer via ma banque (${esc(ME.company.bank_provider_name)})</h2>
       <p class="muted small">ZotRH prépare le virement groupé ; vous êtes redirigé(e) vers votre banque pour le valider (code ou empreinte). Les salaires partent du compte de l'entreprise directement vers ceux des salariés.</p>
       <form id="bp" class="row"><label style="margin:0">Date d'exécution<input type="date" name="executionDate" value="${today()}"></label>${pass}
@@ -5766,6 +5784,13 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
       <button type="submit" ${total && !blocked ? '' : 'disabled'}>Télécharger le fichier SEPA</button></form>
       <p class="notice">Le fichier (format pain.001, catégorie « salaires ») s'importe dans l'espace « virements groupés » de votre banque. Vérifiez le total avant de valider dans la banque.</p></div>`;
   $('#per').addEventListener('change', (e) => viewPayroll(v, e.target.value));
+  if ($('#dtog')) onSubmit($('#dtog'), async (d) => { await api('PUT', '/api/payroll-dual', d); toast(d.enabled ? 'Double validation activée' : 'Double validation désactivée'); viewPayroll(v, period); });
+  if ($('#dreq')) onSubmit($('#dreq'), async (d) => { await api('POST', `/api/payroll/${period}/approval`, d); toast('Demande envoyée aux autres administrateurs'); viewPayroll(v, period); });
+  if ($('#ddec')) {
+    let dec = 'approve';
+    $('#ddec').querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => { dec = b.dataset.dec; }));
+    onSubmit($('#ddec'), async (d) => { await api('POST', `/api/payroll/${period}/approval/${rq.id}/${dec}`, d); toast(dec === 'approve' ? 'Virement validé' : 'Virement refusé'); viewPayroll(v, period); });
+  }
   v.querySelectorAll('[data-ibok]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm('Confirmez-vous avoir vérifié ce RIB directement auprès du salarié ?')) return;
     await api('POST', `/api/employees/${b.dataset.ibok}/iban-confirme`, { how: 'confirmé avant virement' }); toast('RIB confirmé'); viewPayroll(v, period);
@@ -6513,6 +6538,8 @@ function guidePages(role, book, reachable) {
           ${c ? `<div class="fb-cols"><div><em>Ce que vous pouvez faire</em><ul>${c.d.map((x) => `<li>${x}</li>`).join('')}</ul></div><div><em>Vos avantages</em><ul class="gains">${c.g.map((x) => `<li>${x}</li>`).join('')}</ul></div></div>` : ''}</section>`; }).join('')}</div>`));
     }
   }
+  // Le dos doit tomber sur une page de gauche : le livre se referme (dos seul), comme il s'ouvre (couverture seule)
+  if (pages.length % 2 === 0) pages.push('<div class="fb-in"></div>');
   pages.push(`<div class="fb-cover fb-back"><div class="fb-title" style="font-size:1.4rem">Besoin d'aide ?</div>
     <p>Sur chaque écran, le bloc « Mode d'emploi » et le bouton <strong>?</strong> en haut à droite donnent les détails.</p><p>Les mots de la paie et des RH sont expliqués dans <strong>Apprendre</strong>.</p></div>`);
   return pages.map((html, i) => `${html}${i ? `<div class="fb-num">${i + 1}</div>` : ''}`);
@@ -6532,7 +6559,9 @@ function flipBook(host, pages) {
     else { if (i % 2) i -= 1; bookEl.className = 'fb-book two'; bookEl.innerHTML = page(i - 1, 'fb-l') + page(i, 'fb-r'); }
     const last = single() ? pages.length - 1 : pages.length - (pages.length % 2 ? 1 : 0);
     host.querySelector('.prev').disabled = i <= 0; host.querySelector('.next').disabled = i >= last;
-    $('#fbpos').textContent = single() ? `Page ${i + 1} sur ${pages.length}` : `${i ? `Pages ${i}–${Math.min(i + 1, pages.length)}` : 'Couverture'} sur ${pages.length}`;
+    $('#fbpos').innerHTML = (single() ? `Page ${i + 1} sur ${pages.length}` : i >= pages.length ? 'Dos du livre' : `${i ? `Pages ${i}–${Math.min(i + 1, pages.length)}` : 'Couverture'} sur ${pages.length}`)
+      + (i >= last && i > 0 ? ' · <button type="button" class="ghost" id="fbclose">Refermer le livre</button>' : '');
+    $('#fbclose')?.addEventListener('click', () => { i = 0; render(); });
   };
   // Une page qui tourne : feuille recto (page quittée) / verso (page suivante), pivotant sur la reliure
   const turn = (dir) => {

@@ -126,6 +126,38 @@ function register(app, ctx) {
       .send(`﻿${rows.map((r) => r.map(cell).join(';')).join('\r\n')}\r\n`);
   });
 
+  // ---------- Export pour logiciel comptable (format FEC, article A47 A-1 du LPF) ----------
+  // Une écriture par mois (journal PAIE), bulletins validés uniquement. Importable dans la plupart des
+  // logiciels comptables (Sage, EBP, Cegid, Quadra, Pennylane…), séparateur tabulation.
+  app.get('/api/compta/fec', auth, role('admin'), (req, res) => {
+    const c = company(req.user.company_id);
+    const from = String(req.query.from || ''), to = String(req.query.to || from);
+    if (!isPeriod(from) || !isPeriod(to) || to < from) throw bad('Période invalide');
+    const periods = q.all("SELECT DISTINCT period FROM payslips WHERE company_id = ? AND status = 'validated' AND period BETWEEN ? AND ? ORDER BY period", c.id, from, to).map((r) => r.period);
+    if (!periods.length) throw new HttpError(404, 'Aucun bulletin validé sur cette période');
+    const amt = (x) => (x ? x.toFixed(2).replace('.', ',') : '0,00');
+    const clean = (x) => String(x ?? '').replace(/[\t\r\n|]/g, ' ');
+    const head = ['JournalCode', 'JournalLib', 'EcritureNum', 'EcritureDate', 'CompteNum', 'CompteLib', 'CompAuxNum', 'CompAuxLib', 'PieceRef', 'PieceDate', 'EcritureLib', 'Debit', 'Credit', 'EcritureLet', 'DateLet', 'ValidDate', 'Montantdevise', 'Idevise'];
+    const out = [head.join('\t')];
+    let n = 0, debit = 0, credit = 0;
+    for (const period of periods) {
+      const slips = slipsOf(c, period).filter((x) => x.status === 'validated');
+      const e = C.entries(slips, C.accountsOf(c), period);
+      const [y, m] = period.split('-').map(Number);
+      const date = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10).replace(/-/g, '');
+      n++;
+      for (const l of e.lines) {
+        out.push(['PAIE', 'Journal de paie', `PAIE${period.replace('-', '')}`, date, l.account, clean(l.account_label), '', '', `PAIE-${period}`, date, clean(l.label), amt(l.debit), amt(l.credit), '', '', date, '', ''].join('\t'));
+        debit += l.debit; credit += l.credit;
+      }
+    }
+    audit(req, 'compta.fec', { from, to, periods: periods.length });
+    res.set('Content-Type', 'text/plain; charset=utf-8').set('Cache-Control', 'no-store')
+      .set('Content-Disposition', `attachment; filename="ecritures-paie-${from}${to !== from ? `-${to}` : ''}.txt"`)
+      .set('X-Entries', String(n)).set('X-Balanced', String(Math.abs(debit - credit) < 0.005))
+      .send(`${out.join('\r\n')}\r\n`);
+  });
+
   // ---------- Plan de comptes de l'entreprise ----------
   app.get('/api/compta/comptes', auth, role('admin'), (req, res) => res.json(C.accountsOf(company(req.user.company_id))));
   app.put('/api/compta/comptes', auth, role('admin'), (req, res) => {

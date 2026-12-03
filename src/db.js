@@ -463,6 +463,19 @@ CREATE TABLE IF NOT EXISTS sick_leaves (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_sick_leaves_emp ON sick_leaves(employee_id, start_date);
+CREATE TABLE IF NOT EXISTS transfer_approvals (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  total_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_by INTEGER NOT NULL,
+  requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+  decided_by INTEGER,
+  decided_at TEXT
+);
 CREATE TABLE IF NOT EXISTS expense_claims (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -753,6 +766,7 @@ function migrate(db) {
   add('employees', 'iban_changed_by', 'INTEGER');
   add('employees', 'iban_checked_at', 'TEXT'); // RIB confirmé auprès du salarié (appel, rencontre)
   add('companies', 'iban_changed_at', 'TEXT');
+  add('companies', 'dual_approval', 'INTEGER NOT NULL DEFAULT 0'); // virements validés par un second administrateur
   add('users', 'totp_secret_enc', 'TEXT'); // double authentification : clé de l'application (chiffrée)
   add('users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
   add('users', 'totp_last_step', 'INTEGER');
