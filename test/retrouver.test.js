@@ -65,4 +65,17 @@ test('retrouver un document : fiche masquée comprise, journal, déplacement ver
   assert.equal(again.report.fixed.bulletins, 1); assert.ok(again.report.checked >= 2);
   // Rien d'autre à corriger au second passage
   assert.equal((await call('POST', '/api/documents/verification')).data.fixed.bulletins, 0);
+
+  // Bulletin importé depuis un dossier « PAIE » : rangé dans « Bulletins de paie », pas dans un dossier « PAIE »
+  const slipC = await pdf(['BULLETIN DE PAIE', 'Période du 01/10/2026 au 31/10/2026', 'Madame Léa TESTA', 'Net à payer 1 600,00']);
+  const r3 = (await call('POST', `/api/import/fichier?filename=o.pdf&path=${encodeURIComponent('Dossiers/TESTA Léa/PAIE/o.pdf')}`, slipC, 'application/octet-stream')).data;
+  assert.equal(r3.stored, true);
+  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r3.document_id).folder, null);
+  // Ancien classement : reclassé par la vérification ; un dossier choisi à la main pour un autre bulletin reste
+  db.prepare("UPDATE documents SET folder = 'PAIE' WHERE id = ?").run(r3.document_id);
+  db.prepare("UPDATE documents SET folder = 'Dossier spécial', imported = 0 WHERE id = ?").run(r2.document_id);
+  const rep2 = (await call('POST', '/api/documents/verification')).data;
+  assert.equal(rep2.fixed.refiled, 1);
+  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r3.document_id).folder, null);
+  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r2.document_id).folder, 'Dossier spécial');
 });

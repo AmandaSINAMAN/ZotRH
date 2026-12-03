@@ -1428,7 +1428,7 @@ async function vaultCheck(v, data) {
   const li = (arr, fmt) => `<ul class="small">${arr.slice(0, 30).map((x) => `<li>${fmt(x)}</li>`).join('')}${arr.length > 30 ? `<li class="muted">… et ${arr.length - 30} autre(s)</li>` : ''}</ul>`;
   if (!r) { box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" id="vcrun">Tout vérifier et ranger</button></div><p class="small muted">Pas encore faite : elle se lance aussi seule après chaque mise à jour.</p>`; }
   else {
-    const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed;
+    const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed + (f.refiled || 0);
     const todo = [
       L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s) du coffre-fort : à redéposer`, li(L.lost, (x) => esc(x.path || x.filename))],
       L.never.length && [`${L.never.length} fichier(s) jamais rangé(s) : à redéposer en choisissant le salarié (onglet Déposer)`, li(L.never, (x) => `${esc(x.path || x.filename)}${x.reason ? ` <span class="muted">· ${esc(x.reason)}</span>` : ''}`)],
@@ -1441,7 +1441,7 @@ async function vaultCheck(v, data) {
     ].filter(Boolean);
     box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></div>
       <p class="small muted">Faite par ZotRH le ${dateTime(r.at)} : ${r.checked} document(s) dont ${r.bulletins} bulletin(s) relus un par un.</p>
-      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`].filter(Boolean).join(' · ')}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
+      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} bulletin(s) reclassé(s) dans « Bulletins de paie »`].filter(Boolean).join(' · ')}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
       ${todo.length ? `<h3 style="margin:12px 0 4px">Ce qui demande votre décision</h3>${todo.map(([t, body]) => `<details class="small"><summary>${t}</summary>${body}</details>`).join('')}` : ''}
       ${me && me.hidden ? `<p class="alert warn small">Votre compte est relié à une fiche masquée (${esc(me.name)}) : « Mon espace » n'affiche donc pas vos documents. Utilisez Salariés › Fiches en double pour la fusionner avec votre fiche en poste.</p>` : ''}
       ${!me ? '<p class="small muted">Votre compte administrateur n\'est relié à aucune fiche salarié : vos propres bulletins se consultent ici, dans « Par salarié », pas dans « Mon espace ».</p>' : ''}`;

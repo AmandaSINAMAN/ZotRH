@@ -39,7 +39,7 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   // Bulletin dans « Dossiers/HOARAU Léa/Paie » : salarié reconnu par le dossier, classification lue, sous-dossier conservé
   const slip = await pdf(['BULLETIN DE PAIE - novembre 2025', 'Emploi : Formatrice', 'Classification : B1  Coefficient 250']);
   let r = (await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;
-  assert.equal(r.stored, true); assert.equal(r.employee_id, L.id); assert.match(r.method, /dossier/); assert.equal(r.kind, 'bulletin'); assert.equal(r.folder, 'Paie');
+  assert.equal(r.stored, true); assert.equal(r.employee_id, L.id); assert.match(r.method, /dossier/); assert.equal(r.kind, 'bulletin'); assert.equal(r.folder, null); // bulletins : rangement automatique « Bulletins de paie / année »
   assert.ok(r.filled.some((f) => /classification « B1 »/.test(f)));
   // Même fichier déposé une seconde fois (mêmes octets) : doublon
   r = (await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data;

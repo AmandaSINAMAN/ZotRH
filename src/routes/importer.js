@@ -535,7 +535,10 @@ function register(app, ctx) {
       }
       if (kind === 'bulletin' && text) saveMatricule(req.user.company_id, emp.id, (() => { const m = matchPage(text, emps); return m.employee_id === emp.id ? m.matricule : null; })());
       // Sous-dossiers sous le dossier du salarié : conservés dans son coffre-fort
-      const sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
+      let sub = dirs.slice(depth + 1).map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim().slice(0, 60)).filter(Boolean).slice(0, 3).join('/') || null;
+      // Bulletins : toujours dans « Bulletins de paie / année » ; un dossier d'origine qui ne fait que nommer le type
+      // de document (« PAIE », « Contrats »…) n'est pas recréé, le rangement automatique par type s'en charge
+      if (kind === 'bulletin' || (sub && !sub.includes('/') && KIND_WORDS.find(([, re]) => re.test(key(sub)))?.[0] === kind)) sub = null;
       // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
       const original = filename.normalize('NFC');
       // Bulletin de paie dont le mois est connu : renommé « Paie avril 2026 » (le nom d'origine reste dans le journal)
@@ -726,12 +729,22 @@ function register(app, ctx) {
    * décision (homonymes, doublons, fichiers jamais rangés) est listé. Le compte rendu est conservé pour l'affichage.
    */
   try { db.exec('CREATE TABLE IF NOT EXISTS repair_reports (company_id INTEGER PRIMARY KEY, at TEXT NOT NULL, report TEXT NOT NULL)'); } catch { /* déjà présente */ }
+  /** Bulletins rangés dans un dossier repris de l'import (« PAIE », « Bulletins 2025 »…) : remis dans « Bulletins de paie / année ». */
+  function refileBulletins(companyId) {
+    let n = 0;
+    for (const d of q.all("SELECT id, folder, imported FROM documents WHERE company_id = ? AND kind = 'bulletin' AND folder IS NOT NULL AND folder <> ''", companyId)) {
+      if (!d.imported && !/paie|bulletin|salaire/.test(key(d.folder))) continue; // dossier choisi à la main : on n'y touche pas
+      q.run('UPDATE documents SET folder = NULL WHERE id = ?', d.id); n++;
+    }
+    return n;
+  }
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;
     try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
     const chk = await checkBulletins(req, true);
     const ren = await renameBulletins(companyId);
+    const refiled = refileBulletins(companyId);
     const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id
       WHERE d.company_id = ? AND COALESCE(e.hors_effectif, 0) = 1 AND e.active = 0 GROUP BY e.id`, companyId)
       .map((x) => ({ employee: empName(x), n: x.n }));
@@ -752,7 +765,7 @@ function register(app, ctx) {
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules },
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled },
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee })),
         duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
@@ -761,7 +774,7 @@ function register(app, ctx) {
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = moved + chk.fixed + ren.renamed;
+    const total = moved + chk.fixed + ren.renamed + refiled;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
@@ -777,7 +790,7 @@ function register(app, ctx) {
   /** Lancée par le serveur après chaque démarrage (donc après chaque mise à jour), pour toutes les entreprises. */
   app.locals.repairAll = async () => {
     for (const c of q.all('SELECT DISTINCT company_id FROM documents')) {
-      try { const r = await fullRepair(c.company_id); const f = r.fixed; if (f.moved_from_hidden + f.bulletins + f.renamed) console.log(`Entreprise ${c.company_id} : ${f.moved_from_hidden} document(s) replacé(s), ${f.bulletins} bulletin(s) corrigé(s), ${f.renamed} renommé(s)`); } catch (e) { console.error('Vérification des documents :', e.message); }
+      try { const r = await fullRepair(c.company_id); const f = r.fixed; if (f.moved_from_hidden + f.bulletins + f.renamed + f.refiled) console.log(`Entreprise ${c.company_id} : ${f.moved_from_hidden} document(s) replacé(s), ${f.bulletins} bulletin(s) corrigé(s), ${f.renamed} renommé(s), ${f.refiled} reclassé(s)`); } catch (e) { console.error('Vérification des documents :', e.message); }
     }
   };
 
