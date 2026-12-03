@@ -447,7 +447,7 @@ function register(app, ctx) {
       rows: q.all(`SELECT l.batch, l.filename, l.path, l.size, l.result, l.reason, l.employee_id, l.document_id, l.created_at, e.first_name, e.last_name,
           d.id AS doc_id, d.title AS doc_title, d.period AS doc_period, n.first_name AS now_first, n.last_name AS now_last, n.id AS now_id, n.active AS now_active, n.hors_effectif AS now_hidden
         FROM import_log l LEFT JOIN employees e ON e.id = l.employee_id LEFT JOIN documents d ON d.id = l.document_id AND d.company_id = l.company_id LEFT JOIN employees n ON n.id = d.employee_id
-        WHERE l.company_id = ?${where} ORDER BY l.id DESC LIMIT 2000`, ...args),
+        WHERE l.company_id = ?${where} ORDER BY l.id DESC LIMIT 10000`, ...args),
     });
   });
 
@@ -757,6 +757,7 @@ function register(app, ctx) {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee })),
         duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
         no_month: ren.missing,
+        no_matricule: q.all("SELECT first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND contract_type <> 'STAGE' AND (matricule IS NULL OR matricule = '') ORDER BY last_name", companyId).map(empName),
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
