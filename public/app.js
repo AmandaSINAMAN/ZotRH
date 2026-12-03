@@ -4110,18 +4110,28 @@ function employeeForm(e, sites, emps = []) {
 
 /** Accès des salariés : invitations envoyées quand l'administrateur le décide, séparément de la création des fiches. */
 function accessPanel(box, emps) {
-  const list = emps.filter((e) => e.active && !e.hors_effectif);
+  // Toutes les fiches en poste, y compris « hors effectif » (ex. dirigeant ou administratrice qui veut aussi son espace salarié)
+  const list = emps.filter((e) => e.active).sort((a, b) => `${a.last_name} ${a.first_name}`.localeCompare(`${b.last_name} ${b.first_name}`, 'fr'));
+  const mine = (e) => ME.employee?.id === e.id;
   const state = (e) => (e.has_account ? '<span class="pill ok">espace créé</span>' : e.invited ? '<span class="pill warn">invitation en attente</span>' : '<span class="pill">pas encore invité(e)</span>');
   box.innerHTML = `<div class="card"><h2>Accès des salariés</h2>
     <p class="small">Créer une fiche n'envoie rien au salarié. Quand votre espace est prêt (sites, règles, documents), créez ici son lien d'invitation et transmettez-le par e-mail, SMS ou WhatsApp. Le lien est valable 7 jours ; le salarié y choisit son mot de passe${''} et son adresse de connexion, que personne ne verra.</p>
     <p class="small muted">${list.filter((e) => e.has_account).length} espace(s) créé(s) · ${list.filter((e) => e.invited && !e.has_account).length} invitation(s) en attente · ${list.filter((e) => !e.invited && !e.has_account).length} pas encore invité(s)</p>
-    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Espace salarié</th><th>Inviter</th></tr></thead><tbody>
-    ${list.map((e) => `<tr><td><strong>${pn(e)}</strong><small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${state(e)}</td>
-      <td style="white-space:normal">${e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (facultatif)" style="width:200px;margin:0">
+    <div class="table-wrap"><table id="acctab"><thead><tr><th>Salarié</th><th>Espace salarié</th><th>Inviter</th></tr></thead><tbody>
+    ${list.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''}`)}" data-status="${e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite'}"><td><strong>${pn(e)}</strong>${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}<small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${mine(e) ? '<span class="pill ok">votre compte d\'administration</span>' : state(e)}</td>
+      <td style="white-space:normal">${mine(e) ? '<p class="small" style="margin:0">C\'est votre fiche, reliée à votre compte d\'administration. Pour avoir aussi votre espace salarié avec votre adresse personnelle :</p><button type="button" class="small" data-sep="1">Créer mon compte salarié personnel</button><div class="acres"></div>' : e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (facultatif)" style="width:200px;margin:0">
         <select name="role" style="width:auto;margin:0"><option value="employee">Salarié</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select>
         <button type="submit" class="small">${e.invited ? 'Nouveau lien' : 'Créer le lien'}</button></form><div class="acres"></div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
     <button type="button" class="ghost" id="accx">Fermer</button></div>`;
   box.insertAdjacentHTML('afterbegin', '<div class="card" id="teamlink"></div><div id="signreqs"></div>');
+  tableFilters(box.querySelector('#acctab'), { name: 'acces', statuses: { non_invite: 'Pas encore invité(e)', invite: 'Invitation en attente', compte: 'Espace créé' }, period: false, searchLabel: 'Rechercher un salarié…' });
+  box.querySelector('[data-sep]')?.addEventListener('click', async (ev) => {
+    try {
+      const r = await api('POST', '/api/me/separate'), out = ev.target.nextElementSibling;
+      out.innerHTML = `<p class="small">Ouvrez ce lien (valable ${r.expires_days} jours), de préférence dans une fenêtre de navigation privée, et choisissez votre adresse personnelle :</p><div class="calurl"><input readonly value="${esc(r.url)}"><button type="button" class="small">Copier</button></div>`;
+      out.querySelector('button').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.url); toast('Lien copié'); } catch { out.querySelector('input').select(); } });
+    } catch (e) { toast(e.message); }
+  });
   teamSignup(box, emps);
   box.scrollIntoView({ behavior: 'smooth' });
   box.querySelector('#accx').addEventListener('click', () => { box.innerHTML = ''; });
