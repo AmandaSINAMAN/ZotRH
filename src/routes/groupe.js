@@ -250,6 +250,19 @@ function register(app, ctx) {
     };
   }
 
+  // Chiffres pour l'assistant RH : sociétés du groupe (gérant) ou sociétés administrées ; null pour les autres comptes
+  app.locals.companyFigures = (req) => {
+    const g = groupOf(req.user.company_id);
+    let companies = [];
+    if (g && isViewer(req.user.id, g.id)) companies = q.all('SELECT * FROM companies WHERE group_id = ? ORDER BY name', g.id);
+    else if (req.user.role === 'admin') {
+      companies = q.all(`SELECT c.* FROM memberships m JOIN companies c ON c.id = m.company_id WHERE m.user_id = ? AND m.role = 'admin' ORDER BY c.name`, req.user.id);
+      if (!companies.some((c) => c.id === req.user.company_id)) companies.unshift(q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id));
+    }
+    return companies.length ? companies.map(companyStats) : null;
+  };
+  app.locals.canSeeFigures = (req) => req.user.role === 'admin' || (() => { const g = groupOf(req.user.company_id); return Boolean(g && isViewer(req.user.id, g.id)); })();
+
   app.get('/api/group/overview', auth, (req, res) => {
     const g = groupOf(req.user.company_id);
     const viewer = g && isViewer(req.user.id, g.id);

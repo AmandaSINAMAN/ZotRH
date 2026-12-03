@@ -21,6 +21,7 @@ const TOOLS = [
   { name: 'qui_est_absent', description: 'Collègues absents sur une période (noms et dates seulement, jamais le motif).', input_schema: { type: 'object', properties: { du: { type: 'string', description: 'AAAA-MM-JJ' }, au: { type: 'string', description: 'AAAA-MM-JJ' } }, required: [], additionalProperties: false } },
   { name: 'collegue_disponible', description: "Disponibilité d'un collègue aujourd'hui ou à une date : absent ou non (jamais le motif), créneaux de travail publiés, coordonnées professionnelles. Pour savoir si on peut l'appeler.", input_schema: { type: 'object', properties: { nom: { type: 'string', description: 'Prénom et/ou nom du collègue' }, date: { type: 'string', description: "AAAA-MM-JJ. Par défaut : aujourd'hui." } }, required: ['nom'], additionalProperties: false } },
   { name: 'actualites', description: "Dernières actualités RH et paie suivies par ZotRH : repères de paie (SMIC, plafond de la Sécurité sociale), convention collective, Service-Public.fr et sources choisies par l'entreprise.", input_schema: { type: 'object', properties: { theme: { type: 'string', enum: ['paie', 'contrats', 'temps', 'formation', 'sante', 'aides', 'outremer', 'declarations', 'protection', 'rupture', 'tout'], description: 'Thème. Par défaut : tout.' } }, required: [], additionalProperties: false } },
+  { name: 'chiffres_entreprise', description: "Chiffres de l'entreprise (ou de chaque société du groupe) : effectif, équivalents temps plein, apprentis, effectif par établissement, contrats qui finissent dans les 45 jours, départs sur 12 mois, demandes en attente, visites médicales à prévoir, totaux de la dernière paie validée (brut, net, coût employeur), niveau d'alerte cyclonique. Réservé à l'administrateur et au gérant. Aucun nom.", input_schema: { type: 'object', properties: {}, additionalProperties: false } },
 ].map((t) => ({ ...t, strict: true }));
 const PERSONAL = new Set(['mes_conges', 'mon_planning', 'mon_temps', 'mes_documents', 'mon_bulletin']);
 
@@ -28,6 +29,7 @@ const SYSTEM = `Tu es l'assistant RH de ZotRH, le logiciel RH utilisé par l'ent
 Tu réponds en français, simplement, avec chaleur et sans jargon, en quelques phrases. Tu tutoies seulement si le salarié te tutoie.
 Pour toute question sur la situation personnelle du salarié (congés, planning, heures, documents, bulletin), utilise d'abord les outils : ne devine jamais un chiffre.
 Tu ne vois que les données personnelles de la personne connectée. Sur un collègue, tu peux seulement dire s'il est absent ou non (jamais pourquoi), ses créneaux de travail publiés et ses coordonnées professionnelles, avec l'outil collegue_disponible. Pour tout le reste (salaire, motif d'absence, dossier), explique poliment que tu n'y as pas accès.
+L'administrateur et le gérant peuvent demander les chiffres de l'entreprise (effectif, établissements, échéances, dernière paie) : utilise l'outil chiffres_entreprise, qui ne donne que des totaux. Le gérant ne peut rien modifier : pour le détail, oriente-le vers l'administrateur.
 Pour l'actualité de la paie ou des RH, utilise l'outil actualites et cite la source et la date ; ne complète jamais avec tes propres connaissances comme si c'était une nouveauté.
 Tu ne peux rien modifier : pour poser un congé, badger, signer ou justifier un retard, indique l'écran de ZotRH à utiliser : Badger, Mon temps, Congés et absences, Coffre-fort (documents et signatures), Planning, Actualités, Organigramme.
 Pour le droit du travail, donne les principes généraux en précisant qu'ils peuvent dépendre de la convention collective ou d'un accord d'entreprise, et oriente vers le service RH pour toute situation particulière, conflit, santé ou sanction.
@@ -56,6 +58,14 @@ function register(app, ctx) {
       return { actualites: r.items.filter((x) => !th || (x.themes || []).includes(th)).slice(0, 10)
         .map((x) => ({ titre: x.title, resume: x.summary || undefined, source: x.source, date: x.date ? x.date.slice(0, 10) : undefined, lien: x.link || undefined })),
         remarque: "Toutes les actualités sont dans l'écran Actualités." };
+    }
+    if (name === 'chiffres_entreprise') {
+      const f = req.app.locals.companyFigures && req.app.locals.companyFigures(req);
+      if (!f) return { erreur: "Ces chiffres sont réservés à l'administrateur et au gérant" };
+      return { date: today, societes: f.map((c) => ({ societe: c.name, effectif: c.headcount, etp: c.etp, apprentis: c.apprentices, etablissements: c.site_list.map((x) => ({ nom: x.name, siret: x.siret, effectif: x.headcount })),
+        contrats_finissant_sous_45_jours: c.ending_detail, departs_12_mois: c.departures_12m, conges_en_attente: c.pending_leaves, demandes_heures_en_attente: c.pending_time,
+        visites_medicales_a_prevoir: c.medical_todo, derniere_paie: c.payroll ? { mois: c.payroll.period, brut: c.payroll.gross, net: c.payroll.net, cout_employeur: c.payroll.cost } : 'aucune paie validée dans ZotRH', alerte_cyclonique: c.cyclone_level || 'aucune' })),
+        remarque: "Le détail est dans Indicateurs (administrateur) ou Groupe et gérant." };
     }
     if (name === 'collegue_disponible') {
       const d = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : today;
@@ -149,15 +159,17 @@ function register(app, ctx) {
       if (messages[0].role !== 'user' || messages[messages.length - 1].role !== 'user') throw bad('La conversation doit commencer et finir par une question');
       const e = req.user.employee_id ? q.get('SELECT first_name FROM employees WHERE id = ?', req.user.employee_id) : null;
       const c = q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id);
+      const figures = req.app.locals.canSeeFigures ? req.app.locals.canSeeFigures(req) : false;
       const system = [
         { type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } },
-        { type: 'text', text: `Personne connectée : ${e?.first_name || ''} (${{ admin: 'administrateur RH', manager: 'responsable d\'équipe', employee: 'salarié' }[req.user.role] || 'salarié'}). Entreprise : ${c.name}. Date du jour (La Réunion) : ${R.localDate(clock())}.` },
+        { type: 'text', text: `Personne connectée : ${e?.first_name || ''} (${{ admin: 'administrateur RH', gerant: 'gérant (lecture seule)', manager: 'responsable d\'équipe', employee: 'salarié' }[figures && req.user.role !== 'admin' ? 'gerant' : req.user.role] || 'salarié'}). Entreprise : ${c.name}. Date du jour (La Réunion) : ${R.localDate(clock())}.` },
       ];
+      const tools = TOOLS.filter((t) => t.name !== 'chiffres_entreprise' || figures);
       let response, rounds = 0;
       const used = [];
       for (;;) {
         response = await api.beta.messages.create({
-          model: MODEL, max_tokens: 4000, system, tools: TOOLS, messages,
+          model: MODEL, max_tokens: 4000, system, tools, messages,
           output_config: { effort: 'low' },
           betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
         });

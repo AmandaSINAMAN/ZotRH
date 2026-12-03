@@ -75,6 +75,7 @@ test('assistant : outils limités au salarié connecté, sans motif d\'absence',
   const absents = JSON.parse(results[1].content);
   assert.deepEqual(absents.absents.map((a) => a.nom), ['Kévin Payet']);
   assert.ok(!results[1].content.includes('MALADIE'), 'motif jamais transmis');
+  assert.ok(!first.tools.some((x) => x.name === 'chiffres_entreprise'), 'chiffres réservés à l\'administrateur et au gérant');
   assert.equal(results[2].is_error, true, 'pas de bulletin validé');
 });
 
@@ -103,6 +104,7 @@ test('assistant : disponibilité d\'un collègue, actualités, compte administra
       { type: 'tool_use', id: 'b', name: 'collegue_disponible', input: { nom: 'Kévin Payet', date: '2026-12-02' } },
       { type: 'tool_use', id: 'c', name: 'actualites', input: { theme: 'paie' } },
       { type: 'tool_use', id: 'd', name: 'mes_conges', input: {} },
+      { type: 'tool_use', id: 'e', name: 'chiffres_entreprise', input: {} },
     ] }),
     () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Kévin est absent.' }] }),
   ]);
@@ -131,5 +133,7 @@ test('assistant : disponibilité d\'un collègue, actualités, compte administra
   assert.equal(present.creneaux[0].debut, '09:00');
   const actus = JSON.parse(res[2].content).actualites;
   assert.ok(actus.some((a) => /SMIC/.test(a.titre)));
+  const fig = JSON.parse(res[4].content).societes[0];
+  assert.equal(fig.effectif >= 1, true); assert.ok(!res[4].content.includes('Kévin'), 'aucun nom');
   if (!me.employee) assert.equal(res[3].is_error, true, 'pas de données personnelles sans fiche salarié');
 });
