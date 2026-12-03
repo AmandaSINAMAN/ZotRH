@@ -50,7 +50,7 @@ function toDate(v) {
   const m = all[all.length - 1];
   return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
-const { splitFull: splitName } = require('../lib/noms');
+const { splitFull: splitName, capFirst } = require('../lib/noms');
 const contractOf = (s) => { const k = key(s); return k.startsWith('apprenti') ? 'APPRENTISSAGE' : k.startsWith('cdd') ? 'CDD' : k.startsWith('stag') ? 'STAGE' : k.startsWith('cdi') ? 'CDI' : null; };
 const okStatus = (s) => { const k = key(s); if (!k) return null; if (k.startsWith('ok') || k === 'oui' || k.startsWith('a deja')) return 'ok'; if (k.startsWith('refus') || k === 'non') return 'refus'; return 'a_discuter'; };
 
@@ -325,7 +325,7 @@ function register(app, ctx) {
     q.run('UPDATE documents SET original_name = ?, imported = 1 WHERE id = ?', filename.normalize('NFC'), id);
     const filled = await fillFromDocument(emp, kind, buf, low);
     audit(req, 'import.document', { employee_id: emp.id, kind, method, filled: filled.length });
-    res.status(201).json({ stored: true, filename, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, kind, method, filled });
+    res.status(201).json({ stored: true, filename, document_id: id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, kind, method, filled });
    } catch (err) { next(err); }
   });
 
@@ -418,7 +418,7 @@ function register(app, ctx) {
       const emp = found.emp;
       const hash = sha(buf);
       const dup = q.get('SELECT id, title FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, hash);
-      if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${emp.first_name} ${emp.last_name}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
+      if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
       const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
@@ -451,7 +451,7 @@ function register(app, ctx) {
         filled.push(`entretien professionnel du ${when.split('-').reverse().join('/')} ajouté au Suivi RH (à vérifier)`);
       }
       audit(req, 'import.fichier', { employee_id: emp.id, kind, method: found.method, mime, filled: filled.length });
-      return ({ stored: true, filename, path: relPath, document_id: id, employee: `${emp.first_name} ${emp.last_name}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
+      return ({ stored: true, filename, path: relPath, document_id: id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
   }
   try { db.exec(`CREATE TABLE IF NOT EXISTS import_log (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, batch TEXT, filename TEXT, path TEXT, size INTEGER,
     result TEXT, reason TEXT, employee_id INTEGER, document_id INTEGER, created_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`); } catch { /* déjà présente */ }

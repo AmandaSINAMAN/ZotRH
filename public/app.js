@@ -3386,7 +3386,7 @@ async function entretiensRules(box, reload) {
 async function bulkImportPanel(box, onDone) {
   const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
   const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
-  box.innerHTML = `<div class="dropzone" id="bdz"><strong>Déposez ici les dossiers de vos salariés</strong>
+  box.innerHTML = `<div class="dropzone" id="bdz"><strong>Glissez ici les dossiers de vos salariés</strong> <small class="muted">ou utilisez les boutons</small>
       <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
       <label class="ghost-file"><input type="file" id="bfiles" multiple hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
@@ -3491,24 +3491,40 @@ async function bulkImportPanel(box, onDone) {
   box.querySelector('#breset').addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
   box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
   box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));
-  // Glisser-déposer de dossiers : parcours des sous-dossiers
+  // Glisser-déposer de dossiers : parcours des sous-dossiers. Toute la page accepte le dépôt tant que ce panneau
+  // est affiché (sinon le navigateur ouvrirait le fichier à la place de ZotRH). Safari exige dragenter + dragover.
   const dz = box.querySelector('#bdz');
-  dz.addEventListener('dragover', (ev) => { ev.preventDefault(); dz.classList.add('over'); });
-  dz.addEventListener('dragleave', () => dz.classList.remove('over'));
-  dz.addEventListener('drop', async (ev) => {
-    ev.preventDefault(); dz.classList.remove('over');
-    const out = [];
-    const walk = (entry, prefix) => new Promise((resolve) => {
-      if (entry.isFile) entry.file((f) => { f.relPath = `${prefix}${f.name}`; out.push(f); resolve(); }, () => resolve());
-      else if (entry.isDirectory) {
-        const reader = entry.createReader(), all = [];
-        const read = () => reader.readEntries(async (ents) => { if (!ents.length) { for (const e of all) await walk(e, `${prefix}${entry.name}/`); resolve(); } else { all.push(...ents); read(); } }, () => resolve());
-        read();
-      } else resolve();
-    });
-    const items = [...(ev.dataTransfer.items || [])].map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
-    if (items.length) { for (const it of items) await walk(it, ''); run(out); } else run([...ev.dataTransfer.files]);
+  const walk = (entry, prefix, out) => new Promise((resolve) => {
+    if (entry.isFile) entry.file((f) => { f.relPath = `${prefix}${f.name}`; out.push(f); resolve(); }, () => resolve());
+    else if (entry.isDirectory) {
+      const reader = entry.createReader(), all = [];
+      const read = () => reader.readEntries(async (ents) => { if (!ents.length) { for (const e of all) await walk(e, `${prefix}${entry.name}/`, out); resolve(); } else { all.push(...ents); read(); } }, () => resolve());
+      read();
+    } else resolve();
   });
+  const accept = (ev) => {
+    if (!dz.isConnected) { off(); return; }
+    if (![...(ev.dataTransfer?.types || [])].includes('Files')) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; dz.classList.add('over');
+  };
+  const leave = (ev) => { if (!ev.relatedTarget) dz.classList.remove('over'); };
+  const drop = async (ev) => {
+    if (!dz.isConnected) { off(); return; }
+    if (![...(ev.dataTransfer?.types || [])].includes('Files')) return;
+    ev.preventDefault(); dz.classList.remove('over');
+    // Les éléments déposés ne sont lisibles que pendant l'événement : on les récupère tout de suite
+    const entries = [...(ev.dataTransfer.items || [])].map((it) => (it.kind === 'file' && it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(Boolean);
+    const plain = [...(ev.dataTransfer.files || [])];
+    box.querySelector('#bprog').innerHTML = '<p class="small">Lecture des dossiers déposés…</p>';
+    const out = [];
+    for (const it of entries) await walk(it, '', out);
+    const files = out.length ? out : plain.filter((f) => f.size > 0 || f.type);
+    if (!files.length) { box.querySelector('#bprog').innerHTML = '<div class="alert medium">Aucun fichier lu dans ce dépôt. Utilisez plutôt le bouton « Choisir des dossiers », ou compressez le dossier en ZIP (clic droit sur le dossier › Compresser) et choisissez le ZIP.</div>'; return; }
+    box.querySelector('#bprog').innerHTML = '';
+    run(files);
+  };
+  const off = () => { for (const [t, f] of [['dragenter', accept], ['dragover', accept], ['dragleave', leave], ['drop', drop]]) document.removeEventListener(t, f); };
+  for (const [t, f] of [['dragenter', accept], ['dragover', accept], ['dragleave', leave], ['drop', drop]]) document.addEventListener(t, f);
 }
 
 // ---------------- Tableau de bord RH ----------------
