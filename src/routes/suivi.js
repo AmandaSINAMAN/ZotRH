@@ -87,7 +87,7 @@ function register(app, ctx) {
         const cl = checklist(e, records, docs), iv = interviewStatus(e, records);
         const trainings = records.filter((r) => r.kind === 'training').map((r) => ({ ...r, ...trainingState(r) }));
         return {
-          id: e.id, name: `${e.last_name} ${e.first_name}`, first_name: e.first_name, last_name: e.last_name, department: e.department, pole: e.pole,
+          id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, first_name: e.first_name, last_name: e.last_name, department: e.department, pole: e.pole,
           job_title: e.job_title, contract_type: e.contract_type, site_name: e.site_name, etp: etp(e), start_date: e.start_date, end_date: e.end_date,
           active: e.active, checklist: cl, interview: iv,
           equipment: records.filter((r) => r.kind === 'equipment' && !['restitue', 'perdu', 'hs'].includes(r.status)).length,
@@ -133,7 +133,7 @@ function register(app, ctx) {
       const others = acc.filter((x) => eq[x.key]?.state === 'oui').map((x) => x.label);
       const wants = acc.filter((x) => eq[x.key]?.state === 'demande').map((x) => x.label);
       return {
-        id: e.id, department: e.department, job_title: e.job_title, name: `${e.last_name} ${e.first_name}`, siret: e.site_siret || null, site: e.site_name || null,
+        id: e.id, department: e.department, job_title: e.job_title, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, siret: e.site_siret || null, site: e.site_name || null,
         net: net ? { amount: net.net_cents / 100, period: net.period } : e.net_reference ? { text: e.net_reference } : null, benefits: e.benefits,
         start_date: e.start_date, end_date: e.end_date, birth_date: e.birth_date,
         contact: [e.phone_pro, e.email_pro].filter(Boolean).join(' · ') || e.personal_contact || null,
@@ -326,7 +326,7 @@ function register(app, ctx) {
       .map((e) => {
         const recs = loadRecords(e.id);
         return {
-          id: e.id, name: `${e.last_name} ${e.first_name}`, job_title: e.job_title, department: e.department, contract_type: e.contract_type,
+          id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, job_title: e.job_title, department: e.department, contract_type: e.contract_type,
           start_date: e.start_date, exit_date: e.exit_date || e.end_date, exit_reason: e.exit_reason, exit_notes: e.exit_notes,
           to_return: recs.filter((r) => r.kind === 'equipment' && r.status === 'a_restituer').map((r) => r.title),
           to_close: recs.filter((r) => r.kind === 'access' && r.status === 'a_fermer').map((r) => r.title),
@@ -355,7 +355,7 @@ function register(app, ctx) {
       const tr = records.filter((r) => r.kind === 'training').map((r) => ({ ...r, ...trainingState(r) }));
       const iv = interviewStatus(e, records);
       return {
-        id: e.id, name: `${e.last_name} ${e.first_name}`, department: d, job_title: e.job_title, pole: e.pole, site_name: e.site_name, contract_type: e.contract_type,
+        id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, department: d, job_title: e.job_title, pole: e.pole, site_name: e.site_name, contract_type: e.contract_type,
         start_date: e.start_date,
         trainings: tr.map((t) => ({ category: t.category, title: t.title, date: t.date, due: t.due, expired: t.expired })),
         sst_valid: tr.some((t) => ['sst', 'mac_sst'].includes(t.category) && !t.expired) || Boolean(e.sst_trained),

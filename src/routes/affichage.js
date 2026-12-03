@@ -118,7 +118,7 @@ function register(app, ctx) {
   app.get('/api/affichage/files/:id/acks', auth, role('admin'), (req, res) => {
     const f = fileOf(req);
     const acks = q.all('SELECT user_id, at FROM company_file_acks WHERE file_id = ?', f.id);
-    res.json(usersOf(req.user.company_id).map((u) => ({ name: `${u.last_name} ${u.first_name}`, at: acks.find((a) => a.user_id === u.id)?.at || null })));
+    res.json(usersOf(req.user.company_id).map((u) => ({ name: `${u.first_name} ${String(u.last_name).toUpperCase()}`, at: acks.find((a) => a.user_id === u.id)?.at || null })));
   });
 
   app.get('/api/affichage/panneau.pdf', auth, async (req, res, next) => {

@@ -325,7 +325,7 @@ function register(app, ctx) {
         for (const ch of employeeChains(q, e, c)) {
           for (const a of ch.items) {
             if (a.end_date < R.addDays(today(), -90)) continue;
-            for (const t of A.checklist(a, ch, today())) if (t.late) out.push({ name: `${e.first_name} ${e.last_name}`, employee_id: e.id, text: t.text, key: t.key });
+            for (const t of A.checklist(a, ch, today())) if (t.late) out.push({ name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, employee_id: e.id, text: t.text, key: t.key });
           }
         }
       }

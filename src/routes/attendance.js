@@ -415,7 +415,7 @@ function register(app, ctx) {
     res.json(emps.map((e) => {
       const a = accrualFor(e, c, req.params.period);
       const rec = q.get('SELECT days, computed_at FROM leave_accruals WHERE employee_id = ? AND period = ?', e.id, req.params.period);
-      return a && { employee_id: e.id, name: `${e.last_name} ${e.first_name}`, computed: a.days, recorded: rec?.days ?? null, recorded_at: rec?.computed_at ?? null };
+      return a && { employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, computed: a.days, recorded: rec?.days ?? null, recorded_at: rec?.computed_at ?? null };
     }).filter(Boolean));
   });
 

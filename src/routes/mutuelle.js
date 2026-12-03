@@ -133,7 +133,7 @@ function register(app, ctx) {
     const f = docOf(req);
     const acks = q.all('SELECT user_id, at FROM company_file_acks WHERE file_id = ?', f.id);
     res.json(q.all(`SELECT u.id, e.first_name, e.last_name FROM users u JOIN employees e ON e.id = u.employee_id WHERE u.company_id = ? AND e.active = 1 ORDER BY e.last_name`, req.user.company_id)
-      .map((u) => ({ name: `${u.last_name} ${u.first_name}`, at: acks.find((a) => a.user_id === u.id)?.at || null })));
+      .map((u) => ({ name: `${u.first_name} ${String(u.last_name).toUpperCase()}`, at: acks.find((a) => a.user_id === u.id)?.at || null })));
   });
   // Compatibilité : ancienne notice unique
   app.get('/api/mutuelle/notice', auth, (req, res) => {

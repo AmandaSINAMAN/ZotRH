@@ -65,7 +65,7 @@ test('affichage : liste selon l\'effectif, documents, prise de connaissance, pan
   assert.ok(l.items.find((x) => x.key === 'duerp').docs[0].acked_at);
   assert.equal((await lea('GET', `/api/affichage/files/${duerp.id}/acks`)).status, 403);
   const acks = (await admin('GET', `/api/affichage/files/${duerp.id}/acks`)).data;
-  assert.deepEqual(acks.map((x) => [x.name, Boolean(x.at)]), [['B A', false], ['Hoarau Léa', true]]);
+  assert.deepEqual(acks.map((x) => [x.name, Boolean(x.at)]), [['A B', false], ['Léa HOARAU', true]]);
   a = (await admin('GET', '/api/affichage')).data;
   assert.deepEqual([it('duerp').docs[0].ack_count, it('duerp').docs[0].ack_total], [1, 2]);
 

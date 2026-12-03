@@ -160,7 +160,7 @@ function register(app, ctx) {
         `Vos données seront conservées au plus deux ans, puis effacées ; vous pouvez demander leur suppression à tout moment.`];
       let emailed = false, error = null;
       if ((req.body || {}).send && c.email && mail && mail.cfgOf(req.user.company_id).enabled) {
-        const r = await mail.send(req.user.company_id, { to: c.email, name: `${c.first_name} ${c.last_name}`, subject: `Votre candidature chez ${co.name}`, title: 'Votre candidature', lines, url: '/', button: co.name, category: 'recrutement' });
+        const r = await mail.send(req.user.company_id, { to: c.email, name: `${c.first_name} ${String(c.last_name).toUpperCase()}`, subject: `Votre candidature chez ${co.name}`, title: 'Votre candidature', lines, url: '/', button: co.name, category: 'recrutement' });
         emailed = r.ok; error = r.error;
       }
       q.run("UPDATE candidates SET stage = 'refuse', updated_at = datetime('now') WHERE id = ?", c.id);

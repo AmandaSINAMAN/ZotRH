@@ -40,7 +40,7 @@ function register(app, ctx) {
     const inp = inputs(e, b.exit_date);
     const s = soldeDeToutCompte({ employee: e, exit_date: b.exit_date, motif: b.motif, monthlyGross: inp.monthlyGross, contractGross: inp.contractGross,
       noticeMonthsPaid: Number(b.notice_months_paid || 0), precariteRate: b.precarite_rate === undefined || b.precarite_rate === '' ? 10 : Number(b.precarite_rate) });
-    res.json({ ...s, employee: { name: `${e.first_name} ${e.last_name}`, start_date: e.start_date, contract_type: e.contract_type, cp_days: e.leave_balance_days },
+    res.json({ ...s, employee: { name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, start_date: e.start_date, contract_type: e.contract_type, cp_days: e.leave_balance_days },
       payslips_known: inp.known, months: inp.months });
   });
 

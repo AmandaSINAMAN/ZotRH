@@ -127,7 +127,7 @@ async function renderRequest({ kind, company, info, employee, request, signedAt,
     const b = request.beneficiaries || [];
     if (b.length) {
       y -= 4; write('Ayants droit à couvrir (cotisation à ma charge)', { bold: true, color: bordeaux });
-      for (const x of b) write(`- ${RELATIONS[x.relation] || x.relation} : ${x.last_name} ${x.first_name}${x.birth_date ? `, né(e) le ${frDate(x.birth_date)}` : ''}${x.csp ? `, ${x.csp}` : ''}${x.nir ? `, n° SS ${x.nir}` : ''}`);
+      for (const x of b) write(`- ${RELATIONS[x.relation] || x.relation} : ${x.first_name} ${String(x.last_name).toUpperCase()}${x.birth_date ? `, né(e) le ${frDate(x.birth_date)}` : ''}${x.csp ? `, ${x.csp}` : ''}${x.nir ? `, n° SS ${x.nir}` : ''}`);
     }
     if ((request.pieces_list || []).length) { y -= 4; write('Pièces jointes', { bold: true, color: bordeaux }); request.pieces_list.forEach((p) => write(`- ${p}`)); }
     if (request.regles) { y -= 4; write('Règles de changement de niveau', { bold: true, color: bordeaux }); write(request.regles, { size: 9 }); }

@@ -182,7 +182,7 @@ function register(app, ctx) {
     res.json(rows.map((e) => {
       const self = e.id === req.user.employee_id;
       const show = true; // coordonnées professionnelles toujours visibles ; jamais de coordonnées personnelles
-      return { id: e.id, user_id: users.get(e.id) || null, self, name: `${e.first_name} ${e.last_name}`, job: e.job_title || '', department: e.department || '', site: e.site_name || '',
+      return { id: e.id, user_id: users.get(e.id) || null, self, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, job: e.job_title || '', department: e.department || '', site: e.site_name || '',
         phone: show ? e.phone_pro : null, email: show ? e.email_pro : null, presence: presence(e, now) };
     }));
   });

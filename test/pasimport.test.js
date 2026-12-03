@@ -24,7 +24,7 @@ test('taux de prélèvement à la source : compte rendu normé ou tableau, aper�
   const p = (await call('POST', '/api/pas/import', crm, 'text/plain')).data;
   assert.equal(p.changes, 2); assert.equal(p.unmatched, 0);
   assert.ok(!JSON.stringify(p).includes('2950197411001'), 'aucun n° de sécurité sociale renvoyé');
-  assert.equal(p.rows.find((r) => r.name.startsWith('Hoarau')).old_rate, 3);
+  assert.equal(p.rows.find((r) => r.name.includes('HOARAU')).old_rate, 3);
   assert.deepEqual((await call('POST', `/api/pas/import/${p.token}/apply`)).data, { updated: 2 });
   assert.equal(db.prepare('SELECT pas_rate FROM employees WHERE id = ?').get(L.id).pas_rate, 7.5);
   // Tableau simple

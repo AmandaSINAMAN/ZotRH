@@ -63,7 +63,7 @@ function register(app, ctx) {
       for (const p of q.all("SELECT p.employee_id, p.answers_enc, p.shared_at, e.first_name, e.last_name FROM interview_preps p JOIN employees e ON e.id = p.employee_id WHERE p.company_id = ? AND p.shared_at >= ? AND e.active = 1", companyId, R.addDays(t, -365))) {
         let a = {}; try { a = JSON.parse(decrypt(p.answers_enc)); } catch { a = {}; }
         const wish = String(a.formations || a.besoins || '').trim();
-        if (wish) out.push({ employee_id: p.employee_id, name: `${p.first_name} ${p.last_name}`, reason: `Souhait exprimé en entretien : « ${wish.slice(0, 160)} »`, title: wish.slice(0, 120), category: 'metier', nature: 'developpement', priority: 2 });
+        if (wish) out.push({ employee_id: p.employee_id, name: `${p.first_name} ${String(p.last_name).toUpperCase()}`, reason: `Souhait exprimé en entretien : « ${wish.slice(0, 160)} »`, title: wish.slice(0, 120), category: 'metier', nature: 'developpement', priority: 2 });
       }
     } catch { /* module des entretiens absent */ }
     return out.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'fr'));

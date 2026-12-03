@@ -180,7 +180,7 @@ function register(app, ctx) {
     ws.columns.forEach((col, i) => { col.width = i < 4 ? 16 : i === ws.columns.length - 1 ? 50 : 13; });
     const d = wb.addWorksheet('Détail des éléments');
     d.addRow(['Salarié', 'Élément', 'Libellé', 'Valeur', 'Unité', 'Commentaire', 'Ajouté après transmission']).font = { bold: true };
-    for (const i of items) d.addRow([`${i.last_name} ${i.first_name}`, KINDS[i.kind]?.label || i.kind, i.label, i.value, unitText(KINDS[i.kind]), i.comment || '', i.after_sent ? 'oui' : '']);
+    for (const i of items) d.addRow([`${i.first_name} ${String(i.last_name).toUpperCase()}`, KINDS[i.kind]?.label || i.kind, i.label, i.value, unitText(KINDS[i.kind]), i.comment || '', i.after_sent ? 'oui' : '']);
     d.columns.forEach((col) => { col.width = 24; });
     // Paie par l'Urssaf (TTS / TESE) : une fiche par salarié, dans l'ordre de la saisie mensuelle
     if (c.payroll_mode === 'urssaf') {

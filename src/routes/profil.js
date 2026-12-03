@@ -186,7 +186,7 @@ function register(app, ctx) {
       }
       if (to === undefined || to === e.manager_id) continue;
       const name = (id) => { const x = emps.find((y) => y.id === id); return x ? `${x.first_name} ${x.last_name}` : 'personne (en haut)'; };
-      changes.push({ id: e.id, name: `${e.first_name} ${e.last_name}`, from: e.manager_id ? name(e.manager_id) : 'personne', to: name(to), manager_id: to });
+      changes.push({ id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, from: e.manager_id ? name(e.manager_id) : 'personne', to: name(to), manager_id: to });
     }
     if (b.apply) {
       for (const c of changes) q.run('UPDATE employees SET manager_id = ? WHERE id = ? AND company_id = ?', c.manager_id, c.id, req.user.company_id);

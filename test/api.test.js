@@ -104,7 +104,7 @@ test('parcours complet : entreprise, site, salarié, badgeage, congés, variable
   r = await admin('GET', '/api/variables?period=2026-12&format=csv');
   assert.equal(r.status, 200);
   assert.match(r.data, /CP pris \(j ouvrables\)/);
-  assert.match(r.data, /Grondin Noé;CDD;[^\n]*;3;/);
+  assert.match(r.data, /Noé GRONDIN;CDD;[^\n]*;3;/);
 
   // Virement des salaires
   r = await admin('PUT', '/api/payroll/2026-11', { items: [{ employee_id: empId, net: '1520,45' }] });

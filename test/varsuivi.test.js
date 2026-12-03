@@ -82,7 +82,7 @@ test('paie par l\'Urssaf (TTS / TESE) : une fiche par salarié dans le récapitu
   await call('POST', '/api/varsuivi/2026-11/status', { status: 'verified' });
   await call('POST', '/api/varsuivi/2026-11/send');
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await call('GET', '/api/varsuivi/2026-11/file')).data);
-  const sheet = wb.worksheets.find((w) => w.name.startsWith('Hoarau'));
+  const sheet = wb.worksheets.find((w) => w.name.includes('HOARAU'));
   assert.ok(sheet, 'fiche du salarié');
   assert.ok(JSON.stringify(sheet.getSheetValues()).includes('Prime de Noël'));
 });

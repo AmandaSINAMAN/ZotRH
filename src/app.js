@@ -637,7 +637,7 @@ function createApp(db, opts = {}) {
     const url = `${origin}/?invitation=${t}`;
     // Avec les e-mails activés (Brevo), l'invitation part directement à l'adresse indiquée
     const sent = email && mail.cfgOf(req.user.company_id).enabled
-      ? await mail.send(req.user.company_id, { to: email, name: `${e.first_name} ${e.last_name}`, subject: 'Votre espace salarié ZotRH', title: `Bienvenue ${e.first_name} !`,
+      ? await mail.send(req.user.company_id, { to: email, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, subject: 'Votre espace salarié ZotRH', title: `Bienvenue ${e.first_name} !`,
         lines: [`Votre employeur vous invite à créer votre espace salarié ZotRH : planning, badgeage, congés, coffre-fort de vos documents.`, `Le lien est valable ${INVITE_DAYS} jours. Vous choisirez vous-même votre mot de passe.`], url, button: 'Créer mon espace', category: 'invitation' })
       : null;
     res.status(201).json({ url, expires_days: INVITE_DAYS, email: email || null, first_name: e.first_name, emailed: Boolean(sent?.ok), email_error: sent && !sent.ok ? sent.error : null });
@@ -1017,7 +1017,7 @@ function createApp(db, opts = {}) {
         return {
           overtime_mode: ce.overtime_mode, rcc_credit_hours: rccCredit, rcc_maj_hours: Math.round(majHours * 100) / 100, recup_hours: Math.round(recupHours * 100) / 100,
           cp_acquired: rec ? rec.days : (acc ? acc.days : 0), cp_acquired_recorded: Boolean(rec),
-          employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract_type: e.contract_type,
+          employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, contract_type: e.contract_type,
           // En repos compensateur, les heures sup ne sont pas payées : elles alimentent le compteur
           // Au-delà du plafond annuel de conversion, les heures sup redeviennent payées
           hours_worked: sum('hours'), overtime_25: rcc ? Math.round(paid25 * 100) / 100 : sum('overtime25'), overtime_50: rcc ? Math.round(paid50 * 100) / 100 : sum('overtime50'),
@@ -1174,7 +1174,7 @@ function createApp(db, opts = {}) {
     const { xml, count, totalCents } = buildSalaryTransfer({
       debtor: { name: c.name, iban: decrypt(c.iban_enc), bic: c.bic || '' },
       payments: rows.map((r) => ({
-        name: `${r.first_name} ${r.last_name}`, iban: decrypt(r.iban_enc), bic: r.bic,
+        name: `${r.first_name} ${String(r.last_name).toUpperCase()}`, iban: decrypt(r.iban_enc), bic: r.bic,
         amountCents: r.net_cents, ref: `SAL-${period}-${r.id}`,
       })),
       executionDate: exec, label: `Salaire ${period}`, messageId: `ZOTRH-${c.id}-${period}-${Date.now()}`,
@@ -1386,7 +1386,7 @@ function createApp(db, opts = {}) {
         import_id: id,
         period: periods[0] || null,
         pages: pages.map((p) => ({ page: p.page, ...matchPage(p.text, emps), period: findPeriod(p.text), net_cents: findNetPaid(p.text) })),
-        employees: emps.map((e) => ({ id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule,
+        employees: emps.map((e) => ({ id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, matricule: e.matricule,
           ebulletin_optout: e.ebulletin_optout, ebulletin_info_at: e.ebulletin_info_at, ebulletin_ready_from: ebulletinReadyFrom(e) })),
       });
     } catch (err) { next(err); }
@@ -1716,7 +1716,7 @@ function createApp(db, opts = {}) {
     const p = visiblePost(req, req.params.id);
     const reads = new Map(q.all('SELECT * FROM post_reads WHERE post_id = ?', p.id).map((r) => [r.user_id, r]));
     res.json(audienceUsers(req.user.company_id, p.site_id).map((u) => ({
-      name: u.first_name ? `${u.last_name} ${u.first_name}` : `Compte ${u.id}`,
+      name: u.first_name ? `${u.first_name} ${String(u.last_name).toUpperCase()}` : `Compte ${u.id}`,
       read_at: reads.get(u.id)?.read_at || null, acked_at: reads.get(u.id)?.acked_at || null,
     })));
   });

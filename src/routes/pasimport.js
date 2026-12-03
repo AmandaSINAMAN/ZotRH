@@ -96,7 +96,7 @@ function register(app, ctx) {
           const m = emps.filter((x) => norm(x.last_name) === norm(p.last_name) && (!p.first_name || norm(x.first_name) === norm(p.first_name)));
           if (m.length === 1) { e = m[0]; how = 'nom et prénom'; }
         }
-        rows.push({ employee_id: e?.id || null, name: e ? `${e.last_name} ${e.first_name}` : `${p.last_name || ''} ${p.first_name || ''}`.trim() || 'Salarié non identifié',
+        rows.push({ employee_id: e?.id || null, name: e ? `${e.first_name} ${String(e.last_name).toUpperCase()}` : `${p.last_name || ''} ${p.first_name || ''}`.trim() || 'Salarié non identifié',
           found: Boolean(e), how, old_rate: e ? e.pas_rate : null, new_rate: p.rate });
       }
       const token = require('node:crypto').randomBytes(12).toString('hex');

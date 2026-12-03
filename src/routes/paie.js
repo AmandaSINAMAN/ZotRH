@@ -154,7 +154,7 @@ function register(app, ctx) {
   const rowOut = (p, e) => {
     const data = JSON.parse(p.data);
     return {
-      id: p.id, employee_id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, contract_type: e.contract_type,
+      id: p.id, employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, matricule: e.matricule, contract_type: e.contract_type,
       status: p.status, vars: JSON.parse(p.vars), brut: data.brut, totals: data.totals, warnings: data.warnings, regime: data.regime,
       lines: data.lines, gross: data.gross, engine_version: p.engine_version, computed_at: p.computed_at, validated_at: p.validated_at,
     };
@@ -238,7 +238,7 @@ function register(app, ctx) {
     const rows = emps.filter((e) => e.start_date <= end && (!e.end_date || e.end_date >= start)).map((e) => {
       const p = slips.find((s) => s.employee_id === e.id);
       if (p) return rowOut(p, e);
-      return { employee_id: e.id, name: `${e.last_name} ${e.first_name}`, matricule: e.matricule, contract_type: e.contract_type, status: 'todo',
+      return { employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, matricule: e.matricule, contract_type: e.contract_type, status: 'todo',
         warnings: e.base_salary_cents ? [] : [e.contract_type === 'STAGE' ? 'Montant de la gratification à renseigner dans la fiche.' : 'Salaire de base à renseigner dans la fiche.'] };
     });
     res.json({ period, payroll_live: Boolean(c.payroll_live), rows });
@@ -354,7 +354,7 @@ function register(app, ctx) {
         const p = e && q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
         const z = p && JSON.parse(p.data);
         rows.push({
-          page: i + 1, employee_id: e?.id ?? null, name: e ? `${e.last_name} ${e.first_name}` : null,
+          page: i + 1, employee_id: e?.id ?? null, name: e ? `${e.first_name} ${String(e.last_name).toUpperCase()}` : null,
           actual: { brut, net_before_tax: net, net_taxable: num(/Net\s+Imposable\s*:?\s+(-?[\d\s]+[.,]\d{2})/i, text) },
           zotrh: z ? { brut: z.brut, net_before_tax: z.totals.net_before_tax, net_taxable: z.totals.net_taxable } : null,
           diff: z && net != null ? r2(z.totals.net_before_tax - net) : null,
@@ -458,7 +458,7 @@ function register(app, ctx) {
       const headcount = headcountOf(c.id);
       const rows = [];
       for (const p of q.all('SELECT p.data, e.* FROM payslips p JOIN employees e ON e.id = p.employee_id WHERE p.company_id = ? AND p.period = ? ORDER BY e.last_name', c.id, period)) {
-        const slip = JSON.parse(p.data), name = `${p.last_name} ${p.first_name}`;
+        const slip = JSON.parse(p.data), name = `${p.first_name} ${String(p.last_name).toUpperCase()}`;
         const why = OF.comparable(slip, p);
         if (why) { rows.push({ name, status: 'skip', note: why }); continue; }
         const site = vmSite(c, p);
@@ -509,7 +509,7 @@ function register(app, ctx) {
         const slip = JSON.parse(p.data);
         if (slip.regime === 'stage') continue;
         const year = q.all('SELECT data FROM payslips WHERE employee_id = ? AND period BETWEEN ? AND ? ORDER BY period', p.employee_id, `${period.slice(0, 4)}-01`, period).map((x) => JSON.parse(x.data));
-        const row = { employee_id: p.employee_id, name: `${p.last_name} ${p.first_name}`, status: p.status, ...LOD.checkSlip(slip), year: LOD.yearToDate(year) };
+        const row = { employee_id: p.employee_id, name: `${p.first_name} ${String(p.last_name).toUpperCase()}`, status: p.status, ...LOD.checkSlip(slip), year: LOD.yearToDate(year) };
         if (online && row.status !== 'info') {
           const o = await onlineLodeom(LOD.apiSituation(slip, period, c));
           row.online = o.error ? { error: o.error } : { amount: o.amount, diff: Math.round((row.applied - o.amount) * 100) / 100 };

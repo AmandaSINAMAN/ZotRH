@@ -223,7 +223,7 @@ function register(app, ctx) {
           departures: list.filter((p) => p.departed).length,
         },
         rows: list.map((p) => ({
-          name: `${p.first_name} ${p.last_name}`, action: p.employee_id ? 'mise à jour' : p.fields.start_date ? 'création' : 'ignoré',
+          name: `${p.first_name} ${String(p.last_name).toUpperCase()}`, action: p.employee_id ? 'mise à jour' : p.fields.start_date ? 'création' : 'ignoré',
           fields: Object.keys(p.fields), records: p.records.length, departed: Boolean(p.departed), sheets: [...p.sheets], warnings: p.warnings,
         })),
       });

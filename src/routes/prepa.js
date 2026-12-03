@@ -36,7 +36,7 @@ function register(app, ctx) {
     const six = R.addDays(today(), -6 * 365);
     const since = lastPro || R.addDays(today(), -2 * 365);
     return {
-      name: `${e.first_name} ${e.last_name}`, job: e.job_title, start: e.start_date, last_pro: lastPro,
+      name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, job: e.job_title, start: e.start_date, last_pro: lastPro,
       trainings: recs.filter((r) => r.kind === 'training' && r.date && r.date >= since).map((r) => ({ title: r.title, date: r.date })),
       trainings6: recs.filter((r) => r.kind === 'training' && r.date && r.date >= six).map((r) => ({ title: r.title, date: r.date })),
       pros: pros.filter((d) => d >= six),

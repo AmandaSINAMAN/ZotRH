@@ -104,8 +104,8 @@ function personFromIdentity(ref, e, id) {
 /** Rapproche un salarié ZotRH de son identité dans la DSN de référence (matricule, puis nom et prénom). */
 function findPerson(ref, e) {
   if (e.matricule) { const p = ref.people.find((x) => x.matricule && x.matricule === e.matricule); if (p) return p; }
-  const a = norm(`${e.last_name} ${e.first_name}`);
-  return ref.people.find((x) => norm(`${x.last_name} ${x.first_name}`) === a) || null;
+  const a = norm(`${e.first_name} ${String(e.last_name).toUpperCase()}`);
+  return ref.people.find((x) => norm(`${x.first_name} ${String(x.last_name).toUpperCase()}`) === a) || null;
 }
 
 /** Ancienneté en mois révolus à la fin de la période. */

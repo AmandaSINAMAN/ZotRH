@@ -106,7 +106,7 @@ function entretiensStatus(employees, lastByEmployee, today) {
     if (['STAGE'].includes(e.contract_type)) continue;
     const ref = lastByEmployee[e.id] || e.start_date;
     const due = addMonths(ref, 24);
-    const row = { employee_id: e.id, name: `${e.first_name} ${e.last_name}`, last: lastByEmployee[e.id] || null, due };
+    const row = { employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, last: lastByEmployee[e.id] || null, due };
     if (due <= today) overdue.push(row); else if (due <= addMonths(today, 3)) soon.push(row);
   }
   return { overdue, soon };

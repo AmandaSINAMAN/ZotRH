@@ -34,7 +34,7 @@ function locate(items, emps) {
       const other = items.find((o) => o !== it && Math.abs(o.x - it.x) < 120 && Math.abs(o.y - it.y) < it.h * 3 && has(o.n, has(it.n, last) ? first : last));
       if (other) { best = { x: (it.x + other.x) / 2, y: Math.min(it.y, other.y) }; break; }
     }
-    if (best) found.push({ id: e.id, name: `${e.first_name} ${e.last_name}`, ...best });
+    if (best) found.push({ id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, ...best });
   }
   // Un même bloc attribué à deux fiches (homonymes) : on n'en garde aucune
   return found.filter((f) => found.filter((g) => Math.abs(g.x - f.x) < 2 && Math.abs(g.y - f.y) < 2).length === 1);
@@ -83,7 +83,7 @@ function propose(found, width) {
 async function readOrgchart(buffer, emps) {
   const { items, width } = await textItems(buffer);
   const found = locate(items, emps);
-  return { proposals: propose(found, width), not_found: emps.filter((e) => !found.some((f) => f.id === e.id)).map((e) => `${e.first_name} ${e.last_name}`) };
+  return { proposals: propose(found, width), not_found: emps.filter((e) => !found.some((f) => f.id === e.id)).map((e) => `${e.first_name} ${String(e.last_name).toUpperCase()}`) };
 }
 
 /** Niveau déduit de l'intitulé de poste quand il n'a pas été choisi (couleurs de la légende). */

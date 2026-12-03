@@ -157,11 +157,11 @@ function register(app, ctx) {
       const out = [];
       for (const e of emps) {
         const buf = await produce(c, t, e);
-        if (buf.missing && buf.missing.length && !b.force) { out.push({ employee_id: e.id, name: `${e.first_name} ${e.last_name}`, missing: buf.missing }); continue; }
+        if (buf.missing && buf.missing.length && !b.force) { out.push({ employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, missing: buf.missing }); continue; }
         const docId = storeDocument(req, e.id, 'modele', today().slice(0, 7), t.title, buf);
         q.run('UPDATE documents SET action = ?, folder = ? WHERE id = ?', action === 'none' ? null : action, folder, docId);
         q.run('INSERT INTO doc_template_sends (template_id, employee_id, document_id, sent_by) VALUES (?,?,?,?)', t.id, e.id, docId, req.user.id);
-        out.push({ employee_id: e.id, name: `${e.first_name} ${e.last_name}`, document_id: docId });
+        out.push({ employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, document_id: docId });
       }
       const blocked = out.filter((x) => x.missing);
       audit(req, 'modele.send', { id: t.id, action, sent: out.length - blocked.length, blocked: blocked.length });

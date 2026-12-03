@@ -50,7 +50,7 @@ function register(app, ctx) {
     let smic = null; try { smic = (await keyParameters(`01/${m}/${y}`)).smic_hourly * 151.67; } catch { smic = null; }
     const grid = gridOf(companyId), unit = unitOf(companyId);
     return q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 ORDER BY last_name', companyId)
-      .map((e) => ({ employee_id: e.id, name: `${e.last_name} ${e.first_name}`, classification: e.classification, weekly_hours: e.weekly_hours, ...O.checkSalary({ employee: e, grid, unit, date: t, smicMonthly: smic }) }))
+      .map((e) => ({ employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, classification: e.classification, weekly_hours: e.weekly_hours, ...O.checkSalary({ employee: e, grid, unit, date: t, smicMonthly: smic }) }))
       .filter((x) => x.full_time != null);
   }
   app.get('/api/grille/controle', auth, role('admin'), async (req, res, next) => {

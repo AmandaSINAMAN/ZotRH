@@ -83,7 +83,7 @@ async function renderCourrier({ template, company, employee, date, answers = {},
       y -= (o.size || 10) * 1.45;
     }
   };
-  const e = { name: `${employee.first_name} ${employee.last_name}`, civ: 'Madame, Monsieur' };
+  const e = { name: `${employee.first_name} ${String(employee.last_name).toUpperCase()}`, civ: 'Madame, Monsieur' };
   write(company.name, { bold: true, size: 12 });
   if (company.address) write(company.address, { color: grey, size: 9 });
   if (company.siret) write(`SIRET ${company.siret}`, { color: grey, size: 9 });

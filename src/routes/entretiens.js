@@ -30,7 +30,7 @@ function register(app, ctx) {
     const out = [];
     for (const e of q.all(`SELECT e.*, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.last_name`, companyId)) {
-      for (const x of E.schedule(e, rules, doneOf(e), t)) out.push({ ...x, employee_id: e.id, name: `${e.last_name} ${e.first_name}`, contract: E.contractOf(e), site: e.site_name || null });
+      for (const x of E.schedule(e, rules, doneOf(e), t)) out.push({ ...x, employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, contract: E.contractOf(e), site: e.site_name || null });
     }
     return { rules, rows: out };
   }

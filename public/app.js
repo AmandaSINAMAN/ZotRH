@@ -728,7 +728,7 @@ async function viewMonth(v, mgr) {
         const s0 = a.start_date < w ? w : a.start_date, e0 = a.end_date > wEnd ? wEnd : a.end_date;
         const self = a.employee_id === ME.employee?.id;
         return { c: col(s0), span: col(e0) - col(s0) + 1, cls: `ev-abs ${a.status === 'pending' ? 'pending' : ''} ${self ? 'self' : ''}`,
-          html: `${a.start_date < w ? '‹ ' : ''}<strong>${esc(a.first_name)} ${esc(a.last_name)}</strong> · ${a.status === 'pending' ? 'demande en attente' : esc(leaveName(a))}${a.end_date > wEnd ? ' ›' : ''}`, title: absText(a) };
+          html: `${a.start_date < w ? '‹ ' : ''}<strong>${pn(a)}</strong> · ${a.status === 'pending' ? 'demande en attente' : esc(leaveName(a))}${a.end_date > wEnd ? ' ›' : ''}`, title: absText(a) };
       }),
       ...cal.events.filter((e) => e.event_at.slice(0, 10) >= w && e.event_at.slice(0, 10) <= wEnd).map((e) => ({ c: col(e.event_at.slice(0, 10)), span: 1, cls: `ev-post ${e.rsvp === 'yes' ? 'going' : ''}`, href: '#/annonces',
         html: `${e.rsvp === 'yes' ? '✓ ' : ''}${e.event_at.slice(11, 16)} ${esc(e.title)}`, title: `${e.title}${e.location ? ` — ${e.location}` : ''}${e.rsvp === 'yes' ? ' (vous participez)' : ''}` })),
@@ -849,7 +849,7 @@ async function viewPlanning(v) {
         const head = grouped && (idx === 0 || rows[idx - 1].employee.site_id !== r.employee.site_id)
           ? `<div class="pg-group" style="--sc:${color(r.employee.site_id)}"><i></i>${esc(siteName(r.employee.site_id))} <small class="muted">${rows.filter((x) => x.employee.site_id === r.employee.site_id).length} salarié(s)</small></div>` : '';
         const e = r.employee, contract = Math.round(e.weekly_hours * 60), pct = contract ? Math.min(130, Math.round(r.planned_minutes / contract * 100)) : 0;
-        return `${head}<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<span><strong>${esc(e.first_name)} ${esc(e.last_name)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
+        return `${head}<div class="pg-who"><div class="who-line">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<span><strong>${pn(e)}</strong>${e.planning_type === 'fixe' ? ' <span class="tag-fixe" title="Planning fixe : semaine type reportée">fixe</span>' : ''}<small>${esc(e.job_title || '')}</small></span></div>
             <div class="hours ${r.planned_minutes > contract ? 'over' : r.planned_minutes < contract ? 'under' : ''}"><span style="width:${Math.min(100, pct)}%"></span></div><small class="${r.planned_minutes > contract ? 'warn-t' : 'muted'}">${hhmm(r.planned_minutes)} / ${hhmm(contract)}</small></div>
           ${data.days.map((d, k) => {
             const shifts = r.shifts.filter((x) => x.date === d.date);
@@ -955,7 +955,7 @@ async function sharedPlannings(box, week) {
   box.innerHTML = `<div class="card"><h2>Partage de mon planning</h2>
     <div class="row"><label style="margin:0">Mes collègues peuvent voir mon planning :<select id="pshare">${[['none', 'Seulement moi et l\'administrateur'], ['manager', 'Les personnes que j\'encadre'], ['department', 'Mon service'], ['company', 'Toute la structure']].map(([k, l]) => `<option value="${k}" ${k === share ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <p class="small muted">L'administrateur voit toujours votre planning pour l'organiser, comme un responsable d'équipe s'il y en a un. Les créneaux marqués « privé » apparaissent « Occupé », sans objet ni lieu. Vos absences restent visibles de tous sans motif, dans l'agenda de l'équipe.</p>
-    ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${esc(r.employee.first_name)} ${esc(r.employee.last_name)}</strong>
+    ${d.rows.length ? `<h2>Plannings partagés avec moi — semaine du ${fr(d.week)}</h2>${d.rows.map((r) => `<div class="absent"><strong>${pn(r.employee)}</strong>
       <span class="small">${r.shifts.map((s) => `${DAYS[(new Date(s.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${s.start_time}–${s.end_time}${s.label ? ` <span class="muted">${esc(s.label)}</span>` : ''}`).join(' · ') || '<span class="muted">aucun créneau</span>'}</span></div>`).join('')}` : ''}</div>`;
   $('#pshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/me/planning-share', { share: e.target.value }); ME.employee.planning_share = e.target.value; toast('Partage enregistré'); } catch (err) { toast(err.message); } });
   // Partage avec des personnes précises (recherche par nom, prénom ou e-mail)
@@ -966,7 +966,7 @@ async function sharedPlannings(box, week) {
   const draw = () => {
     holder.innerHTML = `<div class="pshare-people"><label style="margin:0">Partager aussi avec des personnes précises<span class="row" style="flex-wrap:nowrap"><input id="psq" placeholder="Nom, prénom ou adresse e-mail" autocomplete="off" style="flex:1"></span></label>
       <div id="psres" class="row small"></div>
-      <div class="row">${people.map((x) => `<span class="pill chip">${esc(x.first_name)} ${esc(x.last_name)} <button type="button" class="linkbtn" data-psdel="${x.id}" aria-label="Retirer ${esc(x.first_name)}">✕</button></span>`).join('') || '<span class="small muted">Aucune personne ajoutée.</span>'}</div></div>`;
+      <div class="row">${people.map((x) => `<span class="pill chip">${pn(x)} <button type="button" class="linkbtn" data-psdel="${x.id}" aria-label="Retirer ${esc(x.first_name)}">✕</button></span>`).join('') || '<span class="small muted">Aucune personne ajoutée.</span>'}</div></div>`;
     const save = async () => { try { const r = await api('PUT', '/api/me/planning-share', { people: people.map((x) => x.id) }); toast(r.people.length ? `Planning partagé avec ${r.people.length} personne(s)` : 'Partage individuel retiré'); draw(); } catch (e) { toast(e.message); } };
     holder.querySelectorAll('[data-psdel]').forEach((b) => b.addEventListener('click', () => { people = people.filter((x) => String(x.id) !== b.dataset.psdel); save(); }));
     let timer;
@@ -974,7 +974,7 @@ async function sharedPlannings(box, week) {
       clearTimeout(timer);
       timer = setTimeout(async () => {
         const list = (await api('GET', `/api/colleagues/search?q=${encodeURIComponent(ev.target.value)}`)).filter((x) => !people.some((p) => p.id === x.id));
-        $('#psres').innerHTML = list.map((x) => `<button type="button" class="ghost small" data-psadd="${x.id}">+ ${esc(x.first_name)} ${esc(x.last_name)}${x.job_title ? ` · ${esc(x.job_title)}` : ''}</button>`).join('')
+        $('#psres').innerHTML = list.map((x) => `<button type="button" class="ghost small" data-psadd="${x.id}">+ ${pn(x)}${x.job_title ? ` · ${esc(x.job_title)}` : ''}</button>`).join('')
           || (ev.target.value.trim().length >= 2 ? '<span class="muted">Personne trouvée. Pour une adresse e-mail, tapez-la en entier.</span>' : '');
         $('#psres').querySelectorAll('[data-psadd]').forEach((b) => b.addEventListener('click', () => { people.push(list.find((x) => String(x.id) === b.dataset.psadd)); save(); }));
       }, 250);
@@ -986,7 +986,7 @@ async function sharedPlannings(box, week) {
 function shiftForm(v, data, sites, s) {
   const f = $('#shf');
   f.innerHTML = `<div class="card"><h2>${s.id ? 'Modifier le créneau' : 'Nouveau créneau'}</h2><form id="sform"><div class="grid">
-    <label>Salarié<select name="employee_id">${data.rows.map((r) => `<option value="${r.employee.id}" ${r.employee.id === s.employee_id ? 'selected' : ''}>${esc(r.employee.last_name)} ${esc(r.employee.first_name)}</option>`).join('')}</select></label>
+    <label>Salarié<select name="employee_id">${data.rows.map((r) => `<option value="${r.employee.id}" ${r.employee.id === s.employee_id ? 'selected' : ''}>${pn(r.employee)}</option>`).join('')}</select></label>
     <label>Date<input type="date" name="date" required value="${esc(s.date)}"></label>
     <label>Début<input type="time" name="start_time" required value="${esc(s.start_time)}"></label>
     <label>Fin<input type="time" name="end_time" required value="${esc(s.end_time)}"></label>
@@ -1219,7 +1219,7 @@ async function viewVault(v) {
   loadFolders();
   onSubmit($('#vff'), async (d) => { await api('POST', '/api/vault/folders', d); toast('Dossier créé'); $('#vff').reset(); loadFolders(); });
   api('GET', '/api/employees').then((emps) => {
-    $('#up').elements.employee_id.insertAdjacentHTML('beforeend', emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join(''));
+    $('#up').elements.employee_id.insertAdjacentHTML('beforeend', emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${pn(e)}</option>`).join(''));
   });
   $('#up').addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -1277,7 +1277,7 @@ async function viewVault(v) {
     const [all, emps] = await Promise.all([api('GET', '/api/documents?scope=all'), empsP]);
     renderSalaries(all, emps); renderSignatures(all);
     $('#alldocs').innerHTML = all.length ? `<div class="table-wrap"><table id="vall"><thead><tr><th>Salarié</th><th>Document</th><th>Dossier</th><th>Déposé le</th><th>Consulté</th><th>Action demandée</th><th></th></tr></thead><tbody>
-      ${all.map((d) => `<tr data-emp="${d.employee_id}" data-type="${esc(d.kind)}" data-status="${docState(d)}" data-from="${(d.uploaded_at || '').slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td><td><button type="button" class="linkbtn" data-mv="${d.id}" data-f="${esc(folderOf(d))}" title="Changer de dossier">${ICO.folder} ${esc(folderOf(d))}</button></td><td>${dateTime(d.uploaded_at + 'Z')}</td>
+      ${all.map((d) => `<tr data-emp="${d.employee_id}" data-type="${esc(d.kind)}" data-status="${docState(d)}" data-from="${(d.uploaded_at || '').slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${pn(d)}</td><td>${esc(d.title)}</td><td><button type="button" class="linkbtn" data-mv="${d.id}" data-f="${esc(folderOf(d))}" title="Changer de dossier">${ICO.folder} ${esc(folderOf(d))}</button></td><td>${dateTime(d.uploaded_at + 'Z')}</td>
         <td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">pas encore</span>'}</td>
         <td>${!d.action ? '—' : d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : `<span class="pill warn">${d.action === 'sign' ? 'signature' : 'accusé'} en attente</span>`}</td>
         <td class="row">${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}${d.action === 'sign' && d.action_done_at ? '' : `<button class="ghost" data-del="${d.id}">Retirer</button>`}</td></tr>`).join('')}</tbody></table></div>
@@ -1310,9 +1310,9 @@ async function viewVault(v) {
       <aside class="vlist"><input type="search" id="vsq" placeholder="Rechercher un salarié…" autocomplete="off">
         ${sites.length > 1 ? `<select id="vss"><option value="">Tous les sites</option>${sites.map(([id, n]) => `<option value="${id}">${esc(n || '')}</option>`).join('')}</select>` : ''}
         <div class="vemps">${active.map((x) => { const st = stats(x.id); return `<button type="button" class="vemp ${x.id === VAULT_EMP ? 'on' : ''}" data-ve="${x.id}" data-site="${x.site_id || ''}" data-n="${esc(`${x.last_name} ${x.first_name}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase())}">
-          ${avatar(`${x.first_name} ${x.last_name}`, null, x.id)}<span><strong>${esc(x.last_name)} ${esc(x.first_name)}</strong><small class="muted">${esc(x.job_title || '')}${x.active ? '' : ' · sorti(e)'}</small></span>
+          ${avatar(`${x.first_name} ${x.last_name}`, null, x.id)}<span><strong>${pn(x)}</strong><small class="muted">${esc(x.job_title || '')}${x.active ? '' : ' · sorti(e)'}</small></span>
           <span class="vcount">${st.todo ? `<span class="pill bad" title="à signer ou à lire">${st.todo}</span>` : ''}<small class="muted">${st.n}</small></span></button>`; }).join('') || '<p class="muted small">Aucun salarié.</p>'}</div></aside>
-      <section class="vdetail">${e ? `<div class="vhead">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
+      <section class="vdetail">${e ? `<div class="vhead">${avatar(`${e.first_name} ${e.last_name}`, null, e.id)}<div><h2 style="margin:0">${pn(e)}</h2>
           <small class="muted">${esc([e.job_title, e.site_name, CONTRACTS[e.contract_type]].filter(Boolean).join(' · '))}</small></div>
           <span class="vkpis"><span><strong>${docs.length}</strong><small>documents</small></span><span><strong>${docs.filter((d) => d.action && !d.action_done_at).length}</strong><small>en attente</small></span><span><strong>${docs.filter((d) => d.action === 'sign' && d.action_done_at).length}</strong><small>signés</small></span></span></div>
         ${docs.length ? `<div class="row" style="justify-content:flex-end;margin:-4px 0 6px"><button type="button" class="ghost small danger-t" id="vpurgeemp">Retirer tous ses documents (${docs.length})</button></div>` : ''}
@@ -1348,7 +1348,7 @@ async function viewVault(v) {
     const age = (d) => Math.floor((Date.now() - Date.parse(d.uploaded_at.replace(' ', 'T') + 'Z')) / 86400000);
     box.innerHTML = `<h2>En attente du salarié (${wait.length})</h2>
       ${wait.length ? `<div class="table-wrap"><table id="vsigt"><thead><tr><th>Salarié</th><th>Document</th><th>Demande</th><th>Déposé</th><th>Ouvert</th><th></th></tr></thead><tbody>
-        ${wait.map((d) => `<tr data-emp="${d.employee_id}" data-type="${d.action}" data-from="${d.uploaded_at.slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${esc(d.last_name)} ${esc(d.first_name)}</td><td>${esc(d.title)}</td>
+        ${wait.map((d) => `<tr data-emp="${d.employee_id}" data-type="${d.action}" data-from="${d.uploaded_at.slice(0, 10)}" data-name="${esc(`${d.last_name} ${d.first_name} ${d.title}`)}"><td>${pn(d)}</td><td>${esc(d.title)}</td>
           <td>${d.action === 'sign' ? '<span class="pill warn">signature</span>' : '<span class="pill">lecture</span>'}</td>
           <td>${fr(d.uploaded_at)} <small class="${age(d) > 7 ? 'warn-t' : 'muted'}">(${age(d)} j)</small></td><td>${d.first_viewed_at ? '<span class="pill ok">oui</span>' : '<span class="pill">non</span>'}</td>
           <td class="row"><button type="button" class="ghost small" data-rem="${d.id}" ${d.reminded_at && Date.now() - Date.parse(d.reminded_at.replace(' ', 'T') + 'Z') < 86400000 ? 'disabled title="Relancé il y a moins de 24 h"' : ''}>Relancer</button></td></tr>`).join('')}</tbody></table></div>`
@@ -1646,12 +1646,12 @@ async function viewAttendance(v) {
   const gap = sum('actual_minutes') - sum('planned_minutes');
   v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('ecarts')}
     <div class="card"><h2>Demandes en attente (${reqs.length})</h2>
-      ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(r.first_name)} ${esc(r.last_name)}</strong> — ${esc(r.label)}
+      ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${pn(r)}</strong> — ${esc(r.label)}
         ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
         <div class="row"><button data-rq="${r.id}" data-s="approved">Accepter</button><button class="ghost" data-rq="${r.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Aucune demande.</p>'}
       <p class="small muted">Refuser une fin plus tardive déclenche le rappel « allez vous reposer » sur le téléphone du salarié à l'heure prévue.</p></div>
     ${props.length ? `<div class="card"><h2>Créneaux ajoutés par les salariés (${props.length})</h2>
-      ${props.map((p) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${esc(p.first_name)} ${esc(p.last_name)}</strong> ${p.informed ? '<span class="pill">pour information</span>' : '<span class="pill warn">demande</span>'} — ${esc(p.label || '')}, le ${fr(p.date)} de ${p.start_time} à ${p.end_time}
+      ${props.map((p) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${pn(p)}</strong> ${p.informed ? '<span class="pill">pour information</span>' : '<span class="pill warn">demande</span>'} — ${esc(p.label || '')}, le ${fr(p.date)} de ${p.start_time} à ${p.end_time}
         <small>${p.address ? `${ICO.pin} ${esc(p.address)} ` : ''}${goLinks(p)}</small></div>
         <div class="row">${p.informed ? `<button data-seen="${p.id}">Vu</button><button class="ghost" data-pr="${p.id}">Retirer du planning</button>` : `<button data-pa="${p.id}">Accepter</button><button class="ghost" data-pr="${p.id}">Refuser</button>`}</div></div>`).join('')}
       <p class="small muted">Accepté, le créneau compte comme temps de travail ; le salarié badge sur le lieu indiqué. Vérifiez le planning : au-delà de 10 h dans la journée, un accord collectif est nécessaire.</p></div>` : ''}
@@ -1668,7 +1668,7 @@ async function viewAttendance(v) {
     <div class="card"><div class="att-legend small"><span class="attc ok">à l'heure</span><span class="attc ecart">écart à valider</span><span class="attc a_justifier">à justifier</span><span class="attc absence">absent</span><span class="attc valide">validé</span></div>
       <div class="table-wrap"><table class="att-grid" id="attt"><thead><tr><th>Salarié</th>
       ${shown.map((i) => `<th>${DAYS[i]} ${addDaysStr(data.week, i).slice(8)}</th>`).join('')}<th class="num">Semaine</th>${data.overtime_mode === 'rcc' ? '<th class="num">Compteur</th>' : ''}<th></th></tr></thead>
-      <tbody>${data.rows.map((r) => `<tr data-emp="${r.employee.id}" data-status="${stateOf(r)}" data-name="${esc(`${r.employee.last_name} ${r.employee.first_name}`)}"><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${esc(r.employee.last_name)}</strong> ${esc(r.employee.first_name)}</a></td>
+      <tbody>${data.rows.map((r) => `<tr data-emp="${r.employee.id}" data-status="${stateOf(r)}" data-name="${esc(`${r.employee.last_name} ${r.employee.first_name}`)}"><td class="who"><a href="#" data-emp="${r.employee.id}"><strong>${pn(r.employee)}</strong></a></td>
         ${r.days.filter((d, i) => shown.includes(i)).map((d) => `<td class="attc ${d.status}">${d.planned.length ? `<small>P ${d.planned.join(', ')}</small>` : ''}${d.actual.length ? `<small>R ${d.actual.join(', ')}</small>` : ''}${d.break_deducted ? `<small>pause −${d.break_deducted} min</small>` : ''}
           ${d.leave ? '<small>absent</small>' : ''}${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<b>${hmSigned(d.diff_minutes)}</b>` : ''}${d.status === 'a_justifier' ? '<small class="bad-t">à justifier</small>' : ''}</td>`).join('')}
         <td class="num">${hhmm(r.actual_minutes)}<small class="muted" style="display:block">/ ${hhmm(r.planned_minutes)}</small></td>
@@ -1713,11 +1713,11 @@ function orgGrid(nodes, layout, edit) {
   const sites = [...layout.sites.filter((s) => rest.some((n) => n.site_id === s.id)), ...(rest.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site' }] : [])];
   const order = { responsable: 0, referent: 1, salarie: 2 };
   const card = (n) => `<div class="og-card lvl-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''} title="${esc([n.job_title, n.phone, n.email].filter(Boolean).join(' · '))}">
-    <strong>${esc(n.first_name)} ${esc(n.last_name.toUpperCase())}</strong><span>${esc(n.job_title || '')}</span></div>`;
+    <strong>${pn(n)}</strong><span>${esc(n.job_title || '')}</span></div>`;
   const groups = []; for (const s of svcs) { const st = S[s] || ''; if (groups.length && groups.at(-1).st === st) groups.at(-1).n++; else groups.push({ st, n: 1 }); }
   let col = 2;
   return `<div class="og-wrap"><div class="og" style="grid-template-columns: 130px repeat(${svcs.length}, minmax(175px, 1fr))">
-    ${dir.length ? `<div class="og-dir" style="grid-column: 2 / span ${svcs.length}">${dir.map((n) => `<div class="og-card lvl-direction" data-oid="${n.id}">${`<strong>${esc(n.first_name)} ${esc(n.last_name.toUpperCase())}</strong><span>${esc(n.job_title || 'Direction')}</span>`}</div>`).join('')}</div>` : ''}
+    ${dir.length ? `<div class="og-dir" style="grid-column: 2 / span ${svcs.length}">${dir.map((n) => `<div class="og-card lvl-direction" data-oid="${n.id}">${`<strong>${pn(n)}</strong><span>${esc(n.job_title || 'Direction')}</span>`}</div>`).join('')}</div>` : ''}
     ${groups.some((g) => g.st) ? groups.map((g) => { const html = `<div class="og-struct ${g.st ? '' : 'empty'}" style="grid-column: ${col} / span ${g.n}">${esc(g.st)}</div>`; col += g.n; return html; }).join('') : ''}
     <div class="og-corner"></div>${svcs.map((s) => `<div class="og-svc">${esc(s)}</div>`).join('')}
     ${sites.map((st) => `<div class="og-site">${esc(st.name)}${st.siret ? `<small>SIRET ${esc(String(st.siret).replace(/(\d{3})(\d{3})(\d{3})(\d{5})/, '$1 $2 $3 $4'))}</small>` : ''}</div>${svcs.map((s) => `<div class="og-cell">${rest.filter((n) => (n.site_id || null) === st.id && (n.department || 'Autres') === s)
@@ -1735,7 +1735,7 @@ function orgEtab(all, layout, edit) {
   const sites = [...layout.sites.filter((s) => nodes.some((n) => n.site_id === s.id)), ...(nodes.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site', siret: null }] : [])];
   const mgr = (n) => all.find((x) => x.id === n.manager_id);
   const card = (n) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
-    <span><strong>${esc(n.first_name)} ${esc(n.last_name)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${esc(mgr(n).first_name)} ${esc(mgr(n).last_name)}</small>` : ''}</span></div>`;
+    <span><strong>${pn(n)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${esc(mgr(n).first_name)} ${esc(mgr(n).last_name)}</small>` : ''}</span></div>`;
   return (top.length ? `<section class="oe-site"><h3>Direction</h3><div class="oe-row">${top.map((n) => card(n)).join('')}</div></section>` : '') + sites.map((st) => {
     const here = nodes.filter((n) => (n.site_id || null) === st.id);
     return `<section class="oe-site"><h3>${ICO.pin} ${esc(st.name)} <small class="muted">${here.length} personne(s)${st.siret ? ` · SIRET ${esc(fmt(st.siret))}` : ''}</small></h3>
@@ -1758,7 +1758,7 @@ async function viewOrg(v) {
   const unplaced = nodes.filter((n) => !n.manager_id && !roots.includes(n));
   // Hiérarchie de haut en bas : les personnes de même niveau côte à côte ; une équipe nombreuse sans sous-équipe est présentée en bloc
   const box = (n) => `<div class="org-card ${n.id === me?.id ? 'me' : ''} ${edit ? 'editable' : ''} ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'draggable="true"' : ''} title="${esc([n.phone, n.email].filter(Boolean).join(' · '))}">
-    ${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}<strong>${esc(n.first_name)} ${esc(n.last_name)}</strong>
+    ${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}<strong>${pn(n)}</strong>
     ${n.job_title ? `<span>${esc(n.job_title)}</span>` : ''}${n.department || n.site_name ? `<small>${esc([n.department, n.site_name].filter(Boolean).join(' · '))}</small>` : ''}</div>`;
   const branch = (n) => { const k = kids(n.id); const leaves = k.length > 4 && k.every((x) => !kids(x.id).length);
     return `<li>${box(n)}${k.length ? `<ul>${leaves ? `<li class="org-leafli"><div class="org-leaves">${k.map(box).join('')}</div></li>` : k.map(branch).join('')}</ul>` : ''}</li>`; };
@@ -1776,9 +1776,9 @@ async function viewOrg(v) {
     : `${edit ? `<div class="alert info"><strong>Construire l'organigramme</strong> : 1. ajoutez le gérant s'il n'a pas de fiche ; 2. pour chaque personne de la liste « À placer », choisissez son niveau et la personne dont elle dépend (ou glissez sa carte sur cette personne) ; elle rejoint aussitôt sa branche. ${ME.company.orgchart_file ? 'Vous pouvez aussi partir de votre organigramme officiel : « Lire mon organigramme officiel ».' : ''}
         <div class="row" style="margin-top:8px"><button type="button" class="small" id="oaddir">Ajouter le gérant (hors effectif)</button>${ME.company.orgchart_file ? '<button type="button" class="small ghost" id="oread">Lire mon organigramme officiel</button>' : ''}</div><div id="oreadres"></div></div>` : ''}
     <div class="${edit ? 'org-editor' : ''}">
-      ${edit ? `<aside class="card org-todo"><h3>À placer (${unplaced.length})</h3>${unplaced.map((n) => `<div class="org-todo-item" data-oid="${n.id}" draggable="true"><strong>${esc(n.last_name)} ${esc(n.first_name)}</strong><small class="muted">${esc([n.job_title, n.department, n.site_name].filter(Boolean).join(' · '))}</small>
+      ${edit ? `<aside class="card org-todo"><h3>À placer (${unplaced.length})</h3>${unplaced.map((n) => `<div class="org-todo-item" data-oid="${n.id}" draggable="true"><strong>${pn(n)}</strong><small class="muted">${esc([n.job_title, n.department, n.site_name].filter(Boolean).join(' · '))}</small>
           <div class="row"><select data-olvl="${n.id}" style="width:auto">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === n.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <select data-omgr="${n.id}" style="width:auto;flex:1"><option value="">dépend de…</option>${nodes.filter((x) => x.id !== n.id).sort((a, b) => (LV_ORDER[a.org_level] - LV_ORDER[b.org_level]) || a.last_name.localeCompare(b.last_name, 'fr')).map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></div></div>`).join('') || '<p class="muted small">Tout le monde est placé.</p>'}</aside>` : ''}
+          <select data-omgr="${n.id}" style="width:auto;flex:1"><option value="">dépend de…</option>${nodes.filter((x) => x.id !== n.id).sort((a, b) => (LV_ORDER[a.org_level] - LV_ORDER[b.org_level]) || a.last_name.localeCompare(b.last_name, 'fr')).map((x) => `<option value="${x.id}">${pn(x)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></div></div>`).join('') || '<p class="muted small">Tout le monde est placé.</p>'}</aside>` : ''}
       <div class="card org-wrap">${edit ? '<div class="org-root" data-oroot="1">Haut de l\'organigramme (direction) : déposez ici</div>' : ''}<ul class="org org-h">${roots.map(branch).join('') || `<li class="muted">${edit ? 'Commencez par ajouter le gérant ou placer la direction.' : 'Organigramme pas encore construit.'}</li>`}</ul>
         ${!edit && unplaced.length ? `<div class="org-unplaced"><small class="muted">Pas encore rattaché(e)s (${unplaced.length})</small><div class="org-leaves">${unplaced.map(box).join('')}</div></div>` : ''}
         <div class="og-legend"><span><i class="lvl-direction"></i>Direction</span><span><i class="lvl-responsable"></i>Responsable</span><span><i class="lvl-referent"></i>Référent(e)</span><span><i class="lvl-salarie"></i>Salarié(e)</span></div></div>
@@ -1841,7 +1841,7 @@ async function viewOrg(v) {
     try {
       const r = await api('POST', '/api/orgchart/lire', {});
       if (!r.proposals.length) { out.innerHTML = '<p class="small">Aucun nom de salarié trouvé dans le document. Vérifiez que les noms sont écrits comme dans les fiches, ou utilisez l\'import par tableau.</p>'; return; }
-      const opts = (sel) => `<option value="">— personne (en haut) —</option>${nodes.map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.last_name)} ${esc(x.first_name)}</option>`).join('')}`;
+      const opts = (sel) => `<option value="">— personne (en haut) —</option>${nodes.map((x) => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${pn(x)}</option>`).join('')}`;
       out.innerHTML = `<p class="small"><strong>${r.proposals.length} personne(s) retrouvée(s)</strong> dans votre organigramme. Voici les rattachements déduits de la mise en page : corrigez si besoin, puis appliquez.${r.not_found.length ? ` Non trouvées dans le document : ${esc(r.not_found.join(', '))}.` : ''}</p>
         <div class="table-wrap"><table><thead><tr><th>Personne</th><th>Niveau</th><th>Dépend de</th></tr></thead><tbody>${r.proposals.map((p) => `<tr><td>${esc(p.name)}</td>
           <td><select data-prl="${p.id}" style="width:auto">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === p.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
@@ -1892,13 +1892,13 @@ async function viewOrg(v) {
 
 function orgDialog(v, n, nodes, move, layout) {
   const box = document.createElement('div'); box.className = 'overlay';
-  box.innerHTML = `<div class="card dialog"><h2>${esc(n.first_name)} ${esc(n.last_name)}</h2><form id="odf">
+  box.innerHTML = `<div class="card dialog"><h2>${pn(n)}</h2><form id="odf">
     <label>Poste<input name="job_title" value="${esc(n.job_title || '')}" maxlength="80" data-allow-empty="1"></label>
     <label>Service<input name="department" value="${esc(n.department || '')}" maxlength="80" data-allow-empty="1" list="osvcs"><datalist id="osvcs">${[...new Set(nodes.map((x) => x.department).filter(Boolean))].map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
     ${layout ? `<label>Site<select name="site_id" data-allow-empty="1"><option value="">— Aucun —</option>${layout.sites.map((s) => `<option value="${s.id}" ${s.id === n.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
     <label>Niveau dans l'organigramme<select name="org_level">${Object.entries(ORG_LEVELS).map(([k, l]) => `<option value="${k}" ${k === n.org_level ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Responsable<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>
-      ${nodes.filter((x) => x.id !== n.id).map((x) => `<option value="${x.id}" ${x.id === n.manager_id ? 'selected' : ''}>${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
+      ${nodes.filter((x) => x.id !== n.id).map((x) => `<option value="${x.id}" ${x.id === n.manager_id ? 'selected' : ''}>${pn(x)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
     <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="odx">Fermer</button></div></form></div>`;
   document.body.appendChild(box);
   box.querySelector('#odx').addEventListener('click', () => box.remove());
@@ -1936,7 +1936,7 @@ async function matGrid(box) {
   const d = await api('GET', '/api/materiel-tableau');
   const cls = { oui: 'ok', non: '', demande: 'warn', perso: '', autre: '' };
   box.innerHTML = `<div class="table-wrap"><table id="mgrid" class="mgrid"><thead><tr><th>Salarié</th>${d.items.map((i) => `<th>${esc(i.label)}</th>`).join('')}</tr></thead><tbody>
-    ${d.rows.map((r) => `<tr data-name="${esc(`${r.last_name} ${r.first_name} ${r.site || ''}`)}"><td>${esc(r.last_name)} ${esc(r.first_name)}<small class="muted" style="display:block">${esc([r.job_title, r.site].filter(Boolean).join(' · '))}</small></td>
+    ${d.rows.map((r) => `<tr data-name="${esc(`${r.last_name} ${r.first_name} ${r.site || ''}`)}"><td>${pn(r)}<small class="muted" style="display:block">${esc([r.job_title, r.site].filter(Boolean).join(' · '))}</small></td>
       ${d.items.map((i) => { const c = r.items[i.key]; return `<td><select class="mcell ${cls[c.state] || ''}" data-me="${r.id}" data-mi="${i.key}" title="${esc([c.ref, c.note].filter(Boolean).join(' · '))}">${Object.entries(d.states).map(([k, l]) => `<option value="${k}" ${k === c.state ? 'selected' : ''}>${l}</option>`).join('')}</select>${c.ref ? `<small class="muted" style="display:block">${esc(c.ref)}</small>` : c.note && c.state !== 'oui' ? `<small class="muted" style="display:block">${esc(c.note.slice(0, 40))}</small>` : ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="small muted">${d.rows.length} salarié(s) · Demandé = matériel souhaité, à commander ou remettre.</p>`;
   box.querySelectorAll('.mcell').forEach((sel) => sel.addEventListener('change', async () => {
@@ -1950,7 +1950,7 @@ async function viewMateriel(v) {
   const list = inv.items.filter((m) => MAT_FILTER.status === 'all' || (MAT_FILTER.status === 'held' ? held(m) : m.status === MAT_FILTER.status));
   const toReturn = inv.items.filter((m) => held(m) && (m.status === 'a_restituer' || !m.active || (m.exit_date && m.exit_date <= addDaysStr(today(), 30))));
   const unsigned = inv.items.filter((m) => held(m) && m.bon && !m.ack_at);
-  const empOpts = (sel) => emps.filter((e) => e.active).map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  const empOpts = (sel) => emps.filter((e) => e.active).map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${pn(e)}</option>`).join('');
   const tab = (k, l) => `<button type="button" class="btnlike small ${MAT_TAB === k ? '' : 'ghost'}" data-mtab="${k}">${l}</button>`;
   const reception = (m) => (m.ack_at ? `<span class="pill ok">signé le ${fr(m.ack_at.slice(0, 10))}</span>`
     : !held(m) ? '—' : m.bon ? '<span class="pill warn" title="Le bon de remise attend la signature du salarié dans son coffre-fort">bon à signer</span>'
@@ -1983,7 +1983,7 @@ async function viewMateriel(v) {
       <label class="ghost-file"><input type="file" id="matimp" accept=".xlsx,.csv" hidden><span class="btnlike ghost">Choisir le fichier</span></label><div id="matimpres"></div></div>` : ''}
     ${MAT_TAB === 'inv' ? `<div class="card"><div class="row">${[['held', 'Remis'], ['restitue', 'Restitués'], ['perdu', 'Perdus / volés'], ['hs', 'Hors service'], ['all', 'Tout']].map(([k, l]) => `<button type="button" class="small ${MAT_FILTER.status === k ? '' : 'ghost'}" data-mf="${k}">${l}</button>`).join('')}</div>
       <div class="table-wrap"><table id="mhist"><thead><tr><th>Salarié</th><th>Matériel</th><th>N° de série</th><th>Remis le</th><th class="num">Valeur</th><th title="Signature du bon de remise par le salarié">Bon de remise</th><th>Statut</th><th></th></tr></thead><tbody>
-      ${list.map((m) => `<tr data-emp="${m.employee_id}" data-type="${m.category}" data-from="${m.date || ''}" data-to="${m.returned_at || ''}" data-name="${esc(`${m.last_name} ${m.first_name} ${m.title} ${m.ref || ''}`)}"><td>${esc(m.last_name)} ${esc(m.first_name)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
+      ${list.map((m) => `<tr data-emp="${m.employee_id}" data-type="${m.category}" data-from="${m.date || ''}" data-to="${m.returned_at || ''}" data-name="${esc(`${m.last_name} ${m.first_name} ${m.title} ${m.ref || ''}`)}"><td>${pn(m)}${!m.active ? ' <span class="pill bad">sorti</span>' : m.exit_date ? ` <span class="pill warn">départ ${fr(m.exit_date)}</span>` : ''}</td>
         <td><strong>${esc(m.title)}</strong><small class="muted" style="display:block">${esc(C[m.category] || '')}${m.condition ? ` · ${esc(m.condition)}` : ''}</small></td>
         <td>${esc(m.ref || '—')}</td><td>${fr(m.date) || '—'}</td><td class="num">${m.value != null ? `${num(m.value)} €` : '—'}</td>
         <td>${reception(m)}</td>
@@ -2137,12 +2137,12 @@ async function viewLeaves(v) {
   const history = mgr ? [...leaves].sort((a, b) => b.start_date.localeCompare(a.start_date)) : [];
   v.innerHTML = `<h1>${(NAV_ROLE || ME.user.role) === 'employee' ? 'Absences' : 'Absences et variables de paie'}</h1>${absTabs('conges')}
     ${mgr ? `<div class="card"><h2>À valider (${pending.length})</h2>${pending.map((l) => `<div class="alert low row" style="justify-content:space-between">
-      <div><strong>${esc(l.first_name)} ${esc(l.last_name)}</strong>${l.employee_id === ME.employee?.id ? ' <span class="pill">votre demande</span>' : ''} — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
+      <div><strong>${pn(l)}</strong>${l.employee_id === ME.employee?.id ? ' <span class="pill">votre demande</span>' : ''} — ${LEAVE_TYPES[l.type]}, du ${fr(l.start_date)} au ${fr(l.end_date)} (${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j ouvrables`})
       ${l.comment ? `<small>${esc(l.comment)}</small>` : ''}</div>
       <div class="row"><button data-d="${l.id}" data-s="approved">Accepter</button><button class="ghost" data-d="${l.id}" data-s="refused">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}
       <p class="small muted">${ME.employee ? 'Vos propres congés se demandent depuis « Mon espace salarié » (bouton en haut à gauche), comme pour tout salarié.' : 'Vos propres congés se demandent depuis votre compte personnel de salarié.'}</p></div>
     <div class="card"><h2>Historique des absences</h2><div class="table-wrap"><table id="lhist"><thead><tr><th>Salarié</th><th>Type</th><th>Période</th><th class="num">Durée</th><th>Statut</th></tr></thead><tbody>
-      ${history.map((l) => `<tr data-emp="${l.employee_id}" data-type="${l.type}" data-status="${l.status}" data-from="${l.start_date}" data-to="${l.end_date}"><td>${esc(l.last_name)} ${esc(l.first_name)}</td><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j`}</td><td>${STATUS[l.status]}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune absence sur les 60 derniers jours ni à venir.</td></tr>'}</tbody></table></div></div>` : ''}
+      ${history.map((l) => `<tr data-emp="${l.employee_id}" data-type="${l.type}" data-status="${l.status}" data-from="${l.start_date}" data-to="${l.end_date}"><td>${pn(l)}</td><td>${LEAVE_TYPES[l.type]}</td><td>${fr(l.start_date)} → ${fr(l.end_date)}</td><td class="num">${l.hours ? `${num(l.hours)} h` : `${num(l.days)} j`}</td><td>${STATUS[l.status]}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune absence sur les 60 derniers jours ni à venir.</td></tr>'}</tbody></table></div></div>` : ''}
     ${!mgr ? `<div class="card"><h2>Nouvelle demande</h2>
       <p class="muted small">Solde de congés payés : <strong>${num(ME.employee?.leave_balance_days)} j ouvrables</strong>${accr[0] ? ` (dont ${num(accr[0].days)} j acquis en ${monthLabel(accr[0].period)}, ajoutés automatiquement)` : ''}. Décompte du lundi au samedi, hors jours fériés (dont le 20 décembre).
       ${rcc?.overtime_mode === 'rcc' ? `<br>Compteur repos compensateur : <strong>${hhmm(Math.max(0, rcc.balance_minutes - rcc.pending_minutes))}</strong> disponibles pour une récupération.` : ''}</p>
@@ -2270,7 +2270,7 @@ async function viewArrets(v) {
   const current = r.arrets.filter((a) => a.status === 'confirmed' && a.start_date <= t && a.end_date >= t);
   const late = r.arrets.reduce((s, a) => s + (a.late || 0), 0);
   const s = r.settings || {};
-  const empOpts = emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  const empOpts = emps.filter((e) => e.active).map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
   v.innerHTML = `<h1>Absences et variables de paie</h1>${absTabs('arrets')}
     <div class="grid">
       <div class="card"><div class="muted small">Salariés en arrêt aujourd'hui</div><div class="kpi">${current.length}</div><div class="small muted">${current.map((a) => esc(a.employee)).join(', ') || '—'}</div></div>
@@ -2442,13 +2442,13 @@ async function viewFrais(v) {
     const pending = d.claims.filter((x) => x.status === 'pending');
     v.innerHTML = `<h1>Notes de frais</h1>
       <div class="card"><h2>À valider (${pending.length})</h2>${pending.map((x) => `<div class="alert low row" style="justify-content:space-between;align-items:flex-start">
-        <div><strong>${esc(x.first_name)} ${esc(x.last_name)}</strong> — ${esc(x.category_label)} du ${fr(x.date)} : <strong>${money(x)}</strong>${x.km != null ? ` (${num(x.km)} km)` : ''}
+        <div><strong>${pn(x)}</strong> — ${esc(x.category_label)} du ${fr(x.date)} : <strong>${money(x)}</strong>${x.km != null ? ` (${num(x.km)} km)` : ''}
           <small>${esc(x.label)}${x.comment ? ` · ${esc(x.comment)}` : ''}</small>
           ${x.document_id ? `<button type="button" class="linkbtn small" data-fdoc="${x.id}">Voir le justificatif</button>` : x.category === 'km' ? '' : '<small class="warn-t">justificatif manquant</small>'}</div>
         <div class="row"><button type="button" data-fok="${x.id}">Valider</button><button type="button" class="ghost" data-fno="${x.id}">Refuser</button></div></div>`).join('') || '<p class="muted">Rien à valider.</p>'}
         <p class="small muted">Une note validée est ajoutée à la Préparation de la paie du mois en cours (remboursement non soumis, ajouté au net). Kilomètres : tarif au km des paramètres de paie${d.km_rate ? ` (${num(d.km_rate)} €/km)` : ' (non renseigné)'}.</p></div>
       <div class="card"><h2>Historique (6 derniers mois)</h2><div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Date</th><th>Dépense</th><th class="num">Montant</th><th>Statut</th><th>Paie</th></tr></thead><tbody>
-        ${d.claims.filter((x) => x.status !== 'pending').map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td>${fr(x.date)}</td><td>${esc(x.category_label)}<small class="muted" style="display:block">${esc(x.label)}</small></td>
+        ${d.claims.filter((x) => x.status !== 'pending').map((x) => `<tr><td>${pn(x)}</td><td>${fr(x.date)}</td><td>${esc(x.category_label)}<small class="muted" style="display:block">${esc(x.label)}</small></td>
           <td class="num">${money(x)}</td><td>${FRAIS_PILL[x.status]}${x.status === 'refused' && x.comment ? `<small class="muted" style="display:block">${esc(x.comment)}</small>` : ''}</td><td>${x.period ? monthLabel(x.period) : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune note traitée.</td></tr>'}</tbody></table></div></div>
       <p class="notice">Justificatifs conservés dans le coffre-fort de chaque salarié (dossier « Notes de frais »). Repas, nuitées : l'Urssaf fixe des limites d'exonération ; au-delà, le remboursement peut être soumis à cotisations.</p>`;
     v.querySelectorAll('[data-fdoc]').forEach((b) => b.addEventListener('click', () => window.open(`/api/frais/${b.dataset.fdoc}/justificatif`, '_blank')));
@@ -2833,8 +2833,8 @@ async function viewModeles(v) {
     box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>Envoyer « ${esc(t.title)} »</h2><button type="button" class="ghost small" id="msx">Fermer</button></div>
       <form id="msf"><div class="grid"><label>Destinataires<select name="target" id="mstg"><option value="all">Tous les salariés (${active.length})</option>${sites.map((s) => `<option value="site:${s.id}">Site ${esc(s.name)}</option>`).join('')}<option value="choix">Choisir…</option></select></label>
         <label>Envoi<select name="action">${Object.entries(d.actions).map(([k, l]) => `<option value="${k}" ${k === t.action ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <label>Aperçu pour<select id="msap"><option value="">— Choisir un salarié —</option>${active.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select></label></div>
-        <div id="mspick" class="mspick" hidden>${active.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" style="width:auto"> ${esc(e.last_name)} ${esc(e.first_name)}</label>`).join('')}</div>
+        <label>Aperçu pour<select id="msap"><option value="">— Choisir un salarié —</option>${active.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('')}</select></label></div>
+        <div id="mspick" class="mspick" hidden>${active.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" style="width:auto"> ${pn(e)}</label>`).join('')}</div>
         <div class="row"><button type="submit">Envoyer</button></div></form><div id="msres"></div>
       <p class="small muted">Chaque salarié reçoit le document dans son coffre-fort, avec une notification s'il les a activées. Signature : électronique simple, avec mot de passe ressaisi et preuve horodatée.</p></div>`;
     document.body.appendChild(box);
@@ -2878,7 +2878,7 @@ async function viewModeles(v) {
     const box = document.createElement('div'); box.className = 'overlay';
     box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2>Suivi des envois</h2><button type="button" class="ghost small" id="mux">Fermer</button></div>
       <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Envoyé le</th><th>Ouvert</th><th>Signé / lu</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${esc(r.last_name)} ${esc(r.first_name)}</td><td>${fr(r.sent_at.slice(0, 10))}</td><td>${r.first_viewed_at ? fr(r.first_viewed_at.slice(0, 10)) : '—'}</td>
+      ${rows.map((r) => `<tr><td>${pn(r)}</td><td>${fr(r.sent_at.slice(0, 10))}</td><td>${r.first_viewed_at ? fr(r.first_viewed_at.slice(0, 10)) : '—'}</td>
         <td>${!r.action ? '<span class="muted">pour information</span>' : r.action_done_at ? `<span class="pill ok">${r.action === 'sign' ? 'signé' : 'lu'} le ${fr(r.action_done_at.slice(0, 10))}</span>` : '<span class="pill warn">en attente</span>'}</td></tr>`).join('')}</tbody></table></div></div>`;
     document.body.appendChild(box);
     box.querySelector('#mux').addEventListener('click', () => box.remove());
@@ -3019,7 +3019,7 @@ async function viewRecrutement(v) {
       <span class="row"><select id="rofilt" style="width:auto"><option value="">Tous les postes</option>${d.offers.map((o) => `<option value="${o.id}" ${RECRU_OFFER === String(o.id) ? 'selected' : ''}>${esc(o.title)}</option>`).join('')}<option value="spont" ${RECRU_OFFER === 'spont' ? 'selected' : ''}>Candidatures spontanées</option></select>
       <button type="button" class="ghost" id="rcnew">Ajouter un candidat</button></span></div>
       <div class="kanban">${Object.entries(d.stages).map(([k, l]) => { const col = list.filter((c) => c.stage === k); return `<div class="kcol"><div class="khead">${esc(l)} <small class="muted">${col.length}</small></div>
-        ${col.map((c) => `<button type="button" class="kcard" data-rc="${c.id}"><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><small>${esc(offerName(c.offer_id))}</small>
+        ${col.map((c) => `<button type="button" class="kcard" data-rc="${c.id}"><strong>${pn(c)}</strong><small>${esc(offerName(c.offer_id))}</small>
           <small class="muted">${esc(d.sources[c.source] || '')} · ${fr(c.created_at.slice(0, 10))}${c.has_cv ? ' · CV' : ''}</small>${c.rating ? `<small class="stars">${stars(c.rating)}</small>` : ''}${c.interview_at ? `<small>${ICO.cal} ${fr(c.interview_at.slice(0, 10))}${c.interview_at.length > 10 ? ` ${c.interview_at.slice(11, 16)}` : ''}</small>` : ''}</button>`).join('')}</div>`; }).join('')}</div>
       <p class="small muted">Données des candidats : conservées au plus 2 ans après le dernier échange puis effacées automatiquement (recommandation de la CNIL) ; un candidat peut demander leur suppression à tout moment (bouton « Effacer »).</p></div>
     <div class="card"><h2>Page Carrières</h2>
@@ -3081,7 +3081,7 @@ async function viewRecrutement(v) {
   v.querySelectorAll('[data-rc]').forEach((b) => b.addEventListener('click', async () => {
     const c = await api('GET', `/api/recrutement/candidats/${b.dataset.rc}`);
     const box = document.createElement('div'); box.className = 'overlay';
-    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(c.first_name)} ${esc(c.last_name)}</h2><button type="button" class="ghost small" id="rdx">Fermer</button></div>
+    box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${pn(c)}</h2><button type="button" class="ghost small" id="rdx">Fermer</button></div>
       <p class="small">${esc(offerName(c.offer_id))} · ${esc(d.sources[c.source] || '')} · reçue le ${fr(c.created_at.slice(0, 10))}<br>${c.email ? `${ICO.mail} <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''} ${c.phone ? `${ICO.phone} <a href="tel:${esc(c.phone.replace(/[^0-9+]/g, ''))}">${esc(c.phone)}</a>` : ''}</p>
       ${c.message ? `<div class="alert low small"><strong>Message du candidat</strong><br>${esc(c.message)}</div>` : ''}
       <div class="row">${c.has_cv ? '<button type="button" class="ghost small" id="rdcv">Télécharger le CV</button>' : ''}<label class="ghost-file"><input type="file" id="rdcvup" hidden accept=".pdf,.doc,.docx,image/*"><span class="btnlike ghost small">${c.has_cv ? 'Remplacer le CV' : 'Ajouter le CV'}</span></label></div>
@@ -3145,7 +3145,7 @@ async function viewFormation(v) {
       ${d.actions.map((a) => `<tr data-emp="${a.participants[0]?.employee_id || ''}" data-type="${a.nature}" data-status="${a.status}" data-from="${a.start_date || ''}" data-to="${a.end_date || ''}" data-name="${esc(`${a.title} ${a.organisme || ''} ${a.participants.map((p) => `${p.first_name} ${p.last_name}`).join(' ')}`)}">
         <td><strong>${esc(a.title)}</strong><small class="muted" style="display:block">${esc([a.organisme, D.natures[a.nature], D.modalites[a.modality]].filter(Boolean).join(' · '))}</small></td>
         <td class="small">${a.start_date ? fr(a.start_date) : 'à planifier'}${a.end_date && a.end_date !== a.start_date ? ` → ${fr(a.end_date)}` : ''}</td>
-        <td class="small">${a.participants.map((p) => `${esc(p.first_name)} ${esc(p.last_name)}${a.status === 'realise' && !p.present ? ' (absent)' : ''}`).join(', ') || '—'}</td>
+        <td class="small">${a.participants.map((p) => `${pn(p)}${a.status === 'realise' && !p.present ? ' (absent)' : ''}`).join(', ') || '—'}</td>
         <td class="num">${a.hours ? `${num(a.hours)} h` : '—'}</td><td class="num">${a.cost_cents != null ? euros(a.cost_cents) : '—'}</td><td class="small">${esc(D.financements[a.funding] || '')}</td>
         <td><span class="pill ${pill[a.status]}">${esc(D.statuts[a.status])}</span></td>
         <td><div class="acts">${a.status !== 'realise' ? `<button type="button" class="ghost small" data-fed="${a.id}">Modifier</button>${a.status !== 'annule' ? `<button type="button" class="small" data-fdone="${a.id}">Réalisée</button>` : ''}` : ''}</div></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucune formation prévue pour cette année.</td></tr>'}</tbody></table></div>
@@ -3164,7 +3164,7 @@ async function viewFormation(v) {
         <label>Début<input type="date" name="start_date" value="${esc(a.start_date || '')}" data-allow-empty="1"></label><label>Fin<input type="date" name="end_date" value="${esc(a.end_date || '')}" data-allow-empty="1"></label>
         <label>Durée (heures par participant)<input name="hours" inputmode="decimal" value="${a.hours ?? ''}" data-allow-empty="1"></label><label>Coût total (€)<input name="cost" inputmode="decimal" value="${a.cost_cents != null ? (a.cost_cents / 100).toFixed(2).replace('.', ',') : ''}" data-allow-empty="1"></label>
         <label>Financement${sel('funding', D.financements, a.funding || 'plan')}</label><label>Statut${sel('status', Object.fromEntries(Object.entries(D.statuts).filter(([k]) => k !== 'realise')), a.status || 'a_planifier')}</label></div>
-        <h3>Participants</h3><input type="search" id="ffq" placeholder="Rechercher…" style="margin-bottom:6px"><div class="mspick" id="ffp">${d.employees.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" ${parts.has(e.id) ? 'checked' : ''} style="width:auto"> ${esc(e.last_name)} ${esc(e.first_name)}</label>`).join('')}</div>
+        <h3>Participants</h3><input type="search" id="ffq" placeholder="Rechercher…" style="margin-bottom:6px"><div class="mspick" id="ffp">${d.employees.map((e) => `<label class="row small"><input type="checkbox" value="${e.id}" ${parts.has(e.id) ? 'checked' : ''} style="width:auto"> ${pn(e)}</label>`).join('')}</div>
         <label>Notes<textarea name="notes" rows="2" maxlength="1500" data-allow-empty="1">${esc(a.notes || '')}</textarea></label>
         <div class="row"><button type="submit">Enregistrer</button>${a.id ? '<button type="button" class="ghost" id="ffdel">Supprimer</button>' : ''}</div></form></div>`;
     document.body.appendChild(box);
@@ -3185,7 +3185,7 @@ async function viewFormation(v) {
     const box = document.createElement('div'); box.className = 'overlay';
     box.innerHTML = `<div class="card dialog"><h2>Formation réalisée</h2><p class="small"><strong>${esc(a.title)}</strong></p>
       <form id="fdf"><label>Date de fin<input type="date" name="date" max="${today()}" value="${esc(a.end_date && a.end_date <= today() ? a.end_date : today())}" required></label>
-        <p class="small">Décochez les absents :</p>${a.participants.map((p) => `<label class="row small"><input type="checkbox" value="${p.employee_id}" checked style="width:auto"> ${esc(p.first_name)} ${esc(p.last_name)}</label>`).join('') || '<p class="muted small">Aucun participant : ajoutez-en d\'abord.</p>'}
+        <p class="small">Décochez les absents :</p>${a.participants.map((p) => `<label class="row small"><input type="checkbox" value="${p.employee_id}" checked style="width:auto"> ${pn(p)}</label>`).join('') || '<p class="muted small">Aucun participant : ajoutez-en d\'abord.</p>'}
         <div class="row"><button type="submit">Valider</button><button type="button" class="ghost" id="fdx">Annuler</button></div></form></div>`;
     document.body.appendChild(box);
     box.querySelector('#fdx').addEventListener('click', () => box.remove());
@@ -3282,7 +3282,7 @@ async function entretiensRules(box, reload) {
 /** Panneau d'import : dossiers ou fichiers (PDF, Word, Excel, photos), rangés dans le coffre-fort de chaque salarié. */
 async function bulkImportPanel(box, onDone) {
   const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
-  const opts = emps.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('');
+  const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
   box.innerHTML = `<div class="dropzone" id="bdz"><strong>Déposez ici les dossiers de vos salariés</strong>
       <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
@@ -3357,7 +3357,7 @@ async function bulkImportPanel(box, onDone) {
         ${j.batches.map((b) => `<tr><td>${dateTime(b.at + 'Z')}</td><td class="num">${b.n}</td><td class="num">${b.ranges}</td><td class="num">${b.doublons}</td><td class="num">${b.a_rattacher}</td><td class="num">${b.refuses}</td></tr>`).join('')}</tbody></table></div>
       <div class="table-wrap"><table id="bjtab"><thead><tr><th>Fichier</th><th>Salarié</th><th>Résultat</th><th>Le</th></tr></thead><tbody>
         ${j.rows.map((r) => `<tr data-emp="${r.employee_id || ''}" data-status="${r.result}" data-from="${r.created_at.slice(0, 10)}" data-name="${esc(`${r.path || r.filename} ${r.first_name || ''} ${r.last_name || ''}`)}">
-          <td>${esc(r.path || r.filename)}</td><td>${r.employee_id ? `${esc(r.last_name)} ${esc(r.first_name)}` : '—'}</td><td><span class="pill ${r.result === 'range' ? 'ok' : r.result === 'doublon' ? '' : 'warn'}">${esc(RES[r.result] || r.result)}</span>${r.reason && r.result !== 'range' ? `<small class="muted" style="display:block;white-space:normal">${esc(r.reason)}</small>` : ''}</td><td>${dateTime(r.created_at + 'Z')}</td></tr>`).join('')}</tbody></table></div>
+          <td>${esc(r.path || r.filename)}</td><td>${r.employee_id ? `${pn(r)}` : '—'}</td><td><span class="pill ${r.result === 'range' ? 'ok' : r.result === 'doublon' ? '' : 'warn'}">${esc(RES[r.result] || r.result)}</span>${r.reason && r.result !== 'range' ? `<small class="muted" style="display:block;white-space:normal">${esc(r.reason)}</small>` : ''}</td><td>${dateTime(r.created_at + 'Z')}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted">Astuce : tapez le nom d'un salarié dans la recherche pour voir tous les fichiers qui le concernent, y compris ceux qui n'ont pas été rangés (nom de dossier différent de la fiche, format refusé, fichier trop lourd, doublon).</p>`;
     if ($('#bjtab')) tableFilters($('#bjtab'), { name: 'import-journal', statuses: RES });
   };
@@ -3501,7 +3501,7 @@ async function viewRgpd(v) {
         ${dem.map((x) => `<div class="absent"><span><strong>${esc(x.data.personne)}</strong> · ${esc(d.demandes[x.data.type] || x.data.type)}<small class="muted" style="display:block">reçue le ${fr(x.data.date)}${x.status === 'clos' ? ` · close le ${fr(String(x.closed_at).slice(0, 10))}` : ` · réponse avant le ${fr(due(x))}`}${x.data.reponse ? ` · ${esc(x.data.reponse)}` : ''}</small></span>${x.status === 'clos' ? '<span class="pill ok">Close</span>' : `<button type="button" class="ghost small" data-rgclose="${x.id}">Clore</button>`}</div>`).join('') || '<p class="muted small">Aucune demande.</p>'}
         <details><summary class="small"><strong>Noter une demande</strong></summary><form id="rgdem" class="grid"><label>Reçue le<input type="date" name="date" value="${today()}" required></label><label>Personne<input name="personne" required></label>
           <label>Demande<select name="type">${Object.entries(d.demandes).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label><label style="grid-column:1/-1">Détail<input name="detail" data-allow-empty="1"></label><div><button type="submit">Ajouter</button></div></form></details>
-        <div class="row" style="margin-top:10px"><select id="rgexp" style="width:auto"><option value="">— Exporter les données d'un salarié —</option>${emps.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select><button type="button" class="ghost small" id="rgexpgo">Exporter (ZIP)</button></div></div>
+        <div class="row" style="margin-top:10px"><select id="rgexp" style="width:auto"><option value="">— Exporter les données d'un salarié —</option>${emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('')}</select><button type="button" class="ghost small" id="rgexpgo">Exporter (ZIP)</button></div></div>
       <div class="card"><h2>Registre des violations de données</h2><p class="small muted">Obligatoire, même pour un incident sans gravité. Déclaration CNIL sous 72 h si risque pour les personnes.</p>
         ${vio.map((x) => `<div class="absent"><span><strong>${fr(x.data.date)}</strong> · ${esc(x.data.nature)}<small class="muted" style="display:block">${esc([x.data.personnes && `personnes : ${x.data.personnes}`, x.data.mesures && `mesures : ${x.data.mesures}`, x.data.cnil ? 'déclarée à la CNIL' : 'non déclarée', x.data.info_personnes ? 'personnes informées' : ''].filter(Boolean).join(' · '))}</small></span></div>`).join('') || '<p class="muted small">Aucune violation enregistrée.</p>'}
         <details><summary class="small"><strong>Noter une violation</strong></summary><form id="rgvio" class="grid"><label>Date<input type="date" name="date" value="${today()}" required></label><label>Nature<input name="nature" required placeholder="Ordinateur volé, e-mail mal adressé…"></label>
@@ -3515,6 +3515,8 @@ async function viewRgpd(v) {
   v.querySelectorAll('[data-rgclose]').forEach((b) => b.addEventListener('click', async () => { const rep = prompt('Réponse apportée (facultatif) :') ?? null; if (rep === null) return; await api('PUT', `/api/rgpd/items/${b.dataset.rgclose}`, { status: 'clos', reponse: rep }); reload(); }));
   $('#rgexpgo').addEventListener('click', () => { const id = $('#rgexp').value; if (!id) { toast('Choisissez un salarié'); return; } location.href = `/api/rgpd/export/${id}`; });
 }
+/** Nom affiché partout de la même façon : Prénom NOM. */
+function pn(o) { return o ? `${esc(o.first_name || '')} ${esc(String(o.last_name || '').toUpperCase())}` : ''; }
 /** Encadré « Mode d'emploi » repliable (ouvert à la première visite). */
 function modeEmploi(key, steps) {
   let seen = false; try { seen = localStorage.getItem(`zotrh-me-${key}`) === '1'; localStorage.setItem(`zotrh-me-${key}`, '1'); } catch { /* */ }
@@ -3526,10 +3528,10 @@ async function dupPanel(box, reload) {
   if (!box || !groups.length) { if (box) box.innerHTML = ''; return; }
   box.innerHTML = `<div class="card alertcard"><h2>Fiches en double</h2><p class="small">Ces fiches portent le même nom. Souvent, l'une a été créée à votre inscription (compte administrateur) et l'autre reprise de votre tableau : gardez la plus complète, l'autre est fusionnée dedans (documents, pointages, congés, suivi RH et compte de connexion compris). L'effectif ne compte plus qu'une personne.</p>
     ${groups.map((g, gi) => `<div class="dupg">${g.map((e, i) => `<label class="row small" style="gap:6px"><input type="radio" name="dupk${gi}" value="${e.id}" ${i === g.reduce((b, x, j) => (x.items > g[b].items ? j : b), 0) ? 'checked' : ''} style="width:auto">
-      <span><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong> · ${esc(e.job_title || 'sans poste')}${e.start_date ? ` · entrée le ${fr(e.start_date)}` : ''} · ${e.items} élément(s)${e.account ? ' · <span class="pill">compte de connexion</span>' : ''}${e.hors_effectif ? ' · <span class="pill">hors effectif</span>' : ''}</span></label>`).join('')}
+      <span><strong>${pn(e)}</strong> · ${esc(e.job_title || 'sans poste')}${e.start_date ? ` · entrée le ${fr(e.start_date)}` : ''} · ${e.items} élément(s)${e.account ? ' · <span class="pill">compte de connexion</span>' : ''}${e.hors_effectif ? ' · <span class="pill">hors effectif</span>' : ''}</span></label>`).join('')}
       <div class="row"><button type="button" class="small" data-dupgo="${gi}">Garder la fiche cochée et fusionner</button>
-      ${g.filter((e) => !e.account && !e.items).map((e) => `<button type="button" class="ghost small danger-t" data-dupdel="${e.id}">Supprimer la fiche vide (${esc(e.last_name)} ${esc(e.first_name)})</button>`).join('')}
-      ${g.filter((e) => e.account && !e.items).map((e) => `<button type="button" class="ghost small" data-dupadm="${e.id}" title="Le compte d'administration devient un compte de gestion seul, sans fiche salarié">Retirer le compte d'administration des salariés (${esc(e.last_name)} ${esc(e.first_name)})</button>`).join('')}</div></div>`).join('')}
+      ${g.filter((e) => !e.account && !e.items).map((e) => `<button type="button" class="ghost small danger-t" data-dupdel="${e.id}">Supprimer la fiche vide (${pn(e)})</button>`).join('')}
+      ${g.filter((e) => e.account && !e.items).map((e) => `<button type="button" class="ghost small" data-dupadm="${e.id}" title="Le compte d'administration devient un compte de gestion seul, sans fiche salarié">Retirer le compte d'administration des salariés (${pn(e)})</button>`).join('')}</div></div>`).join('')}
     <p class="small muted">Deux choix : <strong>fusionner</strong> (votre compte d'administration devient aussi celui de votre fiche salarié, vous passez de l'un à l'autre avec « Administration ⇄ Mon espace salarié »), ou <strong>retirer le compte d'administration des salariés</strong> (il reste un compte de gestion seul ; pour votre espace salarié, invitez votre vraie fiche avec une autre adresse).</p></div>`;
   box.querySelectorAll('[data-dupdel]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm('Supprimer cette fiche vide (aucun document, bulletin, pointage ni compte) ?')) return;
@@ -3550,7 +3552,7 @@ async function coordGrid(box, emps) {
   const list = emps.filter((e) => e.active).sort((a, b) => a.last_name.localeCompare(b.last_name));
   box.innerHTML = `<div class="card"><h2>Coordonnées professionnelles</h2><p class="small muted">Ce sont les coordonnées affichées dans l'annuaire. Tabulation pour passer à la case suivante. Chaque salarié peut aussi compléter les siennes depuis son espace.</p>
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Téléphone pro</th><th>E-mail pro</th></tr></thead><tbody>
-    ${list.map((e) => `<tr><td>${esc(e.last_name)} ${esc(e.first_name)}</td><td><input data-cp="${e.id}" value="${esc(/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '')}" inputmode="tel" placeholder="0262…"></td><td><input data-ce="${e.id}" type="email" value="${esc(e.email_pro || '')}" placeholder="prenom.nom@…"></td></tr>`).join('')}</tbody></table></div>
+    ${list.map((e) => `<tr><td>${pn(e)}</td><td><input data-cp="${e.id}" value="${esc(/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '')}" inputmode="tel" placeholder="0262…"></td><td><input data-ce="${e.id}" type="email" value="${esc(e.email_pro || '')}" placeholder="prenom.nom@…"></td></tr>`).join('')}</tbody></table></div>
     <div class="row"><button type="button" id="cgsave">Enregistrer</button><button type="button" class="ghost" id="cgx">Fermer</button></div></div>`;
   box.querySelector('#cgx').addEventListener('click', () => { box.innerHTML = ''; });
   box.querySelector('#cgsave').addEventListener('click', async () => {
@@ -3578,7 +3580,7 @@ async function viewEmployees(v) {
     <div class="card"><div class="table-wrap"><table>
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 7 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
-      <tbody>${emps.map((e) => `<tr><td><strong>${esc(e.last_name)}</strong> ${esc(e.first_name)}${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
+      <tbody>${emps.map((e) => `<tr><td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
           <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}<button class="ghost small" data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Doublon…</button>` : ''}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
@@ -3624,7 +3626,7 @@ async function viewEmployees(v) {
         $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> : la raison est indiquée sur chaque ligne` : ''}.
             <small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}${p.ignored_columns.length ? `<br>Autres colonnes (${p.ignored_columns.map((h) => `« ${esc(h)} »`).join(', ')}) : rien n'est perdu, elles sont conservées dans une note du dossier de chaque salarié (Suivi RH).` : ''}</small></div>
           <div class="table-wrap"><table class="imp-table"><thead><tr><th>Salarié</th><th>Action</th><th>Pourquoi / à savoir</th><th>Poste</th><th>Contrat</th><th>Entrée</th></tr></thead><tbody>
-          ${p.rows.map((x) => `<tr><td>${esc(x.last_name)} ${esc(x.first_name)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
+          ${p.rows.map((x) => `<tr><td>${pn(x)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
             <td>${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('') || '<small class="muted">—</small>'}</td>
             <td>${esc(x.job_title || '')}</td><td>${esc(CONTRACTS[x.contract_type] || '')}</td><td>${fr(x.start_date)}</td></tr>`).join('')}</tbody></table></div>
           ${p.summary.create + p.summary.update ? `<button type="button" id="impgo">Enregistrer ${p.summary.create + p.summary.update} salarié(s)</button>` : '<p class="small">Corrigez le fichier puis rechargez-le.</p>'}`;
@@ -3663,9 +3665,9 @@ async function viewEmployees(v) {
   v.querySelectorAll('[data-merge]').forEach((b) => b.addEventListener('click', () => {
     const e = emps.find((x) => x.id === Number(b.dataset.merge));
     const box = document.createElement('div'); box.className = 'overlay';
-    box.innerHTML = `<div class="card dialog"><h2>Fiche en double : ${esc(e.last_name)} ${esc(e.first_name)}</h2>
+    box.innerHTML = `<div class="card dialog"><h2>Fiche en double : ${pn(e)}</h2>
       <p class="small">Cette fiche n'est pas la bonne ? Choisissez la fiche à <strong>garder</strong> : tout ce qui est rattaché à celle-ci (documents, pointages, congés, suivi, compte de connexion) y est transféré, puis cette fiche disparaît.</p>
-      <label>Fiche à garder<select id="mgsel"><option value="">— Choisir —</option>${emps.filter((x) => x.id !== e.id).sort((a, c) => a.last_name.localeCompare(c.last_name, 'fr')).map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
+      <label>Fiche à garder<select id="mgsel"><option value="">— Choisir —</option>${emps.filter((x) => x.id !== e.id).sort((a, c) => a.last_name.localeCompare(c.last_name, 'fr')).map((x) => `<option value="${x.id}">${pn(x)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join('')}</select></label>
       <div class="row"><button type="button" id="mggo">Fusionner dans la fiche choisie</button><button type="button" class="ghost" id="mgx">Annuler</button></div>
       <hr><p class="small muted">Fiche créée par erreur et vide (aucun document, bulletin ni pointage) ?</p><button type="button" class="ghost danger-t small" id="mgdel">Supprimer cette fiche</button></div>`;
     document.body.appendChild(box);
@@ -3688,7 +3690,7 @@ async function sortieDialog(e) {
   const motifs = await api('GET', '/api/sortie/motifs');
   const box = document.createElement('div'); box.className = 'overlay';
   const defMotif = e.contract_type === 'CDD' ? 'fin_cdd' : e.contract_type === 'APPRENTISSAGE' ? 'fin_apprentissage' : 'demission';
-  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Fin de contrat — ${esc(e.first_name)} ${esc(e.last_name)}</h2><button type="button" class="ghost small" id="sox">Fermer</button></div>
+  box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Fin de contrat — ${pn(e)}</h2><button type="button" class="ghost small" id="sox">Fermer</button></div>
     <p class="small muted">${esc(CONTRACTS[e.contract_type] || '')} depuis le ${fr(e.start_date)} · solde de congés : ${num(e.leave_balance_days || 0)} j ouvrables</p>
     <form id="sof" class="grid"><label>Motif<select name="motif">${Object.entries(motifs).map(([k, l]) => `<option value="${k}" ${k === defMotif ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label>Dernier jour du contrat<input type="date" name="exit_date" required value="${esc(e.end_date || today())}"></label>
@@ -3807,7 +3809,7 @@ function employeeForm(e, sites, emps = []) {
       <label>Intitulé de poste<input name="job_title" value="${esc(x.job_title)}"></label>
       <label>Service<input name="department" value="${esc(x.department)}"></label>
       <label>Site<select name="site_id" data-allow-empty="1"><option value="">—</option>${sites.map((s) => `<option value="${s.id}" ${s.id === x.site_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
-      <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${esc(m.last_name)} ${esc(m.first_name)}</option>`).join('')}</select></label>
+      <label>Responsable (organigramme)<select name="manager_id" data-allow-empty="1"><option value="">— Aucun (haut de l'organigramme) —</option>${emps.filter((m) => m.active && m.id !== e?.id).map((m) => `<option value="${m.id}" ${m.id === x.manager_id ? 'selected' : ''}>${pn(m)}</option>`).join('')}</select></label>
     </div></fieldset>
     <fieldset class="efs"><legend>Contrat et temps de travail</legend><div class="grid">
       <label>Contrat<select name="contract_type">${Object.entries(CONTRACTS).map(([k, l]) => `<option value="${k}" ${k === x.contract_type ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -3878,7 +3880,7 @@ function accessPanel(box, emps) {
     <p class="small">Créer une fiche n'envoie rien au salarié. Quand votre espace est prêt (sites, règles, documents), créez ici son lien d'invitation et transmettez-le par e-mail, SMS ou WhatsApp. Le lien est valable 7 jours ; le salarié y choisit son mot de passe${''} et son adresse de connexion, que personne ne verra.</p>
     <p class="small muted">${list.filter((e) => e.has_account).length} espace(s) créé(s) · ${list.filter((e) => e.invited && !e.has_account).length} invitation(s) en attente · ${list.filter((e) => !e.invited && !e.has_account).length} pas encore invité(s)</p>
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Espace salarié</th><th>Inviter</th></tr></thead><tbody>
-    ${list.map((e) => `<tr><td><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong><small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${state(e)}</td>
+    ${list.map((e) => `<tr><td><strong>${pn(e)}</strong><small class="muted" style="display:block">${esc(e.job_title || '')}</small></td><td>${state(e)}</td>
       <td style="white-space:normal">${e.has_account ? '<span class="muted small">—</span>' : `<form class="row acf" data-id="${e.id}"><input type="email" name="email" placeholder="E-mail (facultatif)" style="width:200px;margin:0">
         <select name="role" style="width:auto;margin:0"><option value="employee">Salarié</option><option value="manager">Responsable d'équipe</option><option value="admin" data-admin-opt>Administrateur RH</option></select>
         <button type="submit" class="small">${e.invited ? 'Nouveau lien' : 'Créer le lien'}</button></form><div class="acres"></div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucun salarié.</td></tr>'}</tbody></table></div>
@@ -4058,7 +4060,7 @@ async function viewPrepaPaie(v, period) {
     const unit = (i) => (i.unit === '€' || i.unit === 'abo' ? `${num(i.value)} €` : i.unit ? `${num(i.value)} ${i.unit}` : '');
     $('#pphistbox').innerHTML = `<div class="table-wrap"><table id="pphtab"><thead><tr><th>Salarié</th><th>Mois</th><th>Élément</th><th>Libellé</th><th class="num">Valeur</th><th>Traitement</th><th>Commentaire</th></tr></thead><tbody>
       ${h.map((i) => `<tr data-emp="${i.employee_id}" data-type="${esc(i.kind)}" data-from="${i.period}-01" data-to="${i.period}-28" data-name="${esc(`${i.last_name} ${i.first_name}`)}">
-        <td>${esc(i.last_name)} ${esc(i.first_name)}${i.active ? '' : ' <span class="pill">sorti</span>'}</td><td>${monthLabel(i.period)}</td><td>${esc(i.kind_label)}</td><td>${esc(i.label)}</td>
+        <td>${pn(i)}${i.active ? '' : ' <span class="pill">sorti</span>'}</td><td>${monthLabel(i.period)}</td><td>${esc(i.kind_label)}</td><td>${esc(i.label)}</td>
         <td class="num">${unit(i)}</td><td class="small">${esc(TREAT_SHORT[i.treatment] || '')}</td><td class="small">${esc(i.comment || '')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun élément saisi sur les 24 derniers mois.</td></tr>'}</tbody></table></div>`;
     tableFilters($('#pphtab'), { name: 'prepa-historique', types: Object.fromEntries([...new Map(h.map((i) => [i.kind, i.kind_label]))]), typeLabel: 'Tous les éléments' });
   });
@@ -4209,7 +4211,7 @@ async function qualiopiRef(box) {
   const d = await api('GET', '/api/qualiopi/referentiel');
   const S = d.summary, pct = S.applicable ? Math.round(S.conforme / S.applicable * 100) : 0;
   const pill = { conforme: 'ok', en_cours: 'warn', a_faire: 'bad', non_concerne: '' };
-  const empSel = (k) => `<select data-qref="${k}"><option value="">— À désigner —</option>${d.employees.map((e) => `<option value="${e.id}" ${Number(d.cfg.referents[k]) === e.id ? 'selected' : ''}>${esc(e.last_name)} ${esc(e.first_name)}</option>`).join('')}</select>`;
+  const empSel = (k) => `<select data-qref="${k}"><option value="">— À désigner —</option>${d.employees.map((e) => `<option value="${e.id}" ${Number(d.cfg.referents[k]) === e.id ? 'selected' : ''}>${pn(e)}</option>`).join('')}</select>`;
   const days = d.cfg.audit_date ? Math.round((Date.parse(d.cfg.audit_date) - Date.parse(today())) / 86400000) : null;
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h2 style="margin:0">Référentiel national qualité</h2>
       <p class="small muted" style="margin:4px 0 0">7 critères, 32 indicateurs. ${ICO.refresh} = mis à jour automatiquement par ZotRH (personnel, entretiens, veille). Libellés résumés : référez-vous au guide de lecture officiel.</p></div>
@@ -4366,7 +4368,7 @@ async function suiviDossier(v, box, id) {
     return doc.action ? (doc.action_done_at ? `<span class="pill ok">${doc.action === 'sign' ? 'signé' : 'reçu'} le ${fr(doc.action_done_at)}</span>` : `<span class="pill warn">en attente de ${doc.action === 'sign' ? 'signature' : 'réception'}</span>`) : '<span class="pill">au coffre-fort</span>';
   };
   const recForm = (kind, fields) => `<form class="recf grid" data-kind="${kind}">${fields}<div><button type="submit">Ajouter</button></div></form>`;
-  box.innerHTML = `<div class="card row" style="justify-content:space-between"><div><h2 style="margin:0">${esc(e.first_name)} ${esc(e.last_name)}</h2>
+  box.innerHTML = `<div class="card row" style="justify-content:space-between"><div><h2 style="margin:0">${pn(e)}</h2>
       <span class="small muted">${esc(e.job_title || '')} · ${esc(e.department || 'service ?')} · ${CONTRACTS[e.contract_type]} depuis le ${fr(e.start_date)}${e.end_date ? ` jusqu'au ${fr(e.end_date)}` : ''} · ${num(e.etp)} ETP${e.site_name ? ` · ${esc(e.site_name)}${e.site_siret ? ` (SIRET ${esc(e.site_siret)})` : ''}` : ''}${e.manager ? ` · responsable : ${esc(e.manager)}` : ''}</span></div>
       <span class="row"><button type="button" class="ghost" id="dprep" title="Synthèse imprimable pour un entretien individuel ou un point : notes, remarques, discipline, entretiens, formations, matériel">Préparer un entretien / point</button><button class="ghost" id="back">← Retour</button></span></div>
     <div class="tabs dtabs">${[['infos', 'Informations'], ['integ', 'Intégration'], ['materiel', 'Matériel et accès'], ['formations', 'Formations'], ['entretiens', 'Entretiens'], ['notes', 'Notes et suivi'], ['documents', 'Documents'], ['depart', 'Départ']].map(([k, l]) => `<button type="button" class="btnlike small ${DOSSIER_TAB === k ? '' : 'ghost'}" data-dt="${k}">${l}</button>`).join('')}</div>
@@ -4488,8 +4490,8 @@ async function suiviDossier(v, box, id) {
     const notesAll = d.records.filter((r) => r.kind === 'note');
     const w = window.open('', '_blank'); if (!w) { toast('Autorisez les fenêtres pour imprimer'); return; }
     const sec = (t, body) => (body ? `<h2>${esc(t)}</h2>${body}` : '');
-    w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Synthèse ${esc(e.first_name)} ${esc(e.last_name)}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:800px;margin:24px auto;padding:0 16px;color:#222}h1{font-size:20px}h2{font-size:15px;color:#7a1f35;border-bottom:1px solid #ddd;padding-bottom:4px;margin-top:22px}.m{color:#666;font-size:12px}pre{white-space:pre-wrap;font:inherit;margin:4px 0 10px}li{margin:3px 0}@media print{button{display:none}}</style></head><body>
-      <button onclick="print()">Imprimer / PDF</button><h1>${esc(e.first_name)} ${esc(e.last_name)}</h1><p class="m">${esc([e.job_title, e.department, e.site_name].filter(Boolean).join(' · '))} · ${esc(CONTRACTS[e.contract_type] || '')} depuis le ${fr(e.start_date)} · synthèse du ${fr(today())}</p>
+    w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Synthèse ${pn(e)}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:800px;margin:24px auto;padding:0 16px;color:#222}h1{font-size:20px}h2{font-size:15px;color:#7a1f35;border-bottom:1px solid #ddd;padding-bottom:4px;margin-top:22px}.m{color:#666;font-size:12px}pre{white-space:pre-wrap;font:inherit;margin:4px 0 10px}li{margin:3px 0}@media print{button{display:none}}</style></head><body>
+      <button onclick="print()">Imprimer / PDF</button><h1>${pn(e)}</h1><p class="m">${esc([e.job_title, e.department, e.site_name].filter(Boolean).join(' · '))} · ${esc(CONTRACTS[e.contract_type] || '')} depuis le ${fr(e.start_date)} · synthèse du ${fr(today())}</p>
       ${sec('Entretien professionnel', `<p>Dernier : ${d.interview.last ? fr(d.interview.last) : 'aucun'} · prochain : ${fr(d.interview.next)}${d.interview.overdue ? ' (à faire)' : ''}</p>`)}
       ${sec('Notes, remarques et discipline', notesAll.map((r) => `<p><strong>${esc(r.title)}</strong> <span class="m">${fr(r.date)}</span></p><pre>${esc(r.details || '')}</pre>`).join(''))}
       ${sec('Entretiens passés', [...(d.module_interviews || []).map((i) => `<li>${esc(i.name)} — ${fr(i.done_date)}${i.note ? ` : ${esc(i.note)}` : ''}</li>`), ...d.records.filter((r) => r.kind === 'interview').map((r) => `<li>${esc(L.interviews[r.category] || r.title)} — ${fr(r.date)}${r.details ? ` : ${esc(r.details)}` : ''}</li>`)].join('') ? `<ul>${[...(d.module_interviews || []).map((i) => `<li>${esc(i.name)} — ${fr(i.done_date)}${i.note ? ` : ${esc(i.note)}` : ''}</li>`), ...d.records.filter((r) => r.kind === 'interview').map((r) => `<li>${esc(L.interviews[r.category] || r.title)} — ${fr(r.date)}${r.details ? ` : ${esc(r.details)}` : ''}</li>`)].join('')}</ul>` : '')}
@@ -4914,7 +4916,7 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
       <p class="small muted">Les montants se remplissent tout seuls quand vous validez les bulletins ZotRH (Paie › Bulletins) ou quand vous déposez le PDF de votre gestionnaire (Coffre-fort › « Déposer les bulletins du mois »). Le bouton relit les bulletins du mois si besoin. Vérifiez toujours le total avant de payer.</p></div>
     <div class="card"><form id="pf"><div class="table-wrap"><table>
       <thead><tr><th>Salarié</th><th>IBAN</th><th class="num">Net à payer (€)</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr><td>${esc(r.last_name)} ${esc(r.first_name)}</td><td>${r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
+      <tbody>${rows.map((r) => `<tr><td>${pn(r)}</td><td>${r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
         <td class="num"><input name="n${r.employee_id}" inputmode="decimal" style="max-width:140px;text-align:right" value="${r.net_cents != null ? (r.net_cents / 100).toFixed(2).replace('.', ',') : ''}"></td></tr>`).join('')}</tbody>
       <tfoot><tr><th colspan="2">Total enregistré</th><th class="num">${euros(total)}</th></tr></tfoot>
     </table></div><button type="submit">Enregistrer les montants</button></form></div>
@@ -5026,7 +5028,7 @@ async function viewSettings(v) {
     <div class="card" id="ctrlcard"></div>
     <div class="card"><h2>RGPD</h2><p class="small">Registre des traitements, note d'information des salariés, demandes et violations : tout est dans le menu <a href="#/rgpd">RGPD</a>.</p></div>
     ${ME.employee ? `<div class="card"><h2>Mon compte</h2>
-      <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${esc(ME.employee.first_name)} ${esc(ME.employee.last_name)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
+      <p class="small">Ce compte sert à la fois à l'<strong>administration</strong> et à votre <strong>espace salarié</strong> (fiche « ${pn(ME.employee)} »). Vous pouvez les séparer : ce compte devient uniquement votre compte <strong>professionnel</strong> d'administration.</p>
       <div class="grid2"><div><strong class="small">Vous n'avez pas encore de compte personnel</strong><p class="small muted">Créez-le avec votre adresse personnelle, que personne ne verra.</p>
         <button type="button" class="ghost" id="sepbtn">Créer mon compte salarié personnel</button><div id="sepres"></div></div>
       <div><strong class="small">Vous avez déjà un compte salarié personnel</strong><p class="small muted">Choisissez sa fiche : ce compte d'administration s'en détache, et la fiche en double passe « hors effectif » (plus d'apparition en double dans l'organigramme).</p>
@@ -5123,7 +5125,7 @@ async function viewSettings(v) {
   if ($('#detsel')) api('GET', '/api/employees').then((emps) => {
     $('#detsel').insertAdjacentHTML('beforeend', emps.filter((x) => x.active && x.has_account && x.id !== ME.employee.id)
       .sort((a, b) => (a.last_name === ME.employee.last_name ? -1 : 0) - (b.last_name === ME.employee.last_name ? -1 : 0))
-      .map((x) => `<option value="${x.id}">${esc(x.last_name)} ${esc(x.first_name)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join(''));
+      .map((x) => `<option value="${x.id}">${pn(x)}${x.job_title ? ` — ${esc(x.job_title)}` : ''}</option>`).join(''));
   }).catch(() => {});
   $('#detbtn')?.addEventListener('click', async () => {
     const id = Number($('#detsel').value); if (!id) return toast('Choisissez votre fiche personnelle');
@@ -5174,7 +5176,7 @@ async function viewSettings(v) {
     const list = await api('GET', `/api/sites/${b.dataset.semp}/employees`);
     const box = $('#sempbox');
     box.innerHTML = `<div class="card inset"><h3>Salariés rattachés au site « ${esc(b.dataset.sname)} »</h3>
-      <div class="pick-grid">${list.map((e) => `<label class="pick"><input type="checkbox" value="${e.id}" ${e.attached ? 'checked' : ''}><span><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong>
+      <div class="pick-grid">${list.map((e) => `<label class="pick"><input type="checkbox" value="${e.id}" ${e.attached ? 'checked' : ''}><span><strong>${pn(e)}</strong>
         <small class="muted">${esc(e.job_title || '')}${e.main ? ' · site principal' : e.attached ? ' · site supplémentaire' : e.main_site ? ` · rattaché(e) à ${esc(e.main_site)}` : ' · aucun site'}</small></span></label>`).join('') || '<p class="muted">Aucun salarié.</p>'}</div>
       <div class="row"><button type="button" id="sempsave">Enregistrer</button><button type="button" class="ghost" id="sempx">Fermer</button></div>
       <p class="small muted">Cocher ajoute ce site à la personne (site principal si elle n'en avait pas, sinon site supplémentaire). Décocher le retire.</p></div>`;
@@ -5382,18 +5384,18 @@ async function viewMutuelleRh(v) {
   const rows = (n, arr, name, ph) => [...Array(n).keys()].map((k) => `<div class="grid"><label>${name} ${k + 1}<input data-${name === 'Couverture' ? 'fl' : 'ol'}="${k}" value="${esc(arr[k]?.label || '')}" maxlength="80" placeholder="${ph[k] || ''}"></label><label>Coût ou précision<input data-${name === 'Couverture' ? 'fc' : 'oc'}="${k}" value="${esc(arr[k]?.cost || '')}" maxlength="80"></label></div>`).join('');
   v.innerHTML = `<h1>Mutuelle</h1>
     <div class="card"><h2>À transmettre à la mutuelle (${a.to_transmit.length})</h2>
-      ${a.to_transmit.map((r) => `<div class="absent"><span><strong>${esc(r.last_name)} ${esc(r.first_name)}</strong> — ${r.kind === 'affiliation' ? `affiliation au ${fr(r.effective_date)}${r.formula ? `, ${esc(r.formula)}` : ''}${r.option ? `, option ${esc(r.option)}` : ''}` : `dispense : ${esc(r.case_label)}`}
-          <small class="muted">signée le ${fr(r.submitted_at)}${r.beneficiaries.length ? ` · ayants droit : ${r.beneficiaries.map((b) => `${esc(b.first_name)} ${esc(b.last_name)}`).join(', ')}` : ''}${r.organisme_autre ? ` · couvert par ${esc(r.organisme_autre)}` : ''}${r.kind === 'affiliation' ? ` · ${r.pieces_count} pièce(s) jointe(s)` : ''}${r.comment ? ` · « ${esc(r.comment)} »` : ''}</small>
+      ${a.to_transmit.map((r) => `<div class="absent"><span><strong>${pn(r)}</strong> — ${r.kind === 'affiliation' ? `affiliation au ${fr(r.effective_date)}${r.formula ? `, ${esc(r.formula)}` : ''}${r.option ? `, option ${esc(r.option)}` : ''}` : `dispense : ${esc(r.case_label)}`}
+          <small class="muted">signée le ${fr(r.submitted_at)}${r.beneficiaries.length ? ` · ayants droit : ${r.beneficiaries.map((b) => `${pn(b)}`).join(', ')}` : ''}${r.organisme_autre ? ` · couvert par ${esc(r.organisme_autre)}` : ''}${r.kind === 'affiliation' ? ` · ${r.pieces_count} pièce(s) jointe(s)` : ''}${r.comment ? ` · « ${esc(r.comment)} »` : ''}</small>
           ${r.missing.length ? `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} Pièces manquantes : ${esc(r.missing.join(', '))}</small>` : ''}</span>
         <span class="row"><button class="ghost small" data-mdoss="${r.id}">Dossier complet (PDF)</button><button class="small" data-mtx="${r.id}">Marquer transmis</button></span></div>`).join('') || '<p class="muted">Rien à transmettre.</p>'}
       ${a.to_transmit.length && s.transmission_email ? `<p class="small">Envoyez chaque dossier complet à <a href="mailto:${esc(s.transmission_email)}">${esc(s.transmission_email)}</a> (ou sur l'espace entreprise de la mutuelle), puis cliquez sur « Marquer transmis ».</p>` : ''}</div>
     <div class="card"><h2>Situation des salariés</h2><div class="table-wrap"><table id="msit"><thead><tr><th>Salarié</th><th>Contrat</th><th>Statut</th><th>Détail</th></tr></thead><tbody>
-      ${a.rows.map((e) => `<tr data-emp="${e.id}" data-type="${esc(e.contract_type || '')}" data-status="${esc(e.mutuelle || '')}" data-name="${esc(`${e.last_name} ${e.first_name}`)}"><td>${esc(e.last_name)} ${esc(e.first_name)}${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} ${esc(x)}</small>`).join('')}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
+      ${a.rows.map((e) => `<tr data-emp="${e.id}" data-type="${esc(e.contract_type || '')}" data-status="${esc(e.mutuelle || '')}" data-name="${esc(`${e.last_name} ${e.first_name}`)}"><td>${pn(e)}${e.alerts.map((x) => `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} ${esc(x)}</small>`).join('')}</td><td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}</td><td>${MUT_STATUS[e.mutuelle]}</td>
         <td><small>${e.request ? `${e.request.kind === 'dispense' ? esc(e.request.case_label) : 'Demande d\'affiliation'} · ${MUT_REQ[e.request.status]}${e.request.valid_until ? ` · jusqu'au ${fr(e.request.valid_until)}` : ''}` : '—'}</small></td></tr>`).join('')}</tbody></table></div></div>
     <div class="card"><details><summary><strong>Historique des demandes</strong> <small class="muted">${a.history.length} adhésion(s) et dispense(s) signée(s)</small></summary>
       <div class="table-wrap"><table id="mhis"><thead><tr><th>Salarié</th><th>Demande</th><th>Signée le</th><th>Effet</th><th>Statut</th><th></th></tr></thead><tbody>
       ${a.history.map((r) => `<tr data-emp="${r.employee_id}" data-type="${r.kind}" data-status="${r.status}" data-from="${(r.submitted_at || '').slice(0, 10)}" data-name="${esc(`${r.last_name} ${r.first_name}`)}">
-        <td>${esc(r.last_name)} ${esc(r.first_name)}${r.active ? '' : ' <span class="pill">sorti</span>'}</td>
+        <td>${pn(r)}${r.active ? '' : ' <span class="pill">sorti</span>'}</td>
         <td>${r.kind === 'affiliation' ? `Adhésion${r.formula ? ` (${esc(r.formula)})` : ''}` : `Dispense<small class="muted" style="display:block;white-space:normal">${esc(r.case_label || '')}</small>`}</td>
         <td>${fr((r.submitted_at || '').slice(0, 10))}</td><td>${fr(r.effective_date)}${r.proof_valid_until ? `<small class="muted" style="display:block">jusqu'au ${fr(r.proof_valid_until)}</small>` : ''}</td>
         <td>${MUT_REQ[r.status] || esc(r.status)}${r.transmitted_at ? `<small class="muted" style="display:block">transmise le ${fr(r.transmitted_at.slice(0, 10))}</small>` : ''}</td>
@@ -5967,7 +5969,7 @@ async function viewContrats(v) {
       '<strong>Envoyez</strong> le contrat à signer dans le coffre-fort du salarié : la signature électronique est horodatée.',
       'Pour une embauche, le parcours vous rappelle la DPAE, la mutuelle et la visite médicale.'])}
     <div class="card"><h2>Contrats en cours</h2>
-      ${list.map((c) => `<div class="absent"><span><strong>${esc(c.last_name)} ${esc(c.first_name)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
+      ${list.map((c) => `<div class="absent"><span><strong>${pn(c)}</strong> — ${esc(c.label)} ${CT_STATUS[c.status]}${c.applied_at ? ' <span class="pill ok">appliqué à la fiche</span>' : ''}
           <small class="muted" style="display:block">effet le ${fr(c.effective_date)} · créé le ${fr(c.created_at)}${c.employer_signed_at ? ` · signé employeur le ${fr(c.employer_signed_at)}` : ''}${c.status === 'sent' ? (c.first_viewed_at ? ' · ouvert par le salarié' : ' · pas encore ouvert par le salarié') : ''}${c.signed_at ? ` · signé salarié le ${fr(c.signed_at)}` : ''}</small>
           ${c.alerts.map((a) => `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} ${esc(a)}</small>`).join('')}
           ${c.steps ? `<div class="psteps">${c.steps.map((st) => `<span class="pstep ${st.state}" title="${esc(st.detail)}">${PSTEP_ICON[st.state]} ${esc(st.label)}<small>${esc(st.detail)}</small></span>`).join('')}</div>` : ''}</span>
@@ -5977,7 +5979,7 @@ async function viewContrats(v) {
           ${c.alternance && c.steps?.find((st) => st.key === 'cfa')?.state === 'a_faire' ? `<label class="ghost-file"><input type="file" hidden accept="application/pdf,image/jpeg,image/png" data-ccfa="${c.id}"><span class="btnlike ghost small">Déposer la convention du CFA</span></label>` : ''}
           ${c.status !== 'signed' ? `<button class="ghost small" data-cdel="${c.id}">Annuler</button>` : ''}</span></div>`).join('') || '<p class="muted">Aucun contrat rédigé dans ZotRH pour le moment.</p>'}</div>
     <div class="card"><h2>${CT_EDIT ? 'Modifier le projet' : 'Rédiger un contrat ou un avenant'}</h2>
-      <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option><option value="new">＋ Nouveau salarié (fiche créée avec le contrat)</option>${opt.employees.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
+      <div class="grid"><label>Salarié<select id="cemp" ${CT_EDIT ? 'disabled' : ''}><option value="">— Choisir —</option><option value="new">＋ Nouveau salarié (fiche créée avec le contrat)</option>${opt.employees.map((e) => `<option value="${e.id}">${pn(e)} (${CONTRACTS[e.contract_type]})</option>`).join('')}</select></label>
         <label>Document<select id="ckind" ${CT_EDIT ? 'disabled' : ''}>${Object.entries(opt.kinds).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</select></label></div>
       <div id="cnew" class="grid" hidden><label>Prénom<input id="cnfirst" maxlength="60"></label><label>Nom<input id="cnlast" maxlength="60"></label>
         <label>E-mail personnel (facultatif)<input id="cnmail" type="email" maxlength="120" placeholder="pour lui envoyer son invitation"></label></div>
@@ -6190,7 +6192,7 @@ async function timeExceptions(box) {
   box.innerHTML = `<h2>Règles par salarié</h2>
     <p class="small">Chaque salarié suit la règle choisie dans sa ligne : par exemple, un commercial n'a pas forcément les mêmes règles qu'un salarié de bureau.${fixed.length ? ` Pour tout le monde : ${fixed.join(', ')} (modifiable dans « Temps de travail » ci-dessus).` : ''}</p>
     <div class="table-wrap"><table class="rules"><thead><tr><th>Salarié</th>${cols.map(([k, l, opts]) => `<th>${esc(l)}<select data-all="${k}" class="mini" aria-label="Appliquer à tous"><option value="">Appliquer à tous…</option>${Object.entries(opts).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></th>`).join('')}</tr></thead><tbody>
-    ${x.employees.map((e) => `<tr data-id="${e.id}"><td><strong>${esc(e.last_name)} ${esc(e.first_name)}</strong>${e.job_title ? `<small class="muted" style="display:block">${esc(e.job_title)}</small>` : ''}</td>
+    ${x.employees.map((e) => `<tr data-id="${e.id}"><td><strong>${pn(e)}</strong>${e.job_title ? `<small class="muted" style="display:block">${esc(e.job_title)}</small>` : ''}</td>
       ${cols.map(([k, , opts, cur]) => `<td><select data-k="${k}">${Object.entries(opts).map(([v, t]) => `<option value="${v}" ${String(cur(e)) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length + 1}" class="muted">Aucun salarié.</td></tr>`}</tbody></table></div>
     <p class="small muted rules-legend">${x.overtime_both ? '<span><strong>Heures sup</strong> : payées sur le bulletin, ou récupérées en repos.</span>' : ''}${x.punch_both ? '<span><strong>Pointage</strong> : planning libre (validé en fin de mois) ou validation de chaque écart.</span>' : ''}
       <span><strong>Créneau ajouté</strong> : demande d'accord au responsable, ou simple information.</span>
@@ -6219,8 +6221,8 @@ async function planningTypes(box, v) {
   box.innerHTML = `<div class="card"><h2>Type de planning par salarié</h2>
     <p class="small">Cochez les salariés en <strong>planning fixe</strong> : leur semaine type se reporte automatiquement chaque semaine (8 semaines à l'avance, jours fériés exclus). Une modification ou une suppression ponctuelle reste une exception. Les autres sont en <strong>planning modulable</strong>, construit semaine par semaine.</p>
     <div class="exc-cols"><fieldset class="exc"><legend>Planning fixe</legend>${list.map((e) => `<label class="exc-item"><input type="checkbox" data-fixe="${e.id}" ${e.planning_type === 'fixe' ? 'checked' : ''}>
-      <span>${esc(e.last_name)} ${esc(e.first_name)}${e.planning_type === 'fixe' ? ` <small class="${e.template_slots ? 'muted' : 'warn-t'}">${e.template_slots ? `${e.template_slots} créneau(x) par semaine` : 'semaine type à saisir'}</small>` : ''}</span>
-      ${e.planning_type === 'fixe' ? `<button type="button" class="ghost small" data-tpl="${e.id}" data-name="${esc(e.first_name)} ${esc(e.last_name)}">Semaine type</button>` : ''}</label>`).join('')}</fieldset></div>
+      <span>${pn(e)}${e.planning_type === 'fixe' ? ` <small class="${e.template_slots ? 'muted' : 'warn-t'}">${e.template_slots ? `${e.template_slots} créneau(x) par semaine` : 'semaine type à saisir'}</small>` : ''}</span>
+      ${e.planning_type === 'fixe' ? `<button type="button" class="ghost small" data-tpl="${e.id}" data-name="${pn(e)}">Semaine type</button>` : ''}</label>`).join('')}</fieldset></div>
     <button type="button" id="ptsave">Enregistrer les types de planning</button><div id="tplbox"></div></div>`;
   box.querySelector('#ptsave').addEventListener('click', async () => {
     const fixe = [...box.querySelectorAll('[data-fixe]')].filter((c) => c.checked).map((c) => Number(c.dataset.fixe));
