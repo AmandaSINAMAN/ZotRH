@@ -516,6 +516,14 @@ function register(app, ctx) {
         return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
       }
       const emp = found.emp;
+      // Contrôle : le nom du fichier désigne clairement une autre personne (nom et prénom, ou matricule) que le
+      // dossier où il se trouve → non rangé, à vérifier (évite un document glissé dans le dossier d'un collègue)
+      if (/^dossier/.test(found.method || '')) {
+        const byFile = matchEmployee(emps, clean);
+        if (byFile && byFile.emp.id !== emp.id && ['nom et prénom', 'matricule'].includes(byFile.method)) {
+          return ({ stored: false, filename, path: relPath, employee_id: byFile.emp.id, reason: `Le nom du fichier désigne ${empName(byFile.emp)} (${byFile.method}), mais il se trouve dans le dossier de ${empName(emp)} : non rangé, à vérifier puis à déposer en choisissant le bon salarié.` });
+        }
+      }
       const hash = sha(buf);
       const dup = q.get('SELECT id, title FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, hash);
       if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
@@ -732,8 +740,12 @@ function register(app, ctx) {
   /** Bulletins rangés dans un dossier repris de l'import (« PAIE », « Bulletins 2025 »…) : remis dans « Bulletins de paie / année ». */
   function refileBulletins(companyId) {
     let n = 0;
-    for (const d of q.all("SELECT id, folder, imported FROM documents WHERE company_id = ? AND kind = 'bulletin' AND folder IS NOT NULL AND folder <> ''", companyId)) {
-      if (!d.imported && !/paie|bulletin|salaire/.test(key(d.folder))) continue; // dossier choisi à la main : on n'y touche pas
+    for (const d of q.all("SELECT id, kind, folder, imported FROM documents WHERE company_id = ? AND folder IS NOT NULL AND folder <> ''", companyId)) {
+      const f = key(d.folder);
+      if (d.kind === 'bulletin') {
+        if (!d.imported && !/paie|bulletin|salaire/.test(f)) continue; // dossier choisi à la main : on n'y touche pas
+      } else if (!d.imported || d.folder.includes('/') || KIND_WORDS.find(([, re]) => re.test(f))?.[0] !== d.kind) continue;
+      // Autres documents importés : un dossier d'origine qui ne fait que nommer leur type (« CONTRATS ») → dossier prévu
       q.run('UPDATE documents SET folder = NULL WHERE id = ?', d.id); n++;
     }
     return n;

@@ -1441,7 +1441,7 @@ async function vaultCheck(v, data) {
     ].filter(Boolean);
     box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></div>
       <p class="small muted">Faite par ZotRH le ${dateTime(r.at)} : ${r.checked} document(s) dont ${r.bulletins} bulletin(s) relus un par un.</p>
-      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} bulletin(s) reclassé(s) dans « Bulletins de paie »`].filter(Boolean).join(' · ')}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
+      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} document(s) reclassé(s) dans leur dossier (« Bulletins de paie », « Contrats et avenants »…)`].filter(Boolean).join(' · ')}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
       ${todo.length ? `<h3 style="margin:12px 0 4px">Ce qui demande votre décision</h3>${todo.map(([t, body]) => `<details class="small"><summary>${t}</summary>${body}</details>`).join('')}` : ''}
       ${me && me.hidden ? `<p class="alert warn small">Votre compte est relié à une fiche masquée (${esc(me.name)}) : « Mon espace » n'affiche donc pas vos documents. Utilisez Salariés › Fiches en double pour la fusionner avec votre fiche en poste.</p>` : ''}
       ${!me ? '<p class="small muted">Votre compte administrateur n\'est relié à aucune fiche salarié : vos propres bulletins se consultent ici, dans « Par salarié », pas dans « Mon espace ».</p>' : ''}`;
@@ -3800,6 +3800,16 @@ async function bulkImportPanel(box, onDone) {
     await Promise.all([worker(), worker()]);
     render(); toast(`Import terminé : ${results.filter((r) => r.stored).length} document(s) rangé(s)`);
     journal();
+    // Contrôle après import : tout est relu et ce qui est sûr est corrigé tout de suite
+    const ck = document.createElement('div'); ck.className = 'alert info'; ck.textContent = 'Contrôle du classement en cours (bulletins relus un par un)…';
+    box.querySelector('#bres')?.prepend(ck);
+    try {
+      const r = await api('POST', '/api/documents/verification'), f = r.fixed, L = r.left;
+      const fixedTxt = [f.moved_from_hidden && `${f.moved_from_hidden} replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.refiled && `${f.refiled} reclassé(s) dans leur dossier`, f.renamed && `${f.renamed} renommé(s)`].filter(Boolean).join(', ');
+      const left = L.never.length + L.lost.length + L.homonyms.length + L.duplicates.length + L.hidden.length;
+      ck.className = `alert ${left ? 'warn' : 'info'}`;
+      ck.innerHTML = `<strong>Contrôle après import :</strong> ${fixedTxt ? `corrigé automatiquement : ${fixedTxt}.` : 'tout est rangé chez le bon salarié et au bon mois.'}${left ? ` ${left} point(s) à vérifier : voir l'encadré « Vérification complète des documents » en haut du <a href="#/coffre">Coffre-fort</a>.` : ''}`;
+    } catch (e) { ck.remove(); }
     if (onDone) onDone();
   };
   const RES = { range: 'Rangé', doublon: 'Déjà présent (identique)', a_rattacher: 'Salarié non reconnu', refuse: 'Format refusé', erreur: 'Erreur' };

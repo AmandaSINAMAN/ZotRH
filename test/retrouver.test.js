@@ -78,4 +78,14 @@ test('retrouver un document : fiche masquée comprise, journal, déplacement ver
   assert.equal(rep2.fixed.refiled, 1);
   assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r3.document_id).folder, null);
   assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r2.document_id).folder, 'Dossier spécial');
+
+  // Contrôle à l'import : fichier au nom d'un collègue dans le dossier d'un autre salarié → non rangé
+  const other = await pdf(['ATTESTATION', 'Monsieur Kévin ESSAI']);
+  const r4 = (await call('POST', `/api/import/fichier?filename=${encodeURIComponent('Attestation Kévin ESSAI.pdf')}&path=${encodeURIComponent('Dossiers/TESTA Léa/Attestation Kévin ESSAI.pdf')}`, other, 'application/octet-stream')).data;
+  assert.equal(r4.stored, false); assert.match(r4.reason, /Kévin ESSAI/);
+  // Dossier d'origine « CONTRATS » pour un contrat importé : rangé dans le dossier prévu pour les contrats
+  const ctr = await pdf(['CONTRAT DE TRAVAIL', 'Madame Léa TESTA']);
+  const r5 = (await call('POST', `/api/import/fichier?filename=c.pdf&path=${encodeURIComponent('Dossiers/TESTA Léa/CONTRATS/contrat cdi.pdf')}`, ctr, 'application/octet-stream')).data;
+  assert.equal(r5.stored, true);
+  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(r5.document_id).folder, null);
 });
