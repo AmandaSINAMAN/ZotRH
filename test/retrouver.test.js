@@ -48,4 +48,21 @@ test('retrouver un document : fiche masquée comprise, journal, déplacement ver
   assert.equal(db.prepare('SELECT employee_id FROM documents WHERE id = ?').get(r.document_id).employee_id, A.id);
   f = (await call('GET', '/api/documents/retrouver?q=testa')).data;
   assert.equal(f.documents[0].hidden, false);
+
+  // Vérification complète : bulletin rangé chez la mauvaise personne et au mauvais mois, corrigé ; compte rendu conservé
+  const slipB = await pdf(['BULLETIN DE PAIE', 'Congés acquis du 01/06/2025 au 31/05/2026', 'Période du 01/11/2026 au 30/11/2026', 'Monsieur Kévin ESSAI', 'Net à payer 1 500,00']);
+  db.prepare('UPDATE employees SET hors_effectif = 0, active = 1 WHERE id = ?').run(B.id);
+  const r2 = (await call('POST', `/api/import/fichier?filename=x.pdf&path=x.pdf&employee_id=${A.id}`, slipB, 'application/octet-stream')).data;
+  assert.equal(r2.stored, true);
+  assert.equal(db.prepare('SELECT period FROM documents WHERE id = ?').get(r2.document_id).period, '2026-11');
+  db.prepare("UPDATE documents SET period = '2026-05', title = 'Paie mai 2026' WHERE id = ?").run(r2.document_id);
+  assert.equal((await call('GET', '/api/documents/verification')).data.report, null);
+  const rep = (await call('POST', '/api/documents/verification')).data;
+  assert.equal(rep.fixed.bulletins, 1);
+  const d2 = db.prepare('SELECT employee_id, period, title FROM documents WHERE id = ?').get(r2.document_id);
+  assert.equal(d2.employee_id, B.id); assert.equal(d2.period, '2026-11'); assert.equal(d2.title, 'Paie novembre 2026');
+  const again = (await call('GET', '/api/documents/verification')).data;
+  assert.equal(again.report.fixed.bulletins, 1); assert.ok(again.report.checked >= 2);
+  // Rien d'autre à corriger au second passage
+  assert.equal((await call('POST', '/api/documents/verification')).data.fixed.bulletins, 0);
 });

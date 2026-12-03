@@ -13,7 +13,10 @@ const port = Number(process.env.PORT || 3000);
 // En production, ZotRH n'écoute que sur la machine elle-même : le serveur HTTPS (Caddy) fait l'intermédiaire.
 const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0');
 const db = openDb();
-const server = createApp(db).listen(port, host, () => console.log(`ZotRH en écoute sur http://${host}:${port}`));
+const app = createApp(db);
+const server = app.listen(port, host, () => console.log(`ZotRH en écoute sur http://${host}:${port}`));
+// Après chaque démarrage (donc chaque mise à jour) : vérification complète des documents, en arrière-plan
+setTimeout(() => { app.locals.repairAll?.().catch(() => {}); }, 8000).unref();
 
 // Arrêt propre (mise à jour, redémarrage du serveur) : on finit les requêtes en cours puis on ferme la base.
 for (const sig of ['SIGTERM', 'SIGINT']) {

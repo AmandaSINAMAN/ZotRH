@@ -31,6 +31,7 @@ function register(app, ctx) {
     }
     return moved;
   }
+  ctx.rehomeHidden = rehomeHidden;
   try { const n = rehomeHidden(); if (n) console.log(`${n} document(s) replacé(s) depuis des fiches masquées vers la fiche en poste`); } catch { /* base en cours de création */ }
 
   /** Tables et colonnes qui désignent un salarié (relu à chaque fusion : les modules ajoutent leurs tables). */

@@ -21,8 +21,18 @@ async function extractPages(buffer) {
 
 /** Période « YYYY-MM » lue dans « du 01/11/2026 au 30/11/2026 ». */
 function findPeriod(text) {
-  const m = /du\s+\d{2}\/(\d{2})\/(\d{4})\s+au\s+\d{2}\/(\d{2})\/(\d{4})/i.exec(text);
-  return m ? `${m[4]}-${m[3]}` : null;
+  // Plusieurs « du … au … » peuvent figurer sur un bulletin (période de paie, période de congés, arrêt…) :
+  // on retient une période d'un mois au plus, de préférence celle annoncée par « période » ou « paie ».
+  const re = /du\s+(\d{2})\/(\d{2})\/(\d{4})\s+au\s+(\d{2})\/(\d{2})\/(\d{4})/gi;
+  const found = [];
+  let m;
+  while ((m = re.exec(String(text || '')))) {
+    const a = Date.UTC(+m[3], +m[2] - 1, +m[1]), b = Date.UTC(+m[6], +m[5] - 1, +m[4]);
+    if (!(b >= a) || b - a > 31 * 86400000) continue;
+    const before = String(text).slice(Math.max(0, m.index - 40), m.index);
+    found.push({ p: `${m[6]}-${m[5]}`, pref: /p[ée]riode|paie|bulletin/i.test(before) });
+  }
+  return (found.find((x) => x.pref) || found[0])?.p || null;
 }
 
 /**

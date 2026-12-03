@@ -71,12 +71,13 @@ function periodInName(txt) {
   return null;
 }
 /** Dans le bulletin : « Période du 01/04/2026 au 30/04/2026 », « Période : avril 2026 », « Paie d'avril 2026 ». */
-function periodInText(txt) {
+function periodInText(txt, strict = false) {
   const t = key(txt).replace(/\s+/g, ' ');
   let m = /p[eé]riode[^0-9a-z]{0,20}(?:du\s*)?(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})/.exec(t);
   if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[3]}-${pad(m[2])}`;
   m = new RegExp(`(?:p[eé]riode|paie|mois|bulletin)[^0-9]{0,30}?${MOIS_RE}[\\s._-]*(20\\d{2})`).exec(t);
   if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
+  if (strict) return null; // « novembre 2026 » seul peut être une autre date (embauche, congés…)
   m = new RegExp(`(?:^|[^a-z])${MOIS_RE}\\s+(20\\d{2})(?!\\d)`).exec(t);
   if (m && monthNum(m[1])) return `${m[2]}-${pad(monthNum(m[1]))}`;
   return null;
@@ -653,7 +654,7 @@ function register(app, ctx) {
       const text = await bulletinText(d);
       if (!text || !text.trim()) { unreadable++; continue; }
       const m = matchPage(text, emps);
-      const cPeriod = findPeriod(text) || periodInText(text);
+      const cPeriod = findPeriod(text) || periodInText(text, !!d.period); // mois déjà connu : seule une indication claire le remplace
       const cur = byId.get(d.employee_id);
       const sure = m.employee_id && !m.ambiguous;
       const issues = [];
@@ -717,6 +718,67 @@ function register(app, ctx) {
   app.post('/api/import/bulletins/renommer', auth, role('admin'), async (req, res, next) => {
     try { const r = await renameBulletins(req.user.company_id); audit(req, 'import.bulletins_renommes', { renamed: r.renamed, missing: r.missing.length }); res.json(r); } catch (err) { next(err); }
   });
+
+  /**
+   * Vérification complète des documents d'une entreprise, avec correction de tout ce qui est sûr :
+   * documents restés sur une fiche masquée (vers la fiche en poste du même nom), bulletins rangés chez la mauvaise
+   * personne ou au mauvais mois (le contenu du bulletin fait foi), intitulés « Paie mois année ». Ce qui demande une
+   * décision (homonymes, doublons, fichiers jamais rangés) est listé. Le compte rendu est conservé pour l'affichage.
+   */
+  try { db.exec('CREATE TABLE IF NOT EXISTS repair_reports (company_id INTEGER PRIMARY KEY, at TEXT NOT NULL, report TEXT NOT NULL)'); } catch { /* déjà présente */ }
+  async function fullRepair(companyId, userId = null) {
+    const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
+    let moved = 0;
+    try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
+    const chk = await checkBulletins(req, true);
+    const ren = await renameBulletins(companyId);
+    const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id
+      WHERE d.company_id = ? AND COALESCE(e.hors_effectif, 0) = 1 AND e.active = 0 GROUP BY e.id`, companyId)
+      .map((x) => ({ employee: empName(x), n: x.n }));
+    let lost = [], never = [];
+    try {
+      // Fichiers rangés puis retirés depuis, sans autre exemplaire rangé
+      lost = q.all(`SELECT l.filename, l.path, l.created_at FROM import_log l WHERE l.company_id = ? AND l.result = 'range'
+          AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = l.document_id)
+          AND NOT EXISTS (SELECT 1 FROM import_log l2 JOIN documents d2 ON d2.id = l2.document_id WHERE l2.company_id = l.company_id AND l2.filename = l.filename AND l2.result = 'range')
+          GROUP BY l.filename ORDER BY l.id DESC LIMIT 300`, companyId);
+      // Fichiers jamais rangés (salarié non reconnu, refusé, erreur), quel que soit leur type
+      never = q.all(`SELECT l.filename, l.path, l.reason, l.created_at FROM import_log l WHERE l.company_id = ? AND l.id IN (SELECT MAX(id) FROM import_log WHERE company_id = ? GROUP BY filename, path)
+          AND l.result NOT IN ('range', 'doublon')
+          AND NOT EXISTS (SELECT 1 FROM import_log l2 WHERE l2.company_id = l.company_id AND l2.filename = l.filename AND l2.result IN ('range', 'doublon'))
+          ORDER BY l.id DESC LIMIT 300`, companyId, companyId);
+    } catch { /* journal absent */ }
+    const report = {
+      at: new Date().toISOString(),
+      checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
+      bulletins: chk.checked, unreadable: chk.unreadable,
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules },
+      left: {
+        homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee })),
+        duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
+        no_month: ren.missing,
+      },
+    };
+    q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
+    const total = moved + chk.fixed + ren.renamed;
+    if (total) audit(req, 'documents.verification_complete', report.fixed);
+    return report;
+  }
+  app.get('/api/documents/verification', auth, role('admin'), (req, res) => {
+    const r = q.get('SELECT report FROM repair_reports WHERE company_id = ?', req.user.company_id);
+    // Votre propre fiche : « Mon espace » ne montre que les documents de la fiche reliée à votre compte
+    const me = req.user.employee_id ? q.get('SELECT first_name, last_name, active, hors_effectif FROM employees WHERE id = ?', req.user.employee_id) : null;
+    res.json({ report: r ? JSON.parse(r.report) : null, my_fiche: me ? { name: empName(me), hidden: !!(me.hors_effectif || !me.active) } : null });
+  });
+  app.post('/api/documents/verification', auth, role('admin'), async (req, res, next) => {
+    try { res.json(await fullRepair(req.user.company_id, req.user.id)); } catch (err) { next(err); }
+  });
+  /** Lancée par le serveur après chaque démarrage (donc après chaque mise à jour), pour toutes les entreprises. */
+  app.locals.repairAll = async () => {
+    for (const c of q.all('SELECT DISTINCT company_id FROM documents')) {
+      try { const r = await fullRepair(c.company_id); const f = r.fixed; if (f.moved_from_hidden + f.bulletins + f.renamed) console.log(`Entreprise ${c.company_id} : ${f.moved_from_hidden} document(s) replacé(s), ${f.bulletins} bulletin(s) corrigé(s), ${f.renamed} renommé(s)`); } catch (e) { console.error('Vérification des documents :', e.message); }
+    }
+  };
 
   /** Fiche créée depuis l'import : stagiaire (en cours ou terminé), ancien salarié, salarié actuel. */
   app.post('/api/import/fiche', auth, role('admin'), (req, res) => {

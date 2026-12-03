@@ -1421,6 +1421,36 @@ function bulletinCheck(box) {
   });
 }
 
+/** Vérification complète des documents (faite par ZotRH après chaque mise à jour) : ce qui a été corrigé, ce qui reste. */
+async function vaultCheck(v, data) {
+  const box = $('#vcheck'); if (!box) return;
+  const { report: r, my_fiche: me } = data || await api('GET', '/api/documents/verification');
+  const li = (arr, fmt) => `<ul class="small">${arr.slice(0, 30).map((x) => `<li>${fmt(x)}</li>`).join('')}${arr.length > 30 ? `<li class="muted">… et ${arr.length - 30} autre(s)</li>` : ''}</ul>`;
+  if (!r) { box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" id="vcrun">Tout vérifier et ranger</button></div><p class="small muted">Pas encore faite : elle se lance aussi seule après chaque mise à jour.</p>`; }
+  else {
+    const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed;
+    const todo = [
+      L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s) du coffre-fort : à redéposer`, li(L.lost, (x) => esc(x.path || x.filename))],
+      L.never.length && [`${L.never.length} fichier(s) jamais rangé(s) : à redéposer en choisissant le salarié (onglet Déposer)`, li(L.never, (x) => `${esc(x.path || x.filename)}${x.reason ? ` <span class="muted">· ${esc(x.reason)}</span>` : ''}`)],
+      L.homonyms.length && [`${L.homonyms.length} bulletin(s) au nom de plusieurs fiches : fusionnez les fiches en double (Salariés › Fiches en double)`, li(L.homonyms, (x) => `${esc(x.title)} · ${esc(x.employee)}`)],
+      L.hidden.length && [`Documents restés sur une fiche masquée (aucune fiche en poste du même nom, ou plusieurs) : utilisez « Retrouver un document » puis « Déplacer vers… »`, li(L.hidden, (x) => `${esc(x.employee)} : ${x.n} document(s)`)],
+      L.duplicates.length && [`${L.duplicates.length} mois avec deux bulletins différents pour la même personne : gardez le bon`, li(L.duplicates, (x) => `${esc(x.employee)} · ${esc(x.label)} (${x.n})`)],
+      L.missing.length && ['Bulletins manquants (salarié présent ce mois-là, aucun bulletin)', li(L.missing, (x) => `<strong>${esc(x.label)}</strong> : ${x.names.map(esc).join(', ')}`)],
+      L.no_month.length && [`${L.no_month.length} bulletin(s) dont le mois est illisible : corrigez le mois avec « Retrouver un document »`, li(L.no_month, esc)],
+    ].filter(Boolean);
+    box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></div>
+      <p class="small muted">Faite par ZotRH le ${dateTime(r.at)} : ${r.checked} document(s) dont ${r.bulletins} bulletin(s) relus un par un.</p>
+      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`].filter(Boolean).join(' · ')}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
+      ${todo.length ? `<h3 style="margin:12px 0 4px">Ce qui demande votre décision</h3>${todo.map(([t, body]) => `<details class="small"><summary>${t}</summary>${body}</details>`).join('')}` : ''}
+      ${me && me.hidden ? `<p class="alert warn small">Votre compte est relié à une fiche masquée (${esc(me.name)}) : « Mon espace » n'affiche donc pas vos documents. Utilisez Salariés › Fiches en double pour la fusionner avec votre fiche en poste.</p>` : ''}
+      ${!me ? '<p class="small muted">Votre compte administrateur n\'est relié à aucune fiche salarié : vos propres bulletins se consultent ici, dans « Par salarié », pas dans « Mon espace ».</p>' : ''}`;
+  }
+  box.querySelector('#vcrun')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Vérification en cours (quelques minutes possibles)…';
+    try { await api('POST', '/api/documents/verification'); toast('Vérification terminée'); viewVault(v); } catch (e) { toast(e.message); ev.target.disabled = false; }
+  });
+}
+
 /** « Retrouver un document » (admin) : résultats de recherche avec déplacement vers la bonne fiche et correction du mois. */
 async function vaultFinder(v) {
   const form = $('#vfindf'); if (!form) return;
@@ -1464,7 +1494,8 @@ async function viewVault(v) {
   const [mine, kinds] = await Promise.all([ME.employee ? api('GET', '/api/documents') : [], api('GET', '/api/document-kinds')]);
   KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
-    ${admin ? `<details class="card vfind" id="vfind"><summary><strong>Retrouver un document</strong> <small class="muted">cherche partout, y compris sur les fiches masquées, sorties ou en double, et dans le journal des imports</small></summary>
+    ${admin ? `<div class="card vcheck" id="vcheck"><p class="muted small">Vérification des documents…</p></div>
+    <details class="card vfind" id="vfind"><summary><strong>Retrouver un document</strong> <small class="muted">cherche partout, y compris sur les fiches masquées, sorties ou en double, et dans le journal des imports</small></summary>
       <form id="vfindf" class="row" style="margin-top:10px"><input type="search" name="q" placeholder="ex. Amanda novembre 2026" style="flex:1;min-width:200px" required><button type="submit">Chercher</button></form><div id="vfindres"></div></details>
     <div class="tabs vtabs">${[['salaries', `${ICO.users} Par salarié`], ['signatures', `${ICO.pen} Signatures en attente <span class="nbadge" id="vsigc" hidden></span>`], ['deposer', `${ICO.upload} Déposer`], ['tous', `${ICO.file} Tous les documents`]].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
       <div class="vpane" data-vp="salaries" ${VAULT_TAB === 'salaries' ? '' : 'hidden'}><div class="card" id="vsal"><p class="muted small">Chargement…</p></div></div>
@@ -1529,6 +1560,7 @@ async function viewVault(v) {
   const empsP = api('GET', '/api/employees');
   loadAllDocs();
   vaultFinder(v).catch(() => {});
+  vaultCheck(v).catch(() => {});
   const loadFolders = async () => {
     const fl = await api('GET', '/api/vault/folders');
     VAULT_FOLDERS = [...new Set([...Object.values(DEFAULT_FOLDER), ...fl])].sort((a, b) => a.localeCompare(b, 'fr'));
