@@ -50,14 +50,7 @@ function toDate(v) {
   const m = all[all.length - 1];
   return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
-/** « Prénom NOM » ou « NOM Prénom » : les mots en majuscules forment le nom de famille. */
-function splitName(full) {
-  const t = String(full || '').trim().split(/\s+/).filter(Boolean);
-  if (t.length < 2) return { first_name: t[0] || '', last_name: t[0] || '' };
-  const up = t.map((w) => w.length > 1 && w === w.toUpperCase() && /[A-ZÀ-Ý]/.test(w));
-  if (up.some(Boolean) && !up.every(Boolean)) return { last_name: t.filter((_, i) => up[i]).join(' '), first_name: t.filter((_, i) => !up[i]).join(' ') };
-  return { first_name: t[0], last_name: t.slice(1).join(' ') };
-}
+const { splitFull: splitName } = require('../lib/noms');
 const contractOf = (s) => { const k = key(s); return k.startsWith('apprenti') ? 'APPRENTISSAGE' : k.startsWith('cdd') ? 'CDD' : k.startsWith('stag') ? 'STAGE' : k.startsWith('cdi') ? 'CDI' : null; };
 const okStatus = (s) => { const k = key(s); if (!k) return null; if (k.startsWith('ok') || k === 'oui' || k.startsWith('a deja')) return 'ok'; if (k.startsWith('refus') || k === 'non') return 'refus'; return 'a_discuter'; };
 

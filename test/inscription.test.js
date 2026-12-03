@@ -66,3 +66,30 @@ test("inscription libre d'un salarié avec son identifiant personnel, validée p
   await adm('POST', '/api/inscription-lien', { action: 'create' });
   assert.equal((await pub('GET', `/api/inscription/${tok}`)).status, 404);
 });
+
+test('prénom et nom inversés : repérage, proposition et correction ; ancien contact personnel réparti', async (t) => {
+  const N = require('../src/lib/noms');
+  assert.deepEqual(N.splitFull('LEBON EMILE'), { last_name: 'LEBON', first_name: 'Emile' });
+  assert.deepEqual(N.splitFull('EMILE LEBON'), { first_name: 'Emile', last_name: 'LEBON' });
+  assert.deepEqual(N.splitFull('Léa HOARAU'), { first_name: 'Léa', last_name: 'HOARAU' });
+  const db = openDb(':memory:');
+  let server = createApp(db, { noTimers: true }).listen(0);
+  const base = () => `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base() + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  const a = (await call('POST', '/api/employees', { first_name: 'LEBON', last_name: 'EMILE', start_date: '2024-01-08' })).data;
+  const b = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
+  db.prepare("UPDATE employees SET personal_contact = 'perso : 0692 12 34 56 / lea.h@gmail.com' WHERE id = ?").run(b.id);
+  const list = (await call('GET', '/api/employees/noms-a-verifier')).data;
+  assert.equal(list.length, 1); assert.equal(list[0].suggested, 'swap'); assert.deepEqual(list[0].swap, { first_name: 'Emile', last_name: 'LEBON' });
+  assert.equal((await call('POST', '/api/employees/noms', { rows: [{ id: a.id, ...list[0].swap }] })).data.updated, 1);
+  const e = (await call('GET', '/api/employees')).data.find((x) => x.id === a.id);
+  assert.equal(e.first_name, 'Emile'); assert.equal(e.last_name, 'LEBON');
+  assert.equal((await call('GET', '/api/employees/noms-a-verifier')).data.length, 0);
+  // Redémarrage : l'ancienne note est répartie en téléphone et e-mail personnels
+  server.close(); server = createApp(db, { noTimers: true }).listen(0); t.after(() => server.close());
+  await new Promise((r) => server.once('listening', r).address?.() && r());
+  const p = (await call('GET', `/api/employees/${b.id}/perso`)).data;
+  assert.equal(p.phone, '0692 12 34 56'); assert.equal(p.email, 'lea.h@gmail.com'); assert.equal(p.note, '');
+});

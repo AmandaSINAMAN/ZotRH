@@ -49,6 +49,28 @@ function register(app, ctx) {
   }
 
   /** Saisie rapide des coordonnées professionnelles (annuaire). */
+  // ---------- Prénom et nom inversés ou écrits en majuscules ----------
+  const N = require('../lib/noms');
+  app.get('/api/employees/noms-a-verifier', auth, role('admin'), (req, res) => {
+    const rows = q.all('SELECT id, first_name, last_name, job_title, active FROM employees WHERE company_id = ? ORDER BY active DESC, last_name', req.user.company_id);
+    res.json(rows.map((e) => { const p = N.proposal(e); return p && { id: e.id, first_name: e.first_name, last_name: e.last_name, job_title: e.job_title, active: e.active, ...p }; }).filter(Boolean));
+  });
+  app.post('/api/employees/noms', auth, role('admin'), (req, res) => {
+    const rows = Array.isArray((req.body || {}).rows) ? req.body.rows.slice(0, 2000) : [];
+    let updated = 0;
+    db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        const first = String(r.first_name || '').trim().slice(0, 80), last = String(r.last_name || '').trim().slice(0, 80);
+        if (!first || !last) throw bad('Prénom et nom obligatoires');
+        updated += Number(q.run('UPDATE employees SET first_name = ?, last_name = ? WHERE id = ? AND company_id = ?', N.capFirst(first), last.toUpperCase(), r.id, req.user.company_id).changes);
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'employee.noms', { updated });
+    res.json({ updated });
+  });
+
   app.post('/api/employees/coordonnees', auth, role('admin'), (req, res) => {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 1000) : [];
     let updated = 0;

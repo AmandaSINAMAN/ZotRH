@@ -38,6 +38,16 @@ function register(app, ctx) {
     for (const k of Object.keys(out)) if (!out[k]) delete out[k];
     return out;
   }
+  // Reprise : l'ancienne case libre « Contact personnel » est répartie en téléphone et e-mail personnels
+  for (const e of q.all("SELECT id, personal_contact, perso_enc FROM employees WHERE personal_contact IS NOT NULL AND personal_contact <> ''")) {
+    const p = persoOf(e.perso_enc), txt = String(e.personal_contact);
+    const mail1 = (txt.match(/[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+/) || [])[0], tel = (txt.match(/(?:\+?\d[\d .-]{5,}\d)/) || [])[0];
+    if (!mail1 && !tel) continue;
+    if (mail1 && !p.email) p.email = mail1.toLowerCase();
+    if (tel && !p.phone && isPhone(tel.trim())) p.phone = tel.trim();
+    const rest = txt.replace(mail1 || '\u0000', '').replace(tel || '\u0000', '').replace(/^[\s,;:/·|-]+|[\s,;:/·|-]+$/g, '').replace(/^(perso|personnel|tel|tél|mail|e-mail)[\s.:]*$/i, '').trim();
+    q.run('UPDATE employees SET perso_enc = ?, personal_contact = ? WHERE id = ?', encrypt(JSON.stringify(p)), rest || null, e.id);
+  }
   const filled = (p) => ['email', 'phone', 'address', 'city'].filter((k) => p[k]).length;
   const origin = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
 

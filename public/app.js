@@ -1795,7 +1795,7 @@ function orgEtab(all, layout, edit) {
   const sites = [...layout.sites.filter((s) => nodes.some((n) => n.site_id === s.id)), ...(nodes.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site', siret: null }] : [])];
   const mgr = (n) => all.find((x) => x.id === n.manager_id);
   const card = (n) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
-    <span><strong>${pn(n)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${esc(mgr(n).first_name)} ${esc(mgr(n).last_name)}</small>` : ''}</span></div>`;
+    <span><strong>${pn(n)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${pn(mgr(n))}</small>` : ''}</span></div>`;
   return (top.length ? `<section class="oe-site"><h3>Direction</h3><div class="oe-row">${top.map((n) => card(n)).join('')}</div></section>` : '') + sites.map((st) => {
     const here = nodes.filter((n) => (n.site_id || null) === st.id);
     return `<section class="oe-site"><h3>${ICO.pin} ${esc(st.name)} <small class="muted">${here.length} personne(s)${st.siret ? ` · SIRET ${esc(fmt(st.siret))}` : ''}</small></h3>
@@ -3718,7 +3718,9 @@ async function viewRgpd(v) {
   $('#rgexpgo').addEventListener('click', () => { const id = $('#rgexp').value; if (!id) { toast('Choisissez un salarié'); return; } location.href = `/api/rgpd/export/${id}`; });
 }
 /** Nom affiché partout de la même façon : Prénom NOM. */
-function pn(o) { return o ? `${esc(o.first_name || '')} ${esc(String(o.last_name || '').toUpperCase())}` : ''; }
+/** Prénom écrit tout en majuscules (« EMILE ») affiché « Emile ». */
+const capFirst = (s) => { const t = String(s || '').trim(); return t && (t === t.toUpperCase() || t === t.toLowerCase()) ? t.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()) : t; };
+function pn(o) { return o ? `${esc(capFirst(o.first_name))} ${esc(String(o.last_name || '').toUpperCase())}` : ''; }
 /** Encadré « Mode d'emploi » repliable (ouvert à la première visite). */
 function modeEmploi(key, steps) {
   let seen = false; try { seen = localStorage.getItem(`zotrh-me-${key}`) === '1'; localStorage.setItem(`zotrh-me-${key}`, '1'); } catch { /* */ }
@@ -3748,6 +3750,25 @@ async function dupPanel(box, reload) {
     if (!confirm('Fusionner ces fiches ? La fiche non cochée disparaît, tout ce qui lui était rattaché passe sur la fiche gardée.')) return;
     try { for (const e of g.filter((x) => x.id !== keep)) await api('POST', '/api/employees/fusion', { keep_id: keep, drop_id: e.id }); toast('Fiches fusionnées'); DIR = null; ME = null; reload(); } catch (e) { toast(e.message); }
   }));
+}
+/** Prénom et nom inversés (tableaux « NOM PRÉNOM » tout en majuscules) : correction en une fois. */
+async function namesPanel(box) {
+  const rows = await api('GET', '/api/employees/noms-a-verifier').catch(() => []);
+  if (!rows.length) { box.innerHTML = ''; return; }
+  const opt = (r, k) => `${esc(r[k].first_name)} <strong>${esc(r[k].last_name)}</strong>`;
+  box.innerHTML = `<div class="card"><h2>Prénom et nom à remettre dans l'ordre (${rows.length})</h2>
+    <p class="small">Ces fiches ont été reprises d'un tableau écrit tout en majuscules : ZotRH ne savait pas quel mot était le prénom. Pour chaque personne, cochez la bonne écriture (<strong>Prénom NOM</strong>), puis enregistrez. ZotRH a déjà coché ce qui lui semble juste d'après les prénoms courants${rows.some((r) => !r.sure) ? ' ; vérifiez surtout les lignes marquées « à vérifier »' : ''}.</p>
+    <div class="table-wrap"><table><thead><tr><th>Aujourd'hui</th><th>Écriture 1</th><th>Écriture 2</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${esc(r.first_name)} ${esc(r.last_name)}${r.sure ? '' : ' <span class="pill warn">à vérifier</span>'}${r.active ? '' : ' <span class="pill">sorti</span>'}<small class="muted" style="display:block">${esc(r.job_title || '')}</small></td>
+      <td><label class="row small" style="gap:6px;flex-wrap:nowrap"><input type="radio" name="nm${r.id}" value="swap" ${r.suggested === 'swap' ? 'checked' : ''} style="width:auto"> ${opt(r, 'swap')}</label></td>
+      <td><label class="row small" style="gap:6px;flex-wrap:nowrap"><input type="radio" name="nm${r.id}" value="keep" ${r.suggested === 'keep' ? 'checked' : ''} style="width:auto"> ${opt(r, 'keep')}</label></td></tr>`).join('')}</tbody></table></div>
+    <div class="row"><button type="button" id="nmsave">Enregistrer les ${rows.length} fiches</button><button type="button" class="ghost" id="nmx">Plus tard</button></div>
+    <p class="small muted">Rien d'autre ne change : documents, bulletins et historique restent rattachés à la même fiche.</p></div>`;
+  box.querySelector('#nmx').addEventListener('click', () => { box.innerHTML = ''; });
+  box.querySelector('#nmsave').addEventListener('click', async () => {
+    const out = rows.map((r) => { const k = box.querySelector(`[name="nm${r.id}"]:checked`)?.value || r.suggested; return { id: r.id, ...r[k] }; });
+    try { const x = await api('POST', '/api/employees/noms', { rows: out }); toast(`${x.updated} fiche(s) corrigée(s)`); DIR = null; ME = null; router(); } catch (e) { toast(e.message); }
+  });
 }
 /** Saisie rapide des coordonnées professionnelles de tous les salariés (annuaire). */
 async function coordGrid(box, emps) {
@@ -3780,7 +3801,7 @@ async function viewEmployees(v) {
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
-      <div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table id="emptab">
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th>Coordonnées perso</th>' : ''}${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
@@ -3806,6 +3827,7 @@ async function viewEmployees(v) {
   $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
   $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
   if (admin) dupPanel($('#dupbox'), () => router());
+  if (admin) namesPanel($('#nombox'));
   $('#dosbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';
@@ -4637,7 +4659,8 @@ async function suiviDossier(v, box, id) {
       <label>Date de naissance<input type="date" name="birth_date" value="${esc(e.birth_date || '')}" data-allow-empty="1"></label>
       <label>Téléphone pro <small class="muted">(annuaire)</small><input name="phone_pro" value="${esc(e.phone_pro || '')}" inputmode="tel" data-allow-empty="1"></label>
       <label>E-mail pro <small class="muted">(annuaire)</small><input type="email" name="email_pro" value="${esc(e.email_pro || '')}" data-allow-empty="1"></label>
-      <label>Contact personnel <small class="muted">(RH seulement)</small><input name="personal_contact" value="${esc(e.personal_contact || '')}" data-allow-empty="1" placeholder="Téléphone et e-mail personnels"></label>
+      <label>Téléphone perso <small class="muted">(RH seulement)</small><input name="perso_phone" inputmode="tel" data-allow-empty="1" placeholder="0692 …"></label>
+      <label>E-mail perso <small class="muted">(RH seulement)</small><input type="email" name="perso_email" data-allow-empty="1" placeholder="prenom@…"></label>
       <label>Visite médicale (date)<input type="date" name="medical_visit_date" value="${esc(e.medical_visit_date || '')}" data-allow-empty="1"></label>
       <label>Droit à l'image<select name="image_rights"><option value="">—</option>${[['ok', 'Accepté'], ['refus', 'Refusé'], ['a_discuter', 'À discuter']].map(([k, l]) => `<option value="${k}" ${k === e.image_rights ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label style="grid-column:1/-1">Avantages (carte essence, véhicule, frais…)<input name="benefits" value="${esc(e.benefits || '')}" data-allow-empty="1"></label>
@@ -4759,7 +4782,11 @@ async function suiviDossier(v, box, id) {
       <h2>Points abordés</h2><p class="m">À compléter pendant l'entretien.</p><div style="height:220px;border:1px dashed #ccc;border-radius:6px"></div></body></html>`);
     w.document.close();
   });
-  onSubmit($('#sif'), async (x) => { await api('PUT', `/api/suivi/${id}`, x); toast('Dossier mis à jour'); reload(); });
+  api('GET', `/api/employees/${id}/perso`).then((p) => { const f = $('#sif'); if (!f) return; f.perso_phone.value = p.phone || ''; f.perso_email.value = p.email || ''; }).catch(() => {});
+  onSubmit($('#sif'), async ({ perso_phone, perso_email, ...x }) => {
+    await api('PUT', `/api/employees/${id}/perso`, { phone: perso_phone || '', email: perso_email || '' });
+    await api('PUT', `/api/suivi/${id}`, x); toast('Dossier mis à jour'); reload();
+  });
   box.querySelectorAll('.recf').forEach((f) => onSubmit(f, async (x) => { await api('POST', `/api/suivi/${id}/records`, { ...x, kind: f.dataset.kind }); toast('Ajouté'); reload(); }));
   box.querySelectorAll('[data-rd]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Supprimer cet élément ?')) return; await api('DELETE', `/api/suivi/records/${b.dataset.rd}`); reload(); }));
   box.querySelectorAll('[data-rs]').forEach((s) => s.addEventListener('change', async () => { await api('PUT', `/api/suivi/records/${s.dataset.rs}`, { status: s.value }); toast('Statut mis à jour'); }));

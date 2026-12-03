@@ -107,7 +107,8 @@ function register(app, ctx) {
       for (const r of rows.slice(hi + 1)) {
         const get = (k) => (idx[k] !== undefined ? String(r[idx[k]] ?? '').trim() : '');
         let first = get('first_name'), last = get('last_name');
-        if (!last && get('full_name')) { const parts = get('full_name').split(/\s+/); last = parts.shift(); first = parts.join(' '); }
+        if (!last && get('full_name')) ({ first_name: first, last_name: last } = require('../lib/noms').splitFull(get('full_name')));
+        first = require('../lib/noms').capFirst(first);
         if (!last && !first) continue;
         const errors = [], warnings = [];
         if (!first) errors.push('prénom manquant');
