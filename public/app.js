@@ -1189,6 +1189,26 @@ function folderTree(docs, render, extraFolders = []) {
 let VAULT_TAB = 'salaries', VAULT_EMP = null, VAULT_EMP_Q = '';
 const DOC_STATES = { a_faire: 'En attente du salarié', fait: 'Signé ou lu', non_ouvert: 'Pas encore ouvert', ouvert: 'Ouvert' };
 const docState = (d) => (d.action ? (d.action_done_at ? 'fait' : 'a_faire') : d.first_viewed_at ? 'ouvert' : 'non_ouvert');
+/** Menu « ⋯ » : les actions secondaires sont rangées dans une petite liste déroulante (les boutons gardent leurs attributs). */
+const KEBAB_ICO = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+const kebab = (items) => (String(items).trim() ? `<details class="kebab"><summary title="Plus d'actions" aria-label="Plus d'actions">${KEBAB_ICO}</summary><div class="kebab-menu">${items}</div></details>` : '');
+// Le menu s'affiche au-dessus de tout (même dans un tableau qui défile), et s'ouvre vers le haut s'il manque de place en bas
+document.addEventListener('toggle', (ev) => {
+  const k = ev.target;
+  if (!(k instanceof HTMLDetailsElement) || !k.classList.contains('kebab') || !k.open) return;
+  const m = k.querySelector('.kebab-menu'), r = k.querySelector('summary').getBoundingClientRect();
+  m.style.position = 'fixed'; m.style.right = 'auto';
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+  m.style.top = (r.bottom + 6 + h > innerHeight - 8 && r.top - 6 - h > 8 ? r.top - 6 - h : r.bottom + 6) + 'px';
+}, true);
+const closeKebabs = () => document.querySelectorAll('details.kebab[open]').forEach((k) => { k.open = false; });
+addEventListener('scroll', closeKebabs, true); addEventListener('resize', closeKebabs);
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeKebabs(); });
+document.addEventListener('click', (ev) => {
+  // Un seul menu ouvert à la fois ; il se ferme au clic ailleurs ou sur une action
+  document.querySelectorAll('details.kebab[open]').forEach((k) => { if (!k.contains(ev.target) || ev.target.closest('.kebab-menu button, .kebab-menu a')) k.open = false; });
+});
 /** Nom affiché d'un document : son intitulé (nom d'origine ou renommé) ; à défaut, « Bulletin de paie — mois ». */
 const docName = (d) => d.title || (d.kind === 'bulletin' ? `Bulletin de paie${d.period ? ` — ${monthLabel(d.period)}` : ''}` : 'Document');
 const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.kind === 'bulletin' && d.period ? ` <span class="pill">${esc(monthLabel(d.period))}</span>` : ''}</strong>
@@ -1196,12 +1216,13 @@ const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.
     ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'signature attendue' : 'lecture attendue'}</span>` : ''}
     ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'lu'} le ${fr(d.action_done_at)}</span>` : ''}
     <small class="muted">Déposé le ${fr(d.uploaded_at)} · ${d.first_viewed_at ? `ouvert par le salarié le ${fr(d.first_viewed_at)}` : 'pas encore ouvert'}</small></div>
-  <div class="vacts"><button type="button" class="small" data-vview="${d.id}" data-t="${esc(docName(d))}">Voir</button><button type="button" class="ghost small" data-vdl="${d.id}">Télécharger</button>
+  <div class="vacts"><button type="button" class="ghost small" data-vview="${d.id}" data-t="${esc(docName(d))}">Voir</button>
     ${d.action && !d.action_done_at ? `<button type="button" class="ghost small" data-vrem="${d.id}">Relancer</button>` : ''}
-    ${d.action_done_at ? `<button type="button" class="ghost small" data-vproof="${d.id}">Preuve</button>` : ''}
-    <button type="button" class="ghost small" data-vren="${d.id}" data-name="${esc(d.title || '')}" data-kind="${esc(d.kind)}" data-period="${esc(d.period || '')}">Renommer</button>
-    <button type="button" class="ghost small" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
-    ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="ghost small" data-vdel="${d.id}">Retirer</button>`}</div></div>`;
+    ${kebab(`<button type="button" data-vdl="${d.id}">Télécharger</button>
+    ${d.action_done_at ? `<button type="button" data-vproof="${d.id}">Preuve de signature</button>` : ''}
+    <button type="button" data-vren="${d.id}" data-name="${esc(d.title || '')}" data-kind="${esc(d.kind)}" data-period="${esc(d.period || '')}">Renommer</button>
+    <button type="button" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
+    ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="danger-t" data-vdel="${d.id}">Retirer</button>`}`)}</div></div>`;
 
 async function viewVault(v) {
   parcoursBanner(v);
@@ -1247,9 +1268,9 @@ async function viewVault(v) {
           ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'à signer' : 'accusé de réception demandé'}</span>` : ''}
           ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : ''}
           <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
-        <div class="row"><button class="ghost" data-view="${d.id}" data-t="${esc(docName(d))}">${d.action && !d.first_viewed_at ? 'Lire' : 'Voir'}</button><button class="ghost" data-dl="${d.id}" title="Télécharger">Télécharger</button>
-          ${d.action && !d.action_done_at && d.first_viewed_at ? `<button data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
-          ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
+        <div class="vacts"><button class="ghost small" data-view="${d.id}" data-t="${esc(docName(d))}">${d.action && !d.first_viewed_at ? 'Lire' : 'Voir'}</button>
+          ${d.action && !d.action_done_at && d.first_viewed_at ? `<button class="small" data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
+          ${kebab(`<button data-dl="${d.id}">Télécharger</button>${d.action_done_at ? `<button data-proof="${d.id}">Preuve</button>` : ''}`)}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
       </div><div class="card" id="mymat"></div>` : ''}`;
   if ($('#mymat')) myMaterielCard($('#mymat'), () => viewVault(v));
   $('#eb-switch')?.addEventListener('click', async () => {
@@ -3881,7 +3902,7 @@ async function viewEmployees(v) {
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th>Coordonnées perso</th>' : ''}${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${emps.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''}`)}" data-type="${e.contract_type}" data-status="${acc(e)}"><td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
-          <span class="slipbtns"><button class="ghost small" data-t="${e.id}">Temps</button>${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>${e.active ? `<button class="ghost small" data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button class="ghost small" data-fctu="${e.id}">Signalement DSN</button>` : ''}<button class="ghost small" data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Doublon…</button>` : ''}</span></td>
+          <span class="slipbtns">${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}${kebab(`<button data-t="${e.id}">Temps et compteurs</button>${admin ? `${e.active ? `<button data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button data-fctu="${e.id}">Signalement DSN</button>` : ''}<button data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Fiche en double…</button>` : ''}`)}</span></td>
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>

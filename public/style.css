@@ -1008,3 +1008,62 @@ body.noscroll { overflow: hidden; }
 .vgrp-t { display: block; margin: 12px 4px 4px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-size: 11px; }
 .vgrp:first-child .vgrp-t { margin-top: 4px; }
 .imp-person { padding: 14px 16px; margin: 8px 0; }
+
+/* =====================================================================
+   Design 2027 : plus aéré et plus sobre (boutons neutres, menus « ⋯ »)
+   ===================================================================== */
+:root { --ink-2: #4b4341; --hover: #f4f1ef; --line-2: #e7e1dc; --radius: 14px;
+  --shadow: 0 1px 2px rgba(29,26,26,.04), 0 2px 8px rgba(29,26,26,.03); --menu-shadow: 0 10px 30px rgba(29,26,26,.14), 0 2px 6px rgba(29,26,26,.06); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --ink-2: #d6cbc5; --hover: #2a2321; --line-2: #3a2f2c; --menu-shadow: 0 10px 30px rgba(0,0,0,.5); } }
+:root[data-theme="dark"] { --ink-2: #d6cbc5; --hover: #2a2321; --line-2: #3a2f2c; --menu-shadow: 0 10px 30px rgba(0,0,0,.5); }
+
+body { letter-spacing: -.003em; }
+h1 { font-size: 1.6rem; }
+h2 { color: var(--text); font-size: 1.02rem; }
+.card { box-shadow: var(--shadow); padding: 22px 24px; }
+.card h2 { display: flex; align-items: center; gap: 8px; }
+
+/* Boutons : principal plein, secondaires neutres */
+button, .btnlike { padding: 8px 14px; font-size: .9rem; font-weight: 600; }
+button.small, .btnlike.small { padding: 5px 10px; font-size: .82rem; border-radius: 9px; }
+button.ghost, .btnlike.ghost { background: var(--surface); color: var(--ink-2); border: 1px solid var(--line-2); }
+button.ghost:hover, .btnlike.ghost:hover { background: var(--hover); color: var(--text); border-color: var(--line-2); }
+.tabs .btnlike.ghost { background: transparent; border: 0; }
+.tabs .btnlike.ghost:hover { background: var(--hover); }
+
+/* Tableaux plus légers */
+table { border-collapse: separate; border-spacing: 0; }
+th { text-transform: uppercase; font-weight: 700; font-size: .7rem; padding-top: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+td { border-bottom: 1px solid var(--line); }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--hover); }
+.pill { border-radius: 999px; }
+
+/* Lignes de documents */
+.doc { padding: 12px 6px; border-radius: 10px; }
+.doc:hover { background: var(--hover); }
+.vacts { align-items: center; flex-wrap: nowrap; gap: 6px; }
+.slipbtns { align-items: center; }
+.slipbtns button { padding: 5px 10px; }
+
+/* Menu « ⋯ » */
+details.kebab { position: relative; display: inline-block; }
+details.kebab > summary { list-style: none; cursor: pointer; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--muted);
+  border: 1px solid transparent; transition: background .15s, color .15s; user-select: none; }
+details.kebab > summary::-webkit-details-marker { display: none; }
+details.kebab > summary svg { fill: currentColor; }
+details.kebab > summary:hover, details.kebab[open] > summary { background: var(--hover); color: var(--text); border-color: var(--line-2); }
+details.kebab > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kebab-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 190px; padding: 6px; background: var(--surface);
+  border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--menu-shadow); display: flex; flex-direction: column; gap: 1px;
+  animation: kebab-in .12s ease-out; }
+@keyframes kebab-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.kebab-menu button, .kebab-menu a { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 8px 12px; border-radius: 8px; cursor: pointer;
+  font: 500 .88rem/1.3 inherit; font-family: inherit; color: var(--text); white-space: nowrap; text-align: left; }
+.kebab-menu button:hover, .kebab-menu a:hover, .kebab-menu button:focus-visible { background: var(--hover); }
+.kebab-menu .danger-t { color: var(--danger); }
+.kebab-menu .danger-t:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.kebab-menu .danger-t { border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-top: 4px; padding-top: 9px; }
+@media (prefers-reduced-motion: reduce) { .kebab-menu { animation: none; } }
+.vgrp { display: flex; flex-direction: column; gap: 4px; } .vgrp .vemp { width: 100%; }
+@media (max-width: 600px) { .doc { flex-wrap: wrap; } .doc .vacts { width: 100%; justify-content: flex-end; } }
