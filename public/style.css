@@ -1456,3 +1456,17 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .imp-l { font-weight: 600; margin-top: 2px; }
 .imp-h { font-size: 13px; color: var(--muted); margin-top: 4px; }
 .imp-na { color: var(--muted); }
+
+/* Accueil : accès au guide ; page Guide d'utilisation */
+.home-guide { position: relative; display: flex; align-items: center; gap: 16px; margin-top: 18px; padding: 16px 48px 16px 20px; border-radius: 18px; background: var(--surface); color: var(--text); text-decoration: none; box-shadow: 0 1px 2px rgba(0,0,0,.04); border: 1px dashed var(--line); }
+.home-guide .htile-i { margin: 0; flex: none; background: #e6eef8; color: #24558f; }
+.home-guide strong { display: block; }
+.home-guide small { color: var(--muted); }
+.home-guide .htile-go { bottom: auto; top: 50%; transform: translateY(-50%); }
+.home-guide:hover { box-shadow: 0 8px 20px rgba(40,20,20,.08); }
+.guide-steps li { margin: 6px 0; line-height: 1.5; }
+.guide-cat { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.guide-cat .card { margin: 0; }
+.guide-it { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+.guide-it a { white-space: nowrap; }
+@media print { .no-print, nav, #topbar, #pagebar { display: none !important; } .guide-cat { display: block; } .guide-cat .card { break-inside: avoid; margin-bottom: 12px; } }

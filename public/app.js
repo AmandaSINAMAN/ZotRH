@@ -138,6 +138,7 @@ const ROUTES = {
   '#/paie': { label: 'Bulletins de paie', section: 'Paie', roles: ['admin'], view: viewPaie, show: () => (ME.company.payroll_mode || 'zotrh') === 'zotrh' },
   '#/simulateur': { group: 'Recruter et former', label: "Simulateur d'embauche", section: 'RH', roles: ['admin'], view: viewSimulateur },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
+  '#/guide': { label: "Guide d'utilisation", section: 'Accueil', roles: ['admin', 'manager', 'employee'], view: viewGuide, nav: false },
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
@@ -174,7 +175,7 @@ async function router() {
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
-  const VIEWER = ['#/groupe', '#/apprendre', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/actualites', '#/affichage', '#/organigramme'];
+  const VIEWER = ['#/guide', '#/groupe', '#/apprendre', '#/equipe', '#/annuaire', '#/annonces', '#/aides', '#/actualites', '#/affichage', '#/organigramme'];
   const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
   const can = (r, h) => r.roles.includes(ME.user.role) && (!r.show || r.show()) && (!viewerOnly || VIEWER.includes(h));
   // Arrivée sur un écran de l'autre espace (lien direct) : on bascule
@@ -217,7 +218,8 @@ async function router() {
   CUR_DOMAIN = home ? null : domainOf(ROUTES[active] || ROUTES[hash]);
   const few = NAV_ENTRIES.length <= 8;
   if (few && !home) CUR_DOMAIN = null;
-  renderNav(few ? NAV_ENTRIES : NAV_ENTRIES.filter(([, r]) => domainOf(r) === CUR_DOMAIN), active);
+  if (CUR_DOMAIN === 'Accueil') CUR_DOMAIN = null; // page rattachée à l'accueil (guide) : seulement le retour à l'accueil
+  renderNav(few ? NAV_ENTRIES : CUR_DOMAIN ? NAV_ENTRIES.filter(([, r]) => domainOf(r) === CUR_DOMAIN) : [], active);
   refreshCommBadge();
   shellChrome(hash);
   if (NAV_ROLE !== 'employee') {
@@ -268,6 +270,7 @@ async function viewHome(v) {
       const sub = few ? (SECTIONS.includes(sectionOf(d.items[0][1])) ? sectionOf(d.items[0][1]) : '') : d.items.slice(0, 3).map(([, r]) => r.label).join(' · ') + (d.items.length > 3 ? '…' : '');
       return `<a class="htile t-${DOMAIN_TONE[i % DOMAIN_TONE.length]}" href="${go}"><span class="htile-i">${navIcon(go)}</span><strong>${esc(d.name)}</strong><small>${esc(sub)}</small><span class="htile-go" aria-hidden="true">›</span></a>`;
     }).join('')}</div>
+    <a class="home-guide" href="#/guide"><span class="htile-i">${navIcon('#/apprendre')}</span><span><strong>Catalogue et mode d'emploi</strong><small>Tout ce que vous pouvez faire dans ZotRH, pas à pas</small></span><span class="htile-go" aria-hidden="true">›</span></a>
   </div>`;
   v.querySelectorAll('[data-vw]').forEach((b) => b.addEventListener('click', () => { if (VIEW === b.dataset.vw) return; VIEW = b.dataset.vw; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } router(); }));
   $('#hcosel')?.addEventListener('change', async (ev) => { try { await api('POST', '/api/session/company', { company_id: Number(ev.target.value) }); ME = null; location.hash = '#/accueil'; router(); } catch (err) { toast(err.message); } });
@@ -6105,6 +6108,82 @@ async function viewImpact(v) {
     const csv = '﻿' + [['Famille', 'Indicateur', 'Valeur'], ...rows].map((r) => r.map(cell).join(';')).join('\r\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `impact-${d.period.to}.csv`; a.click();
   });
+}
+// Guide d'utilisation : mode d'emploi pas à pas et catalogue des fonctions, pour chaque profil
+const GUIDE = {
+  salarie: {
+    label: 'Salarié', intro: 'Votre espace personnel : vos horaires, vos absences, vos documents et la vie de l\'équipe, depuis un ordinateur ou votre téléphone.',
+    steps: [
+      'Ouvrez le lien d\'invitation reçu par e-mail et choisissez votre mot de passe (8 caractères minimum).',
+      'Sur téléphone, installez l\'application : Mon espace › Application et notifications, puis « Ajouter à l\'écran d\'accueil ». Activez les notifications.',
+      'Vérifiez vos informations dans Mes coordonnées et dites si vous souhaitez recevoir vos bulletins dans ZotRH ou en papier.',
+      'Chaque jour : badgez votre arrivée et votre départ (Badger). Votre compteur d\'heures se met à jour dans Mon temps.',
+      'Pour un congé ou une récupération : Absences › nouvelle demande. Vous êtes prévenu dès qu\'elle est validée.',
+      'Vos bulletins, contrats et attestations arrivent dans le Coffre-fort. Les documents à signer ou à lire y sont signalés.',
+    ],
+    cat: [
+      ['Mon temps de travail', [['#/badger', 'Badger', 'Pointer votre arrivée, vos pauses et votre départ, sur place.'], ['#/temps', 'Mon temps', 'Heures faites, heures supplémentaires, compteur de récupération (RCC) et demande de récupération.'], ['#/planning', 'Planning', 'Vos horaires de la semaine ; saisie de votre semaine de travail habituelle, validée par les RH.']]],
+      ['Mes demandes', [['#/conges', 'Absences', 'Demander un congé, une récupération ou une absence, et suivre la réponse ; voir vos soldes.'], ['#/frais', 'Notes de frais', 'Déclarer une dépense avec la photo du justificatif ; remboursement sur le bulletin.']]],
+      ['Mes documents et mon dossier', [['#/coffre', 'Coffre-fort', 'Bulletins de paie, contrats, attestations : à consulter, télécharger, signer en ligne.'], ['#/mes-coordonnees', 'Mes coordonnées', 'Adresse, téléphone, contact d\'urgence, choix bulletin papier ou numérique.'], ['#/mes-entretiens', 'Mes entretiens', 'Préparer votre entretien annuel ou professionnel et relire les comptes rendus.'], ['#/mutuelle', 'Ma mutuelle', 'Garanties, adhésion ou dispense, attestation.']]],
+      ['Bien-être', [['#/bien-etre', 'Bien-être', 'Dire anonymement comment vous allez cette semaine ; contacts d\'écoute et numéros d\'urgence.']]],
+      ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Discussions, annonces, événements, annuaire, actualités et affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Qui fait quoi dans l\'entreprise.'], ['#/apprendre', 'Apprendre', 'Dictionnaire des mots de la paie et des RH, mini-formations.']]],
+    ],
+  },
+  gerant: {
+    label: 'Gérant', intro: 'Une vue d\'ensemble, en lecture, sur la société ou le groupe : effectifs par établissement, indicateurs, vie de l\'équipe. La gestion au quotidien reste faite par l\'administrateur.',
+    steps: [
+      'Ouvrez le lien d\'invitation envoyé par l\'administrateur et choisissez votre mot de passe.',
+      'Groupe et gérant : chaque société du groupe, ses établissements (SIRET) et le nombre de salariés rattachés.',
+      'Si vous avez plusieurs sociétés, changez de société avec le menu déroulant en haut de l\'accueil.',
+      'Consultez l\'organigramme, les annonces et les actualités de l\'équipe dans Communauté.',
+      'Une question sur un chiffre ou un salarié ? Adressez-vous à l\'administrateur : il dispose du détail.',
+    ],
+    cat: [
+      ['Pilotage du groupe', [['#/groupe', 'Groupe et gérant', 'Sociétés, établissements, effectif par SIRET, administrateurs de chaque société.']]],
+      ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Annonces, événements, actualités, affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Structure de l\'entreprise.'], ['#/apprendre', 'Apprendre', 'Dictionnaire et mini-formations.']]],
+    ],
+  },
+  admin: {
+    label: 'Administrateur', intro: 'La gestion RH et paie complète : salariés, temps, absences, documents, paie, obligations légales et pilotage. Un responsable (manager) a accès à une partie de ces écrans pour son équipe.',
+    steps: [
+      'Paramètres : vérifiez la société (SIRET, convention collective, sites avec adresse pour le badgeage), ajoutez votre logo, activez la double authentification.',
+      'Importez l\'existant : Salariés › import (DSN, Excel), puis le Coffre-fort › Déposer pour les dossiers et bulletins. Lancez « Vérifier le classement des bulletins ».',
+      'Invitez les salariés (Salariés › Inviter) : chacun reçoit un lien pour créer son compte.',
+      'Organisez le temps : Planning (semaine type ou semaine par semaine), règles d\'heures supplémentaires et de récupération dans Paramètres.',
+      'Chaque mois : validez les absences et les variables (Paie › Absences et variables), préparez la paie, déposez les bulletins ; ils arrivent dans le coffre-fort de chacun.',
+      'Suivez les obligations (Pilotage › Obligations et conformité) et les indicateurs (Indicateurs, Impact, Météo de l\'équipe).',
+    ],
+    cat: [
+      ['Salariés et dossiers', [['#/salaries', 'Salariés', 'Fiches, invitations, imports, coordonnées pro, salaires.'], ['#/suivi', 'Suivi RH', 'Visites médicales, fins de période d\'essai, titres de séjour, alertes.'], ['#/mutuelle-rh', 'Mutuelle', 'Contrat, adhésions, dispenses à traiter.'], ['#/materiel', 'Matériel', 'Inventaire du matériel prêté, accusés de remise, restitution.']]],
+      ['Équipe et temps', [['#/planning', 'Planning', 'Plannings par site, semaine type, import depuis Excel, demandes des salariés.'], ['#/temps-salaries', 'Temps des salariés', 'Badgeages, heures supplémentaires, compteurs, prévu / réalisé.'], ['#/equipe', 'Communauté', 'Annonces, événements, affichage obligatoire, actualités.'], ['#/organigramme', 'Organigramme', 'Import et modification de l\'organigramme.']]],
+      ['Paie', [['#/variables', 'Absences et variables', 'Validation des absences, arrêts de travail, primes et variables du mois.'], ['#/paie', 'Bulletins de paie', 'Calcul, livre de paie, cotisations, DSN, écritures comptables.'], ['#/virements', 'Virements', 'Fichier de virement des salaires.'], ['#/frais', 'Notes de frais', 'Validation et remboursement.']]],
+      ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
+      ['Recruter et former', [['#/recrutement', 'Recrutement', 'Offres, candidatures, page carrières.'], ['#/formation', 'Plan de formation', 'Actions, participants, heures, financements.'], ['#/entretiens', 'Entretiens', 'Entretiens annuels et professionnels.'], ['#/simulateur', 'Simulateur d\'embauche', 'Coût d\'un recrutement, aides et allègements.']]],
+      ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
+      ['Paramètres', [['#/parametres', 'Paramètres', 'Société, sites, règles de temps, sécurité, logo.'], ['#/groupe', 'Groupe et gérant', 'Sociétés du groupe, invitation du gérant.'], ['#/rgpd', 'RGPD', 'Registre des traitements, demandes des salariés.']]],
+    ],
+  },
+};
+function viewGuide(v) {
+  const viewerOnly = ME.user.role === 'employee' && !ME.employee;
+  const mine = viewerOnly ? 'gerant' : (NAV_ROLE || ME.user.role) === 'employee' ? 'salarie' : 'admin';
+  // Un salarié voit son guide ; administrateur et responsable voient les trois (pour accompagner leurs équipes)
+  const tabs = ME.user.role === 'employee' ? [mine] : ['admin', 'salarie', 'gerant'];
+  let cur = (() => { try { const t = sessionStorage.getItem('zotrh-guide'); return tabs.includes(t) ? t : mine; } catch { return mine; } })();
+  const reachable = (h) => { const r = ROUTES[h]; return r && NAV_ENTRIES.some(([x]) => x === h); };
+  const draw = () => {
+    const g = GUIDE[cur];
+    v.innerHTML = `<h1>Guide d'utilisation</h1>
+      <p class="muted">Le catalogue de ZotRH et son mode d'emploi${tabs.length > 1 ? ', pour chaque profil' : ''}. Sur chaque écran, le bloc « Mode d'emploi » donne aussi les détails.</p>
+      ${tabs.length > 1 ? `<div class="tabs no-print">${tabs.map((t) => `<button type="button" class="${t === cur ? '' : 'ghost'}" data-gt="${t}">${GUIDE[t].label}</button>`).join('')}</div>` : ''}
+      <div class="card"><h2>${g.label} : mode d'emploi</h2><p>${g.intro}</p><ol class="guide-steps">${g.steps.map((x) => `<li>${x}</li>`).join('')}</ol></div>
+      <h2 style="margin:20px 0 10px">Catalogue des fonctions</h2>
+      <div class="guide-cat">${g.cat.map(([title, items]) => `<div class="card"><h3>${title}</h3>${items.map(([h, l, d]) => `<div class="guide-it"><div><strong>${l}</strong><div class="small muted">${d}</div></div>${reachable(h) ? `<a class="small no-print" href="${h}">Ouvrir ›</a>` : ''}</div>`).join('')}</div>`).join('')}</div>
+      <div class="row no-print" style="margin-top:12px"><button type="button" class="ghost" id="gprint">Imprimer ou enregistrer en PDF</button></div>`;
+    v.querySelectorAll('[data-gt]').forEach((b) => b.addEventListener('click', () => { cur = b.dataset.gt; try { sessionStorage.setItem('zotrh-guide', cur); } catch { /* */ } draw(); }));
+    $('#gprint').addEventListener('click', () => window.print());
+  };
+  draw();
 }
 async function viewMutuelleRh(v) {
   const a = await api('GET', '/api/mutuelle/admin');
