@@ -96,6 +96,7 @@ function onSubmit(form, fn) {
 // ---------------- Navigation ----------------
 // Rubriques du menu : un salarié garde un menu simple ; RH et responsables ont des menus déroulants.
 const ROUTES = {
+  '#/accueil': { label: 'Accueil', section: 'Accueil', roles: ['admin', 'manager', 'employee'], view: viewHome, nav: false },
   '#/badger': { label: 'Badger', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewPunch },
   '#/temps': { label: 'Mon temps', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMyTime },
   '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
@@ -179,7 +180,7 @@ async function router() {
   NAV_ROLE = dual && VIEW === 'perso' ? 'employee' : ME.user.role;
   // Compte d'administration sans fiche salarié : pas d'écrans personnels (badger, mon temps) — on badge avec son compte salarié
   const inView = (r) => (!dual ? !(r.perso && ['admin', 'manager'].includes(ME.user.role)) : VIEW === 'perso' ? r.roles.includes('employee') && r.view !== viewGroupe : !r.perso);
-  const def = viewerOnly ? '#/groupe' : NAV_ROLE === 'employee' ? '#/badger' : '#/tableau';
+  const def = '#/accueil';
   const hash = ROUTES[location.hash] && can(ROUTES[location.hash], location.hash) ? location.hash : def;
   if (hash !== location.hash) { location.hash = hash; return; }
   try { localStorage.setItem('zotrh-view', VIEW); } catch { /* stockage indisponible */ }
@@ -190,7 +191,7 @@ async function router() {
     vb.className = `viewbtn ${VIEW}`;
     vb.innerHTML = `<span class="vb-o ${VIEW === 'perso' ? '' : 'on'}">${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</span><span class="vb-o ${VIEW === 'perso' ? 'on' : ''}">Mon espace</span>`;
     vb.setAttribute('aria-label', VIEW === 'perso' ? 'Passer à l\'administration' : 'Passer à mon espace salarié');
-    vb.onclick = () => { VIEW = VIEW === 'perso' ? 'admin' : 'perso'; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } location.hash = VIEW === 'perso' ? '#/badger' : '#/tableau'; };
+    vb.onclick = () => { VIEW = VIEW === 'perso' ? 'admin' : 'perso'; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } location.hash = '#/accueil'; router(); };
   }
   // Sélecteur de société (compte ayant accès à plusieurs sociétés)
   const cs = $('#cosel');
@@ -201,7 +202,16 @@ async function router() {
   }
   const navOk = (r) => (typeof r.nav === 'function' ? r.nav() : r.nav !== false);
   const parentOf = (r) => (typeof r.parent === 'function' ? r.parent() : r.parent);
-  renderNav(Object.entries(ROUTES).filter(([h, r]) => can(r, h) && navOk(r) && inView(r)), parentOf(ROUTES[hash]) || hash);
+  NAV_ENTRIES = Object.entries(ROUTES).filter(([h, r]) => can(r, h) && navOk(r) && inView(r));
+  const home = hash === '#/accueil';
+  document.body.classList.toggle('home-on', home);
+  $('#topbar').hidden = home;
+  const active = parentOf(ROUTES[hash]) || hash;
+  // Dans une rubrique, le menu ne montre que ses pages (et le retour à l'accueil)
+  CUR_DOMAIN = home ? null : domainOf(ROUTES[active] || ROUTES[hash]);
+  const few = NAV_ENTRIES.length <= 8;
+  if (few && !home) CUR_DOMAIN = null;
+  renderNav(few ? NAV_ENTRIES : NAV_ENTRIES.filter(([, r]) => domainOf(r) === CUR_DOMAIN), active);
   refreshCommBadge();
   shellChrome(hash);
   if (NAV_ROLE !== 'employee') {
@@ -220,6 +230,42 @@ async function router() {
 }
 window.addEventListener('hashchange', router);
 
+/** Page d'accueil : une grande tuile par rubrique, sans menu. */
+const DOMAIN_PREF = { RH: '#/tableau', 'Équipe': '#/planning', 'Mon espace': '#/badger', Paie: '#/variables', 'Salariés et dossiers': '#/salaries', Documents: '#/coffre' };
+const DOMAIN_TONE = ['bdx', 'bleu', 'vert', 'or'];
+async function viewHome(v) {
+  const e = ME.employee || {};
+  const dual = Boolean(ME.employee) && ['admin', 'manager'].includes(ME.user.role);
+  const name = e.first_name ? `${e.first_name} ${String(e.last_name || '').toUpperCase()}` : (ME.user.display_name || ME.user.email || '');
+  const doms = [];
+  const few = NAV_ENTRIES.length <= 8;
+  for (const [h, r] of NAV_ENTRIES) {
+    const d = few ? r.label : domainOf(r); let x = doms.find((y) => y.name === d);
+    if (!x) { x = { name: d, items: [] }; doms.push(x); }
+    x.items.push([h, r]);
+  }
+  const hour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Indian/Reunion', hour: '2-digit', hour12: false }));
+  v.innerHTML = `<div class="home">
+    <header class="home-top"><div class="brand"><img class="logo" src="/logo.svg" alt="">Zot<b>RH</b></div>
+      <div class="home-top-r">
+        ${dual ? `<div class="hswitch" role="group" aria-label="Espace"><button type="button" class="${VIEW === 'perso' ? '' : 'on adm'}" data-vw="admin">${ME.user.role === 'admin' ? 'Administration' : 'Responsable'}</button><button type="button" class="${VIEW === 'perso' ? 'on per' : ''}" data-vw="perso">Mon espace</button></div>` : ''}
+        ${(ME.companies || []).length > 1 ? `<select id="hcosel" aria-label="Société">${ME.companies.map((c) => `<option value="${c.company_id}" ${c.company_id === ME.company.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+        <span class="home-user">${avatar(name || '?', null, e.id)}<span class="home-user-t"><strong>${esc(name)}</strong><small>${esc(ME.company.name)}</small></span></span>
+        <button type="button" class="ghost small" id="hlogout" title="Se déconnecter"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/></svg></button>
+      </div></header>
+    <section class="home-hello"><h1>${hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir'}${e.first_name ? ` ${esc(e.first_name)}` : ''}</h1>
+      <p class="muted">Que souhaitez-vous faire ?</p></section>
+    <div class="home-tiles">${doms.map((d, i) => {
+      const go = d.items.find(([h]) => h === DOMAIN_PREF[d.name])?.[0] || d.items[0][0];
+      const sub = few ? (SECTIONS.includes(sectionOf(d.items[0][1])) ? sectionOf(d.items[0][1]) : '') : d.items.slice(0, 3).map(([, r]) => r.label).join(' · ') + (d.items.length > 3 ? '…' : '');
+      return `<a class="htile t-${DOMAIN_TONE[i % DOMAIN_TONE.length]}" href="${go}"><span class="htile-i">${navIcon(go)}</span><strong>${esc(d.name)}</strong><small>${esc(sub)}</small><span class="htile-go" aria-hidden="true">›</span></a>`;
+    }).join('')}</div>
+  </div>`;
+  v.querySelectorAll('[data-vw]').forEach((b) => b.addEventListener('click', () => { if (VIEW === b.dataset.vw) return; VIEW = b.dataset.vw; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } router(); }));
+  $('#hcosel')?.addEventListener('change', async (ev) => { try { await api('POST', '/api/session/company', { company_id: Number(ev.target.value) }); ME = null; location.hash = '#/accueil'; router(); } catch (err) { toast(err.message); } });
+  $('#hlogout').addEventListener('click', () => $('#logout').click());
+}
+
 /** Carte de l'utilisateur (bas du menu) et fil d'Ariane en haut de page. */
 function shellChrome(hash) {
   const e = ME.employee || {};
@@ -232,7 +278,8 @@ function shellChrome(hash) {
   const sec = typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section;
   const crumbs = [sec, r.group && r.group !== sec ? r.group : null, r.label].filter(Boolean);
   const pb = $('#pagebar');
-  if (pb) {
+  if (pb && hash === '#/accueil') pb.hidden = true;
+  else if (pb) {
     pb.hidden = false;
     pb.innerHTML = `<nav class="crumbs" aria-label="Vous êtes ici">${crumbs.map((c, i) => `<span class="${i === crumbs.length - 1 ? 'cur' : ''}">${esc(c)}</span>`).join('<span class="sep">›</span>')}</nav>
       <span class="pb-r"><span class="pb-date">${esc(new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' }))}</span><a class="pb-help" href="#/apprendre" title="Apprendre : dictionnaire et micro-formations">?</a><span class="uc-av sm">${av}</span></span>`;
@@ -346,8 +393,16 @@ function navGroups(items, link, hash, sec) {
     return `<div class="nav-grp ${isOpen ? 'open' : ''}" data-grp="${esc(key)}"><button type="button" class="nav-grp-btn" aria-expanded="${isOpen}">${esc(g)}${list.some(([, r]) => r.badge) ? `<span class="nbadge" data-secbadge="${list.filter(([, r]) => r.badge).map(([, r]) => r.badge).join(',')}" hidden></span>` : ''}</button><div class="nav-grp-items">${list.map(link).join('')}</div></div>`;
   }).join('');
 }
+/** Rubrique d'une page : sous-groupe (Documents, Paie…) ou section ; un salarié a ses grandes sections. */
+let NAV_ENTRIES = [], CUR_DOMAIN = null;
+const domainOf = (r) => (!r ? null : (NAV_ROLE || ME.user.role) === 'employee' ? sectionOf(r) : (r.group || sectionOf(r)));
 function renderNav(entries, hash) {
   const nav = $('#nav');
+  const back = `<a href="#/accueil" class="nav-home"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg><span class="lbl">Accueil</span></a>${CUR_DOMAIN ? `<div class="nav-dom">${esc(CUR_DOMAIN)}</div>` : ''}`;
+  nav.classList.remove('grouped'); document.body.classList.remove('nav-grouped'); document.body.classList.add('nav-flat');
+  const link0 = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${navIcon(h)}<span class="lbl">${esc(r.label)}</span>${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
+  nav.innerHTML = back + entries.map(link0).join('');
+  return;
   const link = ([h, r]) => `<a href="${h}" class="${h === hash ? 'active' : ''}">${navIcon(h)}<span class="lbl">${esc(r.label)}</span>${r.badge ? `<span class="nbadge" id="${r.badge}" hidden></span>` : ''}</a>`;
   nav.classList.toggle('grouped', entries.length > 8);
   document.body.classList.toggle('nav-grouped', entries.length > 8);
@@ -570,7 +625,7 @@ function viewAuth() {
       });
       return;
     }
-    ME = null; location.hash = signup ? '#/tableau' : ''; router();
+    ME = null; location.hash = ''; router();
   });
 }
 
