@@ -1010,6 +1010,7 @@ async function viewPlanning(v) {
             || (leave || d.holiday ? '' : '<div class="dc-rest">Repos</div>')}
           ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div>`;
       }).join('')}</div>
+      <div class="card" id="mytpl"></div>
       <div class="card"><details><summary><strong>Ajouter un créneau</strong> <small class="muted">rendez-vous, salon, événement en soirée…</small></summary>
         <p class="muted small">${inform ? 'Le créneau est ajouté directement à votre planning et votre responsable en est informé. Il compte comme temps de travail et vous pourrez badger sur place.' : 'Votre responsable reçoit votre demande ; une fois acceptée, le créneau compte comme temps de travail et vous pourrez badger sur place.'}</p>
         <form id="propf"><div class="grid"><label>Objet<input name="label" required minlength="3" maxlength="80" placeholder="Soirée MEDEF, salon de l'apprentissage…"></label>
@@ -1020,6 +1021,7 @@ async function viewPlanning(v) {
       <div class="card"><details><summary><strong>Mon planning dans mon agenda</strong> <small class="muted">Google, Outlook, iPhone</small></summary><div id="agenda"></div></details></div>`;
     sharedPlannings($('#shared'), data.week);
     agendaCard($('#agenda'));
+    myWeekTemplate($('#mytpl'), v);
     const go = (w) => { PLAN_WEEK = w; viewPlanning(v); };
     $('#prev').addEventListener('click', () => go(addDaysStr(data.week, -7)));
     $('#next').addEventListener('click', () => go(addDaysStr(data.week, 7)));
@@ -1049,11 +1051,11 @@ async function viewPlanning(v) {
         <input id="pq" type="search" list="pqlist" placeholder="Tapez un nom…" value="${esc(PLAN_Q)}" aria-label="Rechercher un salarié" autocomplete="off">
         <datalist id="pqlist">${data.rows.map((r) => `<option value="${esc(`${r.employee.first_name} ${r.employee.last_name}`)}">`).join('')}</datalist>
         <button class="ghost small" id="copy" title="Copier les créneaux de la semaine précédente">Copier sem. préc.</button>
-        <button class="ghost small" id="ptypebtn">Types de planning</button>
+        <button class="ghost small" id="ptypebtn">Semaines types</button>
         <button id="pub" class="small" ${data.unpublished ? '' : 'disabled'}>${data.unpublished ? `Publier (${data.unpublished})` : 'Tout est publié'}</button></div></div>
     ${violations.length ? `<details class="card plan-check ${nbErr ? 'err' : ''}"><summary>Code du travail : <strong>${nbErr} blocage(s)</strong>, ${violations.length - nbErr} point(s) d'attention <small class="muted">(détails)</small></summary>
       ${violations.map((x) => `<div class="alert ${LEVEL[x.level]}">${esc(x.message)}<small>${esc(x.who)}</small></div>`).join('')}</details>` : ''}
-    <div id="shf"></div><div id="ptypes" hidden></div>
+    <div id="tplreq"></div><div id="shf"></div><div id="ptypes" hidden></div>
     <div class="card plan-card"><div class="plan-grid" style="--cols:7">
       <div class="pg-h pg-who">Salarié <small class="muted">prévu / contrat</small></div>
       ${data.days.map((d, k) => `<div class="pg-h ${d.date === today() ? 'today' : ''} ${d.holiday ? 'hol' : ''} ${k > 4 ? 'we' : ''}" title="${esc(d.holiday || '')}"><span>${DAYS[k]}</span><strong>${Number(d.date.slice(8))}</strong>${d.holiday ? '<small>férié</small>' : ''}</div>`).join('')}
@@ -1084,6 +1086,7 @@ async function viewPlanning(v) {
   bindMode(v);
   $('#psite')?.addEventListener('change', (ev) => { PLAN_SITE = ev.target.value; viewPlanning(v); });
   let t; $('#pq').addEventListener('input', (ev) => { clearTimeout(t); t = setTimeout(() => { PLAN_Q = ev.target.value.trim(); viewPlanning(v).then(() => { const q2 = $('#pq'); q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); }); }, 300); });
+  tplRequests($('#tplreq'), v);
   $('#ptypebtn').addEventListener('click', () => { const b = $('#ptypes'); b.hidden = !b.hidden; if (!b.hidden) { planningTypes(b, v); b.scrollIntoView({ behavior: 'smooth' }); } });
   $('#pub').addEventListener('click', async () => { const r2 = await api('POST', '/api/shifts/publish', { week: data.week }); toast(`${r2.published} créneau(x) publié(s) : les salariés les voient maintenant`); viewPlanning(v); });
   $('#copy').addEventListener('click', async () => {
@@ -1812,7 +1815,8 @@ async function viewMyTime(v, employeeId) {
           : rcc.equivalence === 'annualise' ? '<p>Temps de travail annualisé (accord d\'entreprise) : chaque heure au-delà de votre horaire de la semaine se récupère heure pour heure. Au-delà de 1 607 h dans l\'année (au prorata de votre contrat), les heures deviennent des heures supplémentaires payées.</p>'
           : rcc.equivalence === 'accord' ? `<p>Accord d'entreprise : chaque heure supplémentaire donne 1 h de repos majorée de ${rcc.rate} %, soit ${hhmm(Math.round(60 * (1 + rcc.rate / 100)))} de repos.</p>`
           : '<p>Chaque heure au-delà de 35 h dans la semaine est une heure supplémentaire. La loi la majore de 25 % (de la 36<sup>e</sup> à la 43<sup>e</sup> heure) puis de 50 %. Quand elle est remplacée par du repos au lieu d\'être payée, le repos doit valoir autant que le paiement majoré : 1 h à 25 % = 1 h 15 de repos, 1 h à 50 % = 1 h 30 (article L3121-28 du Code du travail).</p>'}
-          ${rcc.adjustments.length ? `<p>Ajustements du service RH :</p>${rcc.adjustments.map((a) => `<div>${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}` : ''}</details></div>` : ''}
+          ${rcc.adjustments.length ? `<p>Ajustements du service RH :</p>${rcc.adjustments.map((a) => `<div>${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}` : ''}</details>
+        ${!employeeId && rcc.balance_minutes - (rcc.pending_minutes || 0) > 0 ? '<button type="button" id="askrcc" style="margin-top:12px">Poser une récupération</button>' : ''}</div>` : ''}
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
         <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
     </div>
@@ -1845,6 +1849,7 @@ async function viewMyTime(v, employeeId) {
   $('#wknext')?.addEventListener('click', () => go(R_addDays(att.week, 7)));
   $('#wknow')?.addEventListener('click', () => go(today()));
   v.querySelector('[data-ttback]')?.addEventListener('click', (ev) => { if (location.hash === ev.target.getAttribute('href')) { ev.preventDefault(); router(); } });
+  $('#askrcc')?.addEventListener('click', () => { LEAVE_PRESET = 'RECUP'; location.hash = '#/conges'; });
   $('#mtmonth').addEventListener('change', (ev) => { if (ev.target.value) { MT.month = ev.target.value; viewMyTime(v, employeeId); } });
   $('#mtcsv').addEventListener('click', () => {
     const cell = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
@@ -2352,7 +2357,8 @@ async function myMaterielCard(box, reload) {
 }
 
 // ---------------- Congés ----------------
-const LEAVE_TYPES = { CP: 'Congés payés', RECUP: 'Récupération', SANS_SOLDE: 'Sans solde', MALADIE: 'Arrêt maladie', AUTRE: 'Autre absence' };
+let LEAVE_PRESET = null; // type présélectionné en arrivant sur « Absences » (ex. bouton du compteur RCC)
+const LEAVE_TYPES = { CP: 'Congés payés', RECUP: 'Récupération (RCC)', SANS_SOLDE: 'Sans solde', MALADIE: 'Arrêt maladie', AUTRE: 'Autre absence' };
 const STATUS = { pending: '<span class="pill warn">en attente</span>', approved: '<span class="pill ok">accepté</span>',
   refused: '<span class="pill bad">refusé</span>', cancelled: '<span class="pill">annulé</span>' };
 
@@ -2458,6 +2464,7 @@ async function viewLeaves(v) {
   if ($('#lhist')) tableFilters($('#lhist'), { name: 'conges', types: LEAVE_TYPES, statuses: { pending: 'En attente', approved: 'Acceptée', refused: 'Refusée', cancelled: 'Annulée' } });
   $('#toagenda').addEventListener('click', () => { PLAN_MODE = 'mois'; CAL_MONTH = today().slice(0, 7); location.hash = '#/planning'; });
   if ($('#lf')) { bindRange($('#lf')); $('#lf').type.addEventListener('change', (e) => { $('#hrs').hidden = e.target.value !== 'RECUP'; }); }
+  if ($('#lf') && LEAVE_PRESET) { $('#lf').type.value = LEAVE_PRESET; $('#hrs').hidden = LEAVE_PRESET !== 'RECUP'; LEAVE_PRESET = null; $('#lf').scrollIntoView({ block: 'center' }); }
   if ($('#lf')) onSubmit($('#lf'), async (d) => { const r = await api('POST', '/api/leaves', d); toast(`Demande envoyée : ${r.hours ? `${num(r.hours)} h` : `${num(r.days)} j ouvrables`}`); router(); });
   v.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', `/api/leaves/${b.dataset.d}/decide`, { status: b.dataset.s }); toast(b.dataset.s === 'approved' ? 'Congé accepté : le salarié est prévenu' : 'Demande refusée'); router(); } catch (e) { toast(e.message); }
@@ -6831,6 +6838,95 @@ async function timeExceptions(box) {
 
 /* ---------- Planning fixe ou modulable ---------- */
 const WEEKDAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+/** Résumé lisible d'une semaine type : « Lun. 08:00-12:00 · 13:00-17:00 ». */
+function tplSummary(slots) {
+  return [1, 2, 3, 4, 5, 6, 7].map((wd) => {
+    const x = slots.filter((y) => y.weekday === wd);
+    if (!x.length) return '';
+    return `<div class="tpl-l"><span>${WEEKDAYS[wd - 1]}</span><span>${x.map((y) => `${y.start_time}–${y.end_time}`).join(' · ')}${x.some((y) => y.label) ? ` <small class="pill">${esc(x.find((y) => y.label).label)}</small>` : ''}</span></div>`;
+  }).join('') || '<p class="muted small">Aucun créneau.</p>';
+}
+/** Grille de saisie d'une semaine type (2 créneaux par jour, pause). */
+function tplGrid(slots) {
+  const inp = (wd, k, f, x) => `<input type="time" aria-label="${WEEKDAYS[wd - 1]} ${k ? 'après-midi' : 'matin'} ${f === 'start_time' ? 'début' : 'fin'}" data-wd="${wd}" data-k="${k}" data-f="${f}" value="${esc(x[f] || '')}">`;
+  const row = (wd) => { const d = slots.filter((y) => y.weekday === wd), a = d[0] || {}, p = d[1] || {};
+    return `<div class="tplrow4 ${wd > 5 ? 'we' : ''}"><strong>${WEEKDAYS[wd - 1]}</strong>${inp(wd, 0, 'start_time', a)}${inp(wd, 0, 'end_time', a)}<span class="tpl-sep"></span>${inp(wd, 1, 'start_time', p)}${inp(wd, 1, 'end_time', p)}
+      <input type="hidden" data-wd="${wd}" data-k="0" data-f="label" value="${esc(a.label || '')}"><input type="hidden" data-wd="${wd}" data-k="1" data-f="label" value="${esc(p.label || '')}"></div>`; };
+  return `<div class="tplgrid"><div class="tplhead tplrow4"><span></span><small>Matin : début</small><small>fin</small><span class="tpl-sep"></span><small>Après-midi : début</small><small>fin</small></div>
+    ${[1, 2, 3, 4, 5, 6, 7].map(row).join('')}</div>`;
+}
+function tplRead(box) {
+  const slots = [];
+  for (let wd = 1; wd <= 7; wd++) for (let k = 0; k < 2; k++) {
+    const get = (f) => box.querySelector(`[data-wd="${wd}"][data-k="${k}"][data-f="${f}"]`)?.value || '';
+    if (get('start_time') && get('end_time')) slots.push({ weekday: wd, start_time: get('start_time'), end_time: get('end_time'), break_minutes: 0, label: get('label') || null });
+  }
+  return slots;
+}
+/** Mon espace : ma semaine de travail habituelle (enregistrée directement par un administrateur ou responsable, proposée par un salarié). */
+async function myWeekTemplate(box, v) {
+  if (!box) return;
+  const t = await api('GET', '/api/me/planning-template').catch(() => null);
+  if (!t || t.none) { box.remove(); return; }
+  const has = t.slots.length > 0;
+  box.innerHTML = `<details ${has || t.pending ? '' : 'open'}><summary><strong>Ma semaine de travail</strong> <small class="muted">${has ? 'horaires habituels, reportés chaque semaine' : 'à renseigner : vos horaires habituels'}</small></summary>
+    ${t.pending ? `<div class="alert medium">Semaine type envoyée le ${new Date(t.pending.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('fr-FR')}, en attente de validation par le service RH.<div class="tpl-sum">${tplSummary(t.pending.slots)}</div></div>` : ''}
+    ${has ? `<div class="tpl-sum">${tplSummary(t.slots)}</div>` : ''}
+    <p class="small muted">Indiquez vos horaires habituels, jour par jour (deux créneaux si vous coupez pour la pause déjeuner). Laissez vide un jour ou une demi-journée de repos. ${t.can_edit ? 'Ils sont reportés automatiquement sur les 8 prochaines semaines.' : 'Le service RH les valide, puis ils sont reportés automatiquement chaque semaine.'}</p>
+    <div id="mytplg">${tplGrid(t.pending?.slots || t.slots)}</div>
+    <div class="row" style="margin-top:10px"><button type="button" id="mytplsave">${t.can_edit ? 'Enregistrer ma semaine' : 'Envoyer au service RH'}</button><button type="button" class="ghost small" id="mytplcopy" title="Recopier les horaires du lundi sur mardi à vendredi">Même horaire du lundi au vendredi</button></div></details>`;
+  $('#mytplcopy').addEventListener('click', () => {
+    for (let k = 0; k < 2; k++) for (const f of ['start_time', 'end_time']) {
+      const src = box.querySelector(`[data-wd="1"][data-k="${k}"][data-f="${f}"]`).value;
+      for (let wd = 2; wd <= 5; wd++) box.querySelector(`[data-wd="${wd}"][data-k="${k}"][data-f="${f}"]`).value = src;
+    }
+  });
+  $('#mytplsave').addEventListener('click', async () => {
+    try {
+      const r = await api('PUT', '/api/me/planning-template', { slots: tplRead($('#mytplg')) });
+      toast(r.applied ? `Semaine enregistrée : ${r.generated} créneau(x) planifié(s)` : 'Semaine type envoyée au service RH');
+      viewPlanning(v);
+    } catch (e) { toast(e.message); }
+  });
+}
+/** Administration : semaines types proposées par les salariés. */
+async function tplRequests(box, v) {
+  if (!box) return;
+  const list = await api('GET', '/api/planning/requests').catch(() => []);
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="card"><h2>Semaines types à valider <span class="pill warn">${list.length}</span></h2>
+    ${list.map((r) => `<div class="tpl-req"><div><strong>${esc(r.first_name)} ${esc(String(r.last_name).toUpperCase())}</strong><div class="tpl-sum">${tplSummary(r.slots)}</div></div>
+      <div class="row"><button type="button" class="small" data-tra="${r.id}" data-a="approve">Valider</button><button type="button" class="ghost small" data-tra="${r.id}" data-a="reject">Refuser</button></div></div>`).join('')}</div>`;
+  box.querySelectorAll('[data-tra]').forEach((b) => b.addEventListener('click', async () => {
+    try { const r = await api('POST', `/api/planning/requests/${b.dataset.tra}/${b.dataset.a}`); toast(b.dataset.a === 'approve' ? `Semaine type validée : ${r.generated} créneau(x) planifié(s)` : 'Demande refusée'); viewPlanning(v); } catch (e) { toast(e.message); }
+  }));
+}
+/** Import des horaires d'équipe : tableau copié depuis Excel, aperçu, puis semaine type pour chacun. */
+function importHoraires(box, v) {
+  box.innerHTML = `<h3>Importer les horaires de l'équipe</h3>
+    <p class="small">Dans Excel, sélectionnez le tableau <strong>avec ses lignes d'en-tête</strong> (« Nom & Prénom », « Horaires », « Formation »…), copiez-le (Cmd + C) et collez-le ici (Cmd + V). ZotRH reconnaît les horaires (« 8h00 - 12h00 / 13h00 - 17h00 »), les demi-journées de repos (« Repos mardi après-midi ») et le jour de formation. Vous voyez le résultat avant d'enregistrer.</p>
+    <textarea id="ihtxt" rows="8" placeholder="Collez ici le tableau copié depuis Excel"></textarea>
+    <div class="row"><button type="button" id="ihprev">Voir le résultat</button></div><div id="ihres"></div>`;
+  let last = null;
+  const show = (r) => {
+    const ok = r.rows.filter((x) => x.status === 'ok');
+    $('#ihres').innerHTML = `<p class="small"><strong>${ok.length}</strong> personne(s) reconnue(s) sur ${r.rows.length}.${r.rows.length - ok.length ? ' Les autres ne sont pas modifiées : vérifiez le nom sur leur fiche salarié.' : ''}</p>
+      <div class="table-wrap"><table><thead><tr><th>Personne</th><th>Semaine type lue</th><th>Remarques</th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td><strong>${esc(x.name)}</strong>${x.status === 'ok' ? '' : ` <span class="pill warn">${esc(x.status)}</span>`}${x.formation && x.formation !== '-' ? `<small class="muted" style="display:block">formation : ${esc(x.formation)}</small>` : ''}</td>
+        <td class="small">${tplSummary(x.slots)}</td><td class="small">${x.notes.map(esc).join('<br>') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>
+      <p class="small muted">Le jour de formation garde les horaires habituels, notés « Formation » : c'est du temps de travail. Un repos « alterné » n'est pas reporté : ajustez ces semaines dans le planning.</p>
+      <label class="exc-item"><input type="checkbox" id="ihcontacts" checked> Mettre aussi à jour le téléphone et l'e-mail professionnels des fiches</label>
+      <div class="row"><label style="margin:0">Applicable à partir du<input type="date" id="ihfrom" value="${today()}"></label><button type="button" id="ihapply" ${ok.length ? '' : 'disabled'}>Enregistrer ${ok.length} semaine(s) type</button></div>`;
+    $('#ihapply')?.addEventListener('click', async () => {
+      if (!confirm(`Enregistrer la semaine type de ${ok.length} personne(s) ? Leurs 8 prochaines semaines seront planifiées (les jours déjà modifiés à la main restent inchangés).`)) return;
+      try { const a = await api('POST', '/api/planning/import-text', { text: last, apply: true, contacts: $('#ihcontacts').checked, from: $('#ihfrom').value }); toast(`${a.applied} semaine(s) type enregistrée(s)${a.contacts ? `, ${a.contacts} fiche(s) mise(s) à jour` : ''}`); viewPlanning(v); } catch (e) { toast(e.message); }
+    });
+  };
+  $('#ihprev').addEventListener('click', async () => {
+    last = $('#ihtxt').value;
+    try { show(await api('POST', '/api/planning/import-text', { text: last })); } catch (e) { $('#ihres').innerHTML = `<div class="alert high">${esc(e.message)}</div>`; }
+  });
+}
 async function planningTypes(box, v) {
   const [list, sites] = await Promise.all([api('GET', '/api/planning/types'), api('GET', '/api/sites').catch(() => [])]);
   box.innerHTML = `<div class="card"><h2>Type de planning par salarié</h2>
@@ -6838,7 +6934,8 @@ async function planningTypes(box, v) {
     <div class="exc-cols"><fieldset class="exc"><legend>Planning fixe</legend>${list.map((e) => `<label class="exc-item"><input type="checkbox" data-fixe="${e.id}" ${e.planning_type === 'fixe' ? 'checked' : ''}>
       <span>${pn(e)}${e.planning_type === 'fixe' ? ` <small class="${e.template_slots ? 'muted' : 'warn-t'}">${e.template_slots ? `${e.template_slots} créneau(x) par semaine` : 'semaine type à saisir'}</small>` : ''}</span>
       ${e.planning_type === 'fixe' ? `<button type="button" class="ghost small" data-tpl="${e.id}" data-name="${pn(e)}">Semaine type</button>` : ''}</label>`).join('')}</fieldset></div>
-    <button type="button" id="ptsave">Enregistrer les types de planning</button><div id="tplbox"></div></div>`;
+    <div class="row"><button type="button" id="ptsave">Enregistrer les types de planning</button>${ME.user.role === 'admin' ? '<button type="button" class="ghost" id="ihbtn">Importer les horaires depuis Excel</button>' : ''}</div><div id="tplbox"></div></div>`;
+  box.querySelector('#ihbtn')?.addEventListener('click', () => { importHoraires($('#tplbox'), v); $('#tplbox').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   box.querySelector('#ptsave').addEventListener('click', async () => {
     const fixe = [...box.querySelectorAll('[data-fixe]')].filter((c) => c.checked).map((c) => Number(c.dataset.fixe));
     if (list.some((e) => e.planning_type === 'fixe' && !fixe.includes(e.id)) && !confirm('Les salariés décochés repassent en planning modulable : leurs créneaux à venir générés depuis la semaine type seront retirés. Continuer ?')) return;
