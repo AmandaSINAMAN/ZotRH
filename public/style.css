@@ -1561,3 +1561,7 @@ body.home-on main { margin: 0 auto !important; max-width: 1080px; padding: 0 20p
 .guide-det { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 4px 20px; margin-top: 6px; font-size: .9rem; }
 .guide-det em { font-style: normal; font-weight: 600; font-size: .82rem; color: var(--muted); }
 .guide-det ul { margin: 2px 0 6px; padding-left: 1.1em; }
+.fb-story h3 { color: #7a1f33; font-size: clamp(.95rem, 1.5vw, 1.1rem) !important; margin: 10px 0 2px !important; }
+.fb-story p { font-size: clamp(.8rem, 1.2vw, .95rem); line-height: 1.5; margin: 0 0 4px; }
+.guide-story .lead { font-style: italic; }
+.guide-story h3 { margin: 14px 0 4px; color: #7a1f33; }

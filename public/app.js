@@ -6414,6 +6414,17 @@ const CATALOGUE = {
   '#/protection': { d: ['Documents et informations sensibles chiffrés, hébergement en France', 'Double authentification pour les administrateurs, mots de passe trop simples refusés', 'Déconnexion automatique après 30 minutes d\'inactivité pour les comptes RH', 'E-mail d\'alerte à chaque connexion depuis un nouvel appareil', 'Nombre d\'essais de connexion limité, journal des actions, sauvegardes chiffrées'], g: ['Chaque salarié ne voit que ce qui le concerne', 'Un accès suspect est repéré et peut être coupé à distance', 'Vous respectez vos obligations RGPD de sécurité', 'Aucun système n\'est infaillible : ces protections se cumulent pour réduire fortement le risque'] },
   '#/securite': { d: ['Liste des appareils connectés, avec la possibilité de les déconnecter', 'Historique des dernières connexions et des essais refusés', 'Changement du mot de passe, mot de passe oublié par e-mail'], g: ['Vous voyez tout de suite une connexion qui n\'est pas la vôtre', 'Un téléphone perdu se déconnecte à distance', 'Votre compte reste sous votre contrôle'] },
 };
+/** Présentation de ZotRH en tête du catalogue : le but et le pourquoi. */
+const ZOTRH_STORY = {
+  title: 'Pourquoi ZotRH ?',
+  lead: '« Zot », c\'est « vous » en créole réunionnais. ZotRH, c\'est votre RH : un outil fait ici, pour les structures d\'ici.',
+  parts: [
+    ['D\'où vient ZotRH', 'ZotRH est né à La Réunion, sur le terrain. Dans beaucoup de petites structures réunionnaises, la RH et la paie reposent sur une ou deux personnes, souvent sans formation RH, qui jonglent entre tableaux Excel, dossiers papier, e-mails et logiciels pensés pour la métropole. Les règles propres à l\'île (LODEOM, 20 décembre férié, heure de La Réunion, alertes cycloniques) y sont rarement prévues.'],
+    ['Notre but', 'Rendre la gestion du personnel simple, sûre et complète pour quelqu\'un qui débute : un seul outil pour les salariés, le temps de travail, les absences, les documents, la paie et les obligations légales, avec des explications en mots simples à chaque étape.'],
+    ['Pourquoi c\'est important', 'Une erreur de paie, une échéance oubliée ou un document perdu coûtent cher, en argent comme en confiance. Un salarié bien informé, qui retrouve seul ses documents et ses heures, est un salarié plus serein. Une structure qui respecte ses obligations est une structure protégée.'],
+    ['Nos engagements', 'Des règles réunionnaises intégrées et tenues à jour. Des données protégées et hébergées en France. Des écrans pensés pour les débutants, sur ordinateur comme sur téléphone. Un outil qui évolue avec les retours de ceux qui l\'utilisent.'],
+  ],
+};
 const catOf = (role, h) => CATALOGUE[`${role}:${h}`] || CATALOGUE[h] || null;
 function viewGuide(v) {
   const viewerOnly = ME.user.role === 'employee' && !ME.employee;
@@ -6437,7 +6448,7 @@ function viewGuide(v) {
     if (list) {
       body.innerHTML = book === 'mode'
         ? `<div class="card"><h2>${g.label} : mode d'emploi</h2><p>${g.intro}</p><ol class="guide-steps">${g.steps.map(([x]) => `<li>${x}</li>`).join('')}</ol></div>`
-        : `<div class="card guide-intro"><h2>${g.label} : catalogue des fonctions</h2><p>${g.intro}</p></div><div class="guide-cat">${g.cat.map(([title, items]) => `<div class="card"><h3>${title}</h3>${items.map(([h, l, d]) => { const c = catOf(cur, h); return `<div class="guide-it"><div><strong>${l}</strong><div class="small muted">${d}</div>
+        : `<div class="card guide-intro guide-story"><h2>${ZOTRH_STORY.title}</h2><p class="lead">${ZOTRH_STORY.lead}</p>${ZOTRH_STORY.parts.map(([t, x]) => `<h3>${t}</h3><p>${x}</p>`).join('')}</div><div class="card guide-intro"><h2>${g.label} : catalogue des fonctions</h2><p>${g.intro}</p></div><div class="guide-cat">${g.cat.map(([title, items]) => `<div class="card"><h3>${title}</h3>${items.map(([h, l, d]) => { const c = catOf(cur, h); return `<div class="guide-it"><div><strong>${l}</strong><div class="small muted">${d}</div>
           ${c ? `<div class="guide-det"><div><em>Ce que vous pouvez faire</em><ul>${c.d.map((x) => `<li>${x}</li>`).join('')}</ul></div><div><em>Vos avantages</em><ul class="gains">${c.g.map((x) => `<li>${x}</li>`).join('')}</ul></div></div>` : ''}</div>${reachable(h) ? `<a class="small no-print" href="${h}">Ouvrir ›</a>` : ''}</div>`; }).join('')}</div>`).join('')}</div>`;
       body.insertAdjacentHTML('beforeend', '<div class="row no-print" style="margin-top:12px"><button type="button" class="ghost" id="gprint">Imprimer ou enregistrer en PDF</button></div>');
       $('#gprint').addEventListener('click', () => window.print());
@@ -6461,7 +6472,10 @@ function guidePages(role, book, reachable) {
       <ol class="fb-toc">${g.steps.map(([x], i) => `<li><span>${esc(x.split(/[:.]/)[0])}</span><em>p. ${i + 3}</em></li>`).join('')}</ol></div>`);
     g.steps.forEach(([x, h], i) => pages.push(`<div class="fb-in"><div class="fb-kicker">Étape ${i + 1} sur ${g.steps.length}</div>${img(h, `Écran : étape ${i + 1}`)}<p class="fb-text">${x}</p>${open(h)}</div>`));
   } else {
-    let n = 3; const toc = [];
+    pages.push(`<div class="fb-in fb-story"><div class="fb-kicker">Notre histoire</div><h2>${ZOTRH_STORY.title}</h2><p class="fb-text"><em>${ZOTRH_STORY.lead}</em></p>${ZOTRH_STORY.parts.slice(0, 1).map(([t, x]) => `<h3>${t}</h3><p>${x}</p>`).join('')}</div>`);
+    pages.push(`<div class="fb-in fb-story"><div class="fb-kicker">Notre histoire</div>${ZOTRH_STORY.parts.slice(1, 3).map(([t, x]) => `<h3>${t}</h3><p>${x}</p>`).join('')}</div>`);
+    pages.push(`<div class="fb-in fb-story"><div class="fb-kicker">Notre histoire</div>${ZOTRH_STORY.parts.slice(3).map(([t, x]) => `<h3>${t}</h3><p>${x}</p>`).join('')}<p class="fb-text" style="margin-top:18px"><em>Les pages suivantes présentent chaque fonction : ce que vous pouvez y faire, et ce que vous y gagnez.</em></p></div>`);
+    let n = 6; const toc = [];
     for (const [title, items] of g.cat) { toc.push([title, n]); n += 1 + items.reduce((k, [h]) => k + (catOf(role, h) ? 2 : 1), 0); }
     pages.push(`<div class="fb-in"><div class="fb-kicker">Sommaire</div><h2>Ce que vous pouvez faire</h2><ol class="fb-toc">${toc.map(([t, p]) => `<li><span>${esc(t)}</span><em>p. ${p}</em></li>`).join('')}</ol></div>`);
     for (const [title, items] of g.cat) {
