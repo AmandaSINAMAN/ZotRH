@@ -77,6 +77,22 @@ function register(app, ctx) {
     q.run('DELETE FROM vault_folders WHERE company_id = ? AND (path = ? OR path LIKE ?)', req.user.company_id, p, `${p}/%`);
     res.json({ ok: true });
   });
+  /** Renommer un document (intitulé et nom du fichier téléchargé), corriger son type et son mois. */
+  app.put('/api/documents/:id/titre', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    const b = req.body || {};
+    const title = String(b.title || '').replace(/[\\/<>:"|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!title) throw bad('Nom obligatoire');
+    const period = b.period === undefined ? d.period : (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(b.period)) ? String(b.period) : null);
+    const kind = b.kind && /^[a-z_]{2,30}$/.test(b.kind) ? b.kind : d.kind;
+    if (kind === 'bulletin' && !period) throw bad('Un bulletin de paie doit avoir son mois');
+    // Le fichier téléchargé prend le nouveau nom, avec son extension d'origine
+    const ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || (d.mime === 'application/pdf' ? 'pdf' : null);
+    q.run('UPDATE documents SET title = ?, period = ?, kind = ?, original_name = ? WHERE id = ?', title, period, kind, ext ? `${title}.${ext}` : null, d.id);
+    audit(req, 'document.rename', { id: d.id });
+    res.json({ ok: true, title, period, kind });
+  });
   app.put('/api/documents/:id/folder', auth, role('admin'), (req, res) => {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     if (!d) throw new HttpError(404, 'Document introuvable');

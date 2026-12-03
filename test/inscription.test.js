@@ -109,3 +109,21 @@ test("invitation : envoi par e-mail d'un lien déjà créé (lien vérifié, e-m
   const off = await call('POST', `/api/employees/${e.id}/invite/email`, { email: 'lea@exemple.re', url: inv.url });
   assert.equal(off.status, 400); assert.match(off.data.error, /activés/);
 });
+
+test('coffre-fort : renommer un document (nom téléchargé, type, mois)', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', Cookie: cookie }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, headers: r.headers, data: r.headers.get('content-type')?.includes('json') ? await r.json() : null }; };
+  await call('POST', '/api/signup', { companyName: 'CFA Démo', siret: '12345678900011', firstName: 'Rose', lastName: 'Admin', email: 'rh@d.re', password: 'motdepasse123', profile: 'rh' });
+  const e = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'HOARAU', start_date: '2024-01-08' })).data;
+  const up = await call('POST', `/api/import/fichier?filename=${encodeURIComponent('scan 0042.pdf')}&employee_id=${e.id}&kind=bulletin`, null, Buffer.from('%PDF-1.4\n%x\n'));
+  const id = up.data.document_id;
+  assert.equal((await call('PUT', `/api/documents/${id}/titre`, { title: 'Bulletin juin', kind: 'bulletin', period: '' })).status, 400, 'mois obligatoire pour un bulletin');
+  const ok = await call('PUT', `/api/documents/${id}/titre`, { title: 'Bulletin de paie juin 2026 - Léa HOARAU', kind: 'bulletin', period: '2026-06' });
+  assert.equal(ok.status, 200);
+  const f = await call('GET', `/api/documents/${id}/file`);
+  assert.match(decodeURIComponent(f.headers.get('content-disposition')), /Bulletin de paie juin 2026 - Léa HOARAU\.pdf/);
+});

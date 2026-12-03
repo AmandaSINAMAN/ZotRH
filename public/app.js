@@ -1189,14 +1189,17 @@ function folderTree(docs, render, extraFolders = []) {
 let VAULT_TAB = 'salaries', VAULT_EMP = null, VAULT_EMP_Q = '';
 const DOC_STATES = { a_faire: 'En attente du salarié', fait: 'Signé ou lu', non_ouvert: 'Pas encore ouvert', ouvert: 'Ouvert' };
 const docState = (d) => (d.action ? (d.action_done_at ? 'fait' : 'a_faire') : d.first_viewed_at ? 'ouvert' : 'non_ouvert');
-const adminDocRow = (d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+/** Nom affiché d'un document : son intitulé (nom d'origine ou renommé) ; à défaut, « Bulletin de paie — mois ». */
+const docName = (d) => d.title || (d.kind === 'bulletin' ? `Bulletin de paie${d.period ? ` — ${monthLabel(d.period)}` : ''}` : 'Document');
+const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.kind === 'bulletin' && d.period ? ` <span class="pill">${esc(monthLabel(d.period))}</span>` : ''}</strong>
     ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
     ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'signature attendue' : 'lecture attendue'}</span>` : ''}
     ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'lu'} le ${fr(d.action_done_at)}</span>` : ''}
     <small class="muted">Déposé le ${fr(d.uploaded_at)} · ${d.first_viewed_at ? `ouvert par le salarié le ${fr(d.first_viewed_at)}` : 'pas encore ouvert'}</small></div>
-  <div class="vacts"><button type="button" class="small" data-vview="${d.id}" data-t="${esc(d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : d.title)}">Voir</button><button type="button" class="ghost small" data-vdl="${d.id}">Télécharger</button>
+  <div class="vacts"><button type="button" class="small" data-vview="${d.id}" data-t="${esc(docName(d))}">Voir</button><button type="button" class="ghost small" data-vdl="${d.id}">Télécharger</button>
     ${d.action && !d.action_done_at ? `<button type="button" class="ghost small" data-vrem="${d.id}">Relancer</button>` : ''}
     ${d.action_done_at ? `<button type="button" class="ghost small" data-vproof="${d.id}">Preuve</button>` : ''}
+    <button type="button" class="ghost small" data-vren="${d.id}" data-name="${esc(d.title || '')}" data-kind="${esc(d.kind)}" data-period="${esc(d.period || '')}">Renommer</button>
     <button type="button" class="ghost small" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
     ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="ghost small" data-vdel="${d.id}">Retirer</button>`}</div></div>`;
 
@@ -1238,13 +1241,13 @@ async function viewVault(v) {
         <div>${ME.employee.ebulletin_optout ? 'Vous avez choisi de recevoir vos bulletins <strong>en papier</strong>.' : 'Vous recevez vos bulletins <strong>dans ZotRH</strong>.'}
           <small>Choix enregistré le ${dateTime(ME.employee.ebulletin_choice_at || ME.employee.ebulletin_info_at)}</small></div>
         <button class="ghost" id="eb-switch">${ME.employee.ebulletin_optout ? 'Revenir au bulletin électronique' : 'Je préfère le papier'}</button></div>
-      ${mine.length ? folderTree(mine, (d) => `<div class="doc"><div><strong>${d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : esc(d.title)}</strong>
+      ${mine.length ? folderTree(mine, (d) => `<div class="doc"><div><strong>${esc(docName(d))}${d.kind === 'bulletin' && d.period ? ` <span class="pill">${esc(monthLabel(d.period))}</span>` : ''}</strong>
           ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
           ${/rectificatif/.test(d.title) ? '<span class="pill warn">rectificatif</span>' : ''}${d.first_viewed_at ? '' : '<span class="pill ok">nouveau</span>'}
           ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'à signer' : 'accusé de réception demandé'}</span>` : ''}
           ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'reçu'} le ${fr(d.action_done_at)}</span>` : ''}
           <small class="muted">Déposé le ${fr(d.uploaded_at)}</small></div>
-        <div class="row"><button class="ghost" data-view="${d.id}" data-t="${esc(d.kind === 'bulletin' ? `Bulletin de paie — ${monthLabel(d.period)}` : d.title)}">${d.action && !d.first_viewed_at ? 'Lire' : 'Voir'}</button><button class="ghost" data-dl="${d.id}" title="Télécharger">Télécharger</button>
+        <div class="row"><button class="ghost" data-view="${d.id}" data-t="${esc(docName(d))}">${d.action && !d.first_viewed_at ? 'Lire' : 'Voir'}</button><button class="ghost" data-dl="${d.id}" title="Télécharger">Télécharger</button>
           ${d.action && !d.action_done_at && d.first_viewed_at ? `<button data-act="${d.id}" data-kind="${d.action}">${d.action === 'sign' ? 'Signer' : "J'accuse réception"}</button>` : ''}
           ${d.action_done_at ? `<button class="ghost" data-proof="${d.id}">Preuve</button>` : ''}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
       </div><div class="card" id="mymat"></div>` : ''}`;
@@ -1425,6 +1428,17 @@ async function viewVault(v) {
     box.querySelectorAll('[data-vview]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/documents/${b.dataset.vview}/file`, b.dataset.t)));
     box.querySelectorAll('[data-vproof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.vproof)));
     box.querySelectorAll('[data-vrem]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/documents/${b.dataset.vrem}/remind`); toast('Relance envoyée'); b.disabled = true; } catch (e) { toast(e.message); } }));
+    box.querySelectorAll('[data-vren]').forEach((b) => b.addEventListener('click', () => {
+      const row = b.closest('.doc'); if (row.nextElementSibling?.classList.contains('renf')) { row.nextElementSibling.remove(); return; }
+      row.insertAdjacentHTML('afterend', `<form class="renf grid card" style="margin:4px 0 10px;padding:12px">
+        <label style="grid-column:1/-1">Nouveau nom<input name="title" required maxlength="200" value="${esc(b.dataset.name)}"></label>
+        <label>Type<select name="kind">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${k === b.dataset.kind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Mois concerné <small class="muted">(bulletins : pour les classer)</small><input type="month" name="period" value="${esc(b.dataset.period)}" data-allow-empty="1"></label>
+        <div class="row"><button type="submit" class="small">Enregistrer</button><button type="button" class="ghost small" data-rx>Annuler</button></div></form>`);
+      const f = row.nextElementSibling; f.title.focus(); f.title.select();
+      f.querySelector('[data-rx]').addEventListener('click', () => f.remove());
+      onSubmit(f, async (x) => { await api('PUT', `/api/documents/${b.dataset.vren}/titre`, x); toast('Document renommé'); loadAllDocs(); });
+    }));
     box.querySelectorAll('[data-vmv]').forEach((b) => b.addEventListener('click', async () => {
       const f = prompt(`Ranger ce document dans quel dossier ?\n(sous-dossier avec « / », vide = rangement automatique)\n\nDossiers existants : ${VAULT_FOLDERS.join(', ')}`, b.dataset.f);
       if (f === null) return;
