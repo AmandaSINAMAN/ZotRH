@@ -168,7 +168,9 @@ let VIEW = (() => { try { return localStorage.getItem('zotrh-view') || 'admin'; 
 let NAV_ROLE = null; // rôle utilisé pour composer le menu (celui du compte, ou « salarié » en vue Mon espace)
 const sectionOf = (r) => (typeof r.section === 'function' ? r.section(NAV_ROLE || ME.user.role) : r.section);
 
+let ROUTE_GEN = 0;
 async function router() {
+  const gen = ++ROUTE_GEN;
   document.body.classList.remove('lp-on');
   if (!ME) {
     try { ME = await api('GET', '/api/me'); } catch (err) {
@@ -187,6 +189,7 @@ async function router() {
   // Lien d'invitation ouvert dans un navigateur déjà connecté (ex. compte personnel de l'administrateur) : on l'affiche quand même
   if (ME && INVITE_TOKEN && location.hash === '#/invitation') { $('#topbar').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; document.body.classList.remove('home-on'); return viewInvitation(); }
   if (ME && (!PHOTOS || PHOTOS.co !== ME.company?.id)) await loadPhotos();
+  if (gen !== ROUTE_GEN) return; // une autre page a été demandée entre-temps
   if (!ME) { $('#topbar').hidden = true; $('#cyclone').hidden = true; if ($('#pagebar')) $('#pagebar').hidden = true; return RESET_TOKEN ? viewResetPassword() : INVITE_TOKEN ? viewInvitation() : SIGNUP_TOKEN ? viewSelfSignup() : viewAuth(); }
   if (ME.user.must_setup_2fa) { $('#topbar').hidden = true; $('#cyclone').hidden = true; return view2faForced($('#view')); }
   // Gérant en lecture seule (compte sans dossier salarié) : vue groupe, actualités, organigramme
@@ -250,6 +253,8 @@ async function router() {
     orange: 'Alerte orange cyclonique : déplacements limités, suivez les consignes de la Direction.',
     rouge: 'ALERTE ROUGE CYCLONIQUE : confinement obligatoire, sites fermés, badgeage suspendu.' }[lvl] || '';
   if (ME.employee && !ME.employee.ebulletin_info_at) return viewEbulletinInfo($('#view'));
+  // Zone d'affichage neuve : un écran encore en chargement (clic rapide sur une autre page) écrit dans l'ancienne, invisible
+  const fresh = $('#view').cloneNode(false); $('#view').replaceWith(fresh);
   try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
 }
 window.addEventListener('hashchange', router);
