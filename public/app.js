@@ -4688,6 +4688,10 @@ async function viewEmployees(v) {
   const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
   const perso = admin ? await api('GET', '/api/employees-perso').catch(() => ({})) : {};
   const acc = (e) => (!e.active ? 'sorti' : e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite');
+  const isOld = (e) => !e.active || Boolean(e.exit_date && e.exit_date < today());
+  const cur = emps.filter((e) => !isOld(e)), old = emps.filter(isOld);
+  const nameCell = (e) => `<td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
+          <span class="slipbtns">${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}${kebab(`<button data-t="${e.id}">Temps et compteurs</button>${admin ? `${e.active ? `<button data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button data-fctu="${e.id}">Signalement DSN</button>` : ''}<button data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Fiche en double…</button>` : ''}`)}</span></td>`;
   const money = (n) => (n == null ? '—' : `${num(Math.round(n * 100) / 100)} €`);
   v.innerHTML = `<h1>Salariés</h1>${ME.user.role === 'admin' ? modeEmploi('salaries', ['<strong>Ajoutez</strong> un salarié à la main, ou importez votre tableau Excel : une ligne par personne.',
       '<strong>Complétez chaque fiche</strong> : contrat, heures, salaire de base, classification, taux de prélèvement à la source. Une fiche juste, c\'est un bulletin juste.',
@@ -4701,11 +4705,11 @@ async function viewEmployees(v) {
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
-    <div class="card"><div class="table-wrap"><table id="emptab">
+    <div class="tabs" id="emptabs"><button type="button" class="btnlike small" data-tab="cur">Salariés en poste (${cur.length})</button><button type="button" class="btnlike small ghost" data-tab="old">Anciens salariés (${old.length})</button></div>
+    <div class="card" id="curcard"><div class="table-wrap"><table id="emptab">
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th>Coordonnées perso</th>' : ''}${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
-      <tbody>${emps.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''}`)}" data-type="${e.contract_type}" data-status="${acc(e)}"><td><strong>${pn(e)}</strong>${e.active ? '' : ' <span class="pill">sorti</span>'}${e.hors_effectif ? ' <span class="pill">hors effectif</span>' : ''}
-          <span class="slipbtns">${admin ? `<button class="ghost small" data-e="${e.id}">Modifier</button>` : ''}${kebab(`<button data-t="${e.id}">Temps et compteurs</button>${admin ? `${e.active ? `<button data-out="${e.id}">Fin de contrat</button>` : ''}${e.exit_date ? `<button data-fctu="${e.id}">Signalement DSN</button>` : ''}<button data-merge="${e.id}" title="Fiche en double : fusionner avec la bonne fiche, ou supprimer si elle est vide">Fiche en double…</button>` : ''}`)}</span></td>
+      <tbody>${cur.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''}`)}" data-type="${e.contract_type}" data-status="${acc(e)}">${nameCell(e)}
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
         <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
@@ -4717,8 +4721,26 @@ async function viewEmployees(v) {
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
         <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
 </tr>`).join('')}</tbody>
-    </table></div>${admin ? '<p class="notice">Net estimé : mois complet sans heures supplémentaires ni absence, calculé par le moteur officiel de l\'Urssaf avec le taux de prélèvement à la source de la fiche. Le net réel du mois figure sur le bulletin.</p>' : ''}</div>`;
-  tableFilters($('#emptab'), { name: 'salaries', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { compte: 'Espace salarié créé', invite: 'Invité(e), pas encore inscrit(e)', non_invite: 'Pas encore invité(e)', sorti: 'Sorti(e)' }, period: false, searchLabel: 'Rechercher (nom, poste, service)…' });
+    </table></div>${admin ? '<p class="notice">Net estimé : mois complet sans heures supplémentaires ni absence, calculé par le moteur officiel de l\'Urssaf avec le taux de prélèvement à la source de la fiche. Le net réel du mois figure sur le bulletin.</p>' : ''}</div>
+    <div class="card" id="oldcard" hidden><p class="small muted">Salariés sortis des effectifs : leur dossier, leurs documents et leurs bulletins restent consultables (conservation légale). Ils ne comptent plus dans les alertes, le planning ni la paie du mois.</p>
+    <div class="table-wrap"><table id="oldtab"><thead><tr><th>Nom</th><th>Poste</th><th>Contrat</th><th>Entrée</th><th>Sortie</th><th>Motif de départ</th>${admin ? '<th>Dernier brut</th>' : ''}</tr></thead>
+      <tbody>${[...old].sort((x, y) => String(y.exit_date || y.end_date || '').localeCompare(String(x.exit_date || x.end_date || ''))).map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''} ${e.exit_reason || ''}`)}" data-type="${e.contract_type}" data-status="sorti" data-from="${e.exit_date || e.end_date || ''}">
+        ${nameCell(e)}<td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
+        <td>${CONTRACTS[e.contract_type] || ''}</td><td>${e.start_date ? fr(e.start_date) : '—'}</td>
+        <td>${e.exit_date || e.end_date ? `<strong>${fr(e.exit_date || e.end_date)}</strong>` : '<span class="muted">non renseignée</span>'}</td>
+        <td>${esc(e.exit_reason || '—')}${e.exit_notes ? `<small class="muted" style="display:block;white-space:normal">${esc(e.exit_notes)}</small>` : ''}</td>
+        ${admin ? `<td class="num">${money(pay.get(e.id)?.base_brut)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${admin ? 7 : 6}" class="muted">Aucun ancien salarié.</td></tr>`}</tbody>
+    </table></div></div>`;
+  tableFilters($('#emptab'), { name: 'salaries', types: CONTRACTS, typeLabel: 'Tous les contrats', statuses: { compte: 'Espace salarié créé', invite: 'Invité(e), pas encore inscrit(e)', non_invite: 'Pas encore invité(e)' }, period: false, searchLabel: 'Rechercher (nom, poste, service)…' });
+  tableFilters($('#oldtab'), { name: 'anciens-salaries', types: CONTRACTS, typeLabel: 'Tous les contrats', searchLabel: 'Rechercher un ancien salarié…' });
+  const showTab = (t) => {
+    $('#curcard').hidden = t !== 'cur'; $('#oldcard').hidden = t !== 'old';
+    v.querySelectorAll('#emptabs [data-tab]').forEach((b) => b.classList.toggle('ghost', b.dataset.tab !== t));
+    try { sessionStorage.setItem('zotrh-emp-tab', t); } catch { /* stockage indisponible */ }
+  };
+  v.querySelectorAll('#emptabs [data-tab]').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  let tab0 = 'cur'; try { tab0 = sessionStorage.getItem('zotrh-emp-tab') || 'cur'; } catch { /* stockage indisponible */ }
+  showTab(old.length ? tab0 : 'cur');
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
