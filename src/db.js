@@ -143,6 +143,13 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 CREATE INDEX IF NOT EXISTS idx_documents_employee ON documents(employee_id, period);
 
+CREATE TABLE IF NOT EXISTS doc_ai_reads (
+  document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+  company_id INTEGER NOT NULL,
+  read_at TEXT NOT NULL DEFAULT (datetime('now')),
+  found TEXT
+);
+
 CREATE TABLE IF NOT EXISTS imports (
   id TEXT PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -701,6 +708,7 @@ function migrate(db) {
   add('employees', 'benefits', 'TEXT'); // carte essence, véhicule, frais kilométriques…
   add('employees', 'image_rights', 'TEXT'); // 'ok', 'refus', 'a_discuter'
   add('employees', 'exit_date', 'TEXT');
+  add('companies', 'ai_doc_reading', 'INTEGER NOT NULL DEFAULT 0'); // lecture des scans par l'IA (option RGPD, activée par l'administrateur)
   add('employees', 'exit_reason', 'TEXT');
   add('employees', 'exit_notes', 'TEXT');
   add('companies', 'tools', 'TEXT'); // outils dont on suit les accès (JSON)

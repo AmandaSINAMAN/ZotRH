@@ -2378,7 +2378,7 @@ function createApp(db, opts = {}) {
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin, mail, token, sha256 });
-  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath });
+  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath, anthropic: opts.anthropic });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   // RGPD : registre des traitements (Excel pré-rempli) et durées de conservation appliquées automatiquement

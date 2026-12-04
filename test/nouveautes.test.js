@@ -395,3 +395,45 @@ test('reste à faire sur les fiches : raison (document manquant, scan illisible,
   assert.equal(it('ebulletin').reason, 'employee'); assert.match(it('ebulletin').todo, /Accès des salariés/);
   assert.ok(r.by_reason.scan >= 1 && r.total >= 4);
 });
+
+test('lecture des scans par l\'IA : option à activer, cases vides remplies, IBAN à confirmer, document lu une seule fois', async (t) => {
+  const { PDFDocument } = require('pdf-lib');
+  const scan = async (w) => { const d = await PDFDocument.create(); d.addPage([w, 842]); return Buffer.from(await d.save({ useObjectStreams: false })); };
+  const sent = [];
+  const anthropic = { messages: { create: async (req) => {
+    sent.push(req);
+    const pdf = Buffer.from(req.messages[0].content[0].source.data, 'base64').toString('latin1');
+    const x = /MediaBox \[\s*0 0 600/.test(pdf)
+      ? { type_document: 'rib', iban: 'FR76 3000 6000 0112 3456 7890 189', titulaire_du_compte: 'L HOARAU', date_visite: null, salaire_base_mensuel_brut: null, justificatif_de_dispense: false }
+      : { type_document: 'visite_medicale', iban: null, titulaire_du_compte: null, date_visite: '2026-03-02', salaire_base_mensuel_brut: null, justificatif_de_dispense: false };
+    return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(x) }] };
+  } } };
+  const server = createApp(openDb(':memory:'), { anthropic }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const a = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { Cookie: cookie, 'Content-Type': raw ? 'application/pdf' : 'application/json' }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=rib&title=RIB`, null, await scan(600));
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=autre&title=Scan_0012`, null, await scan(595));
+  // Désactivée par défaut : rien n'est envoyé
+  assert.equal((await a('POST', '/api/lecture-ia/lancer', {})).status, 400);
+  assert.equal(sent.length, 0);
+  await a('PUT', '/api/lecture-ia', { enabled: true });
+  const st = await (await a('GET', '/api/lecture-ia')).json();
+  assert.equal(st.enabled, true); assert.equal(st.pending, 2);
+  const r = await (await a('POST', '/api/lecture-ia/lancer', {})).json();
+  assert.equal(r.read, 2);
+  const fields = r.filled.flatMap((f) => f.fields).join(' | ');
+  assert.match(fields, /IBAN FR76.*à confirmer/); assert.match(fields, /visite médicale du 02\/03\/2026/);
+  // Le nom du salarié n'est jamais envoyé
+  assert.ok(!JSON.stringify(sent.map((s) => s.messages[0].content[1])).includes('Hoarau'));
+  const L = (await (await a('GET', '/api/employees')).json()).find((e) => e.id === lea.id);
+  assert.equal(L.has_iban, true); assert.equal(L.iban_checked_at, null); assert.equal(L.medical_visit_date, '2026-03-02');
+  // Second passage : rien à relire
+  assert.equal((await (await a('GET', '/api/lecture-ia')).json()).pending, 0);
+  // Registre RGPD : la lecture y figure
+  const reg = require('../src/lib/rgpd').registre({ lectureIa: true });
+  assert.ok(reg.some((x) => /scannés/.test(x.nom)));
+});

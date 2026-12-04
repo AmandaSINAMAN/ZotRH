@@ -57,6 +57,11 @@ const TRAITEMENTS = [
     donnees: 'Questions posées et données du salarié lues pour y répondre (soldes, planning, résumé de bulletin) ; pour un collègue : seulement nom, poste, absent ou non (jamais le motif), créneaux de travail publiés et coordonnées professionnelles',
     destinataires: 'Anthropic (sous-traitant, fournisseur du modèle Claude)', transfert: 'États-Unis : encadré par l\'accord de traitement d\'Anthropic (clauses contractuelles types de la Commission européenne / cadre UE–États-Unis) — à vérifier et à joindre',
     duree: 'Non conservé par ZotRH (la conversation reste dans le navigateur) ; durée de conservation chez Anthropic selon son accord de traitement' },
+  { nom: 'Lecture des documents scannés par intelligence artificielle', when: 'lecture_ia', finalite: 'Compléter les fiches des salariés (IBAN, date de visite médicale, choix de mutuelle, salaire de base) à partir des documents scannés déjà déposés dans leur coffre-fort, quand la lecture automatique sur le serveur n\'y parvient pas',
+    base: 'Intérêt légitime (tenue exacte des dossiers du personnel) ; option activée par l\'administrateur', personnes: 'Salariés en poste dont une information manque',
+    donnees: 'Le document concerné (RIB, attestation de suivi médical, document de mutuelle, bulletin ou contrat), sans le nom du salarié dans la demande ; seules les cases vides de la fiche sont remplies, l\'IBAN doit être confirmé avant tout virement',
+    destinataires: 'Anthropic (sous-traitant, fournisseur du modèle Claude)', transfert: 'États-Unis : encadré par l\'accord de traitement d\'Anthropic (clauses contractuelles types de la Commission européenne / cadre UE–États-Unis) — à vérifier et à joindre',
+    duree: 'Rien n\'est conservé par ZotRH en dehors de la fiche complétée ; durée de conservation chez Anthropic selon son accord de traitement' },
   { nom: 'Sécurité et journalisation', finalite: 'Authentification, double authentification des administrateurs, journal des accès et des actions, sauvegardes',
     base: 'Obligation légale (sécurité des données, article 32 du RGPD) et intérêt légitime', personnes: 'Utilisateurs de ZotRH',
     donnees: 'Identifiant, mot de passe chiffré (jamais lisible), journal des connexions et actions (date, auteur, action)', destinataires: 'Administrateurs de ZotRH',
@@ -66,8 +71,8 @@ const TRAITEMENTS = [
 const SECURITE = "Hébergement en France (OVH) ; connexion chiffrée (HTTPS) ; documents chiffrés au repos (AES-256) ; sauvegardes chiffrées ; double authentification des administrateurs ; accès par rôle (salarié, responsable, administrateur, gérant en lecture seule) ; journal des accès aux documents ; mots de passe hachés";
 
 /** Lignes du registre pour la structure : options effectivement utilisées. */
-function registre({ assistant = false, recrutement = false } = {}) {
-  return TRAITEMENTS.filter((t) => !t.when || (t.when === 'assistant' ? assistant : recrutement))
+function registre({ assistant = false, recrutement = false, lectureIa = false } = {}) {
+  return TRAITEMENTS.filter((t) => !t.when || (t.when === 'assistant' ? assistant : t.when === 'lecture_ia' ? lectureIa : recrutement))
     .map((t) => ({ ...t, transfert: t.transfert || 'Aucun (données hébergées en France)', securite: SECURITE }));
 }
 
@@ -97,6 +102,9 @@ Quand vous badgez avec votre téléphone, ZotRH vérifie seulement que vous ête
 
 # L'assistant RH
 L'espace salarié peut proposer un assistant à intelligence artificielle (Claude, de la société Anthropic, aux États-Unis) qui répond à vos questions sur vos congés, votre planning ou vos documents, et peut indiquer à un collègue si vous êtes absent ou au travail (jamais le motif), vos horaires publiés et vos coordonnées professionnelles. Son usage est facultatif. Il ne voit que vos propres données, ne décide rien et ne garde pas vos conversations dans ZotRH. [à compléter ou supprimer selon que l'assistant est activé.]
+
+# La lecture des documents scannés
+Pour tenir votre dossier à jour, le service RH peut faire lire par l'intelligence artificielle (Claude, de la société Anthropic, aux États-Unis) un document scanné déjà déposé dans votre coffre-fort (RIB, attestation de visite médicale, document de mutuelle, bulletin ou contrat), quand la lecture automatique n'y parvient pas. Votre nom n'est pas transmis avec le document. Seules les cases vides de votre fiche sont remplies, et un IBAN lu de cette façon est toujours confirmé avec vous avant un virement. [à compléter ou supprimer selon que cette option est activée.]
 
 # Qui reçoit vos données
 Le service RH et la direction ; votre responsable pour ce qui concerne votre équipe ; les organismes sociaux et fiscaux (Urssaf, caisses de retraite, mutuelle, prévoyance, administration fiscale) ; la médecine du travail ; notre banque pour le virement de votre salaire ; notre expert-comptable. Vos collègues ne voient que les informations de l'annuaire et les dates de vos absences, jamais leur motif.

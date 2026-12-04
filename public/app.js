@@ -4685,7 +4685,7 @@ async function coordGrid(box, emps) {
 /** Ce qu'il reste à faire sur les fiches : case par case, avec la raison et l'action à mener. */
 async function todoPanel(box, emps, sites) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des documents des coffres-forts…</p></div>';
-  const r = await api('GET', '/api/employees/a-completer');
+  const [r, ia] = await Promise.all([api('GET', '/api/employees/a-completer'), api('GET', '/api/lecture-ia').catch(() => null)]);
   const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'action du salarié'], check: ['', 'à confirmer'] };
   const b = r.by_reason;
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
@@ -4695,6 +4695,10 @@ async function todoPanel(box, emps, sites) {
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
       ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}
       ${b.check ? `<li><strong>${b.check} IBAN à confirmer</strong> : lu dans un RIB, à vérifier auprès du salarié avant le virement (protection contre la fraude).</li>` : ''}</ul>
+    ${ia ? `<div class="alert low" id="iabox" style="display:block;margin:10px 0"><strong>Lecture des scans par l'intelligence artificielle</strong>
+      <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
+      ${!ia.available ? '<p class="small muted">L\'intelligence artificielle n\'est pas configurée sur ce serveur (même réglage que l\'Assistant RH).</p>' : `<label class="row small" style="gap:6px"><input type="checkbox" id="iaon" ${ia.enabled ? 'checked' : ''}> J'active la lecture des scans par l'IA pour mon entreprise</label>
+      ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Faire lire les documents par l'IA (${ia.pending})</button> <small class="muted">environ 10 secondes par document, 25 documents par passage</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à saisir à la main ou à demander au salarié.</p>') : ''}<div id="iares"></div>`}</div>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
       <td class="small" style="white-space:normal;max-width:520px">${esc(i.todo)}</td>
@@ -4702,6 +4706,21 @@ async function todoPanel(box, emps, sites) {
     </tbody></table></div>` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#iaon')?.addEventListener('change', async (ev) => {
+    if (ev.target.checked && !confirm('Activer la lecture des scans par l\'IA ? Les documents concernés (RIB, attestations, bulletins…) seront envoyés à Anthropic, sans le nom du salarié. Pensez à renvoyer la note d\'information RGPD aux salariés.')) { ev.target.checked = false; return; }
+    await api('PUT', '/api/lecture-ia', { enabled: ev.target.checked }); todoPanel(box, emps, sites);
+  });
+  $('#iago')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Lecture en cours… (ne fermez pas la page)';
+    try {
+      const x = await api('POST', '/api/lecture-ia/lancer', {});
+      const list = x.filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(' ; ')} <small class="muted">(${esc(f.source)})</small></li>`).join('');
+      toast(`${x.read} document(s) lu(s), ${x.filled.length} fiche(s) complétée(s)`);
+      await todoPanel(box, emps, sites);
+      const res = $('#iares');
+      if (res) res.innerHTML = `<div class="small" style="margin-top:8px"><strong>Dernier passage : ${x.read} document(s) lu(s)${x.errors ? `, ${x.errors} erreur(s)` : ''}.</strong>${list ? `<ul>${list}</ul>` : '<p class="muted">Aucune nouvelle information trouvée dans ces documents.</p>'}${x.remaining ? `<p>Il reste ${x.remaining} document(s) : relancez la lecture.</p>` : ''}</div>`;
+    } catch (err) { ev.target.disabled = false; ev.target.textContent = 'Réessayer la lecture'; toast(err.message || 'Lecture impossible'); }
+  });
   box.querySelectorAll('[data-tdv]').forEach((x) => x.addEventListener('click', () => previewDoc(`/api/documents/${x.dataset.tdv}/file`, x.dataset.t)));
   box.querySelectorAll('[data-tde]').forEach((x) => x.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(x.dataset.tde)), sites, emps)));
 }

@@ -24,6 +24,7 @@ function register(app, ctx) {
     const admins2fa = n("SELECT COUNT(*) AS n FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = ? AND m.role = 'admin' AND u.totp_enabled = 1", c);
     const geoloc = n('SELECT COUNT(*) AS n FROM sites WHERE company_id = ? AND lat IS NOT NULL', c) > 0;
     const assistant = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+    const lectureIa = Boolean(q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', c)?.ai_doc_reading);
     const items = q.all('SELECT * FROM rgpd_items WHERE company_id = ? ORDER BY created_at DESC', c).map((x) => ({ ...x, data: JSON.parse(x.data) }));
     const checks = [
       { key: 'registre', label: 'Registre des traitements tenu à jour', ok: n("SELECT COUNT(*) AS n FROM audit_log WHERE company_id = ? AND action = 'rgpd.registre'", c) > 0, help: 'Téléchargez le registre pré-rempli, relisez-le et complétez les mentions « à compléter ».' },
@@ -32,6 +33,7 @@ function register(app, ctx) {
       { key: '2fa', label: `Double authentification des administrateurs (${admins2fa}/${admins})`, ok: admins > 0 && admins2fa >= admins, help: 'Paramètres › Double authentification : protège l\'accès aux données de tout le personnel.' },
       { key: 'geoloc', label: geoloc ? 'Badgeage avec position : justifié et annoncé aux salariés' : 'Badgeage sans géolocalisation', ok: !geoloc || Boolean(st.geoloc_ok), help: !geoloc ? 'Aucun site n\'a de position : rien à faire.' : 'La CNIL n\'admet la position pour le temps de travail que si aucun autre moyen n\'est possible. ZotRH n\'enregistre que la distance au site. Cochez une fois la raison notée et les salariés informés.' },
       { key: 'ia', label: assistant ? 'Assistant IA : accord de traitement Anthropic conservé, salariés informés' : 'Assistant IA désactivé (aucune donnée envoyée hors de l\'UE)', ok: !assistant || Boolean(st.ia_ok), help: assistant ? 'Joignez l\'accord de traitement d\'Anthropic au registre (onglet Sous-traitants) et mentionnez l\'assistant dans la note d\'information.' : 'Rien à faire tant que l\'assistant n\'est pas activé sur le serveur.' },
+      ...(lectureIa ? [{ key: 'lecture_ia', label: 'Lecture des scans par l\'IA : salariés informés (note d\'information à jour), accord Anthropic conservé', ok: Boolean(st.ia_ok), help: 'L\'option est activée (Salariés › Ce qu\'il me reste à faire). Renvoyez la note d\'information : elle contient désormais un paragraphe sur cette lecture. Le registre des traitements la mentionne.' }] : []),
       { key: 'soustraitants', label: 'Contrats des sous-traitants conservés (OVH, Brevo, expert-comptable, mutuelle…)', ok: Boolean(st.dpa_ok), help: 'Chaque prestataire qui traite des données du personnel doit avoir un contrat avec clause RGPD (article 28).' },
       { key: 'durees', label: 'Durées de conservation appliquées', ok: true, help: 'Automatique : journaux après 1 an, candidatures après 2 ans ; les dossiers des salariés partis restent consultables pendant les délais légaux.' },
       { key: 'securite', label: 'Données hébergées en France, chiffrées, accès par rôle et journal des accès', ok: true, help: 'Assuré par ZotRH.' },
@@ -103,6 +105,7 @@ function register(app, ctx) {
       const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
       const rows = R.registre({
         assistant: Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN),
+        lectureIa: Boolean(c.ai_doc_reading),
         recrutement: has('SELECT 1 FROM job_offers WHERE company_id = ?', c.id) || has('SELECT 1 FROM candidates WHERE company_id = ?', c.id),
       });
       const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Registre des traitements');

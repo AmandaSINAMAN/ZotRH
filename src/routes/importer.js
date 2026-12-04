@@ -988,6 +988,148 @@ function register(app, ctx) {
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json(await todoFiches(req.user.company_id)); } catch (err) { next(err); }
   });
+  // ---------- Lecture des scans par l'IA (option activée par l'administrateur) ----------
+  // Pour les documents qu'aucune lecture automatique n'a pu exploiter (scans, photos, mises en page inhabituelles).
+  // Seul le document est envoyé, sans le nom du salarié ; seules les cases vides sont remplies, et l'IBAN reste à confirmer.
+  const AI_MODEL = 'claude-opus-5-5';
+  let aiClient = null;
+  const getAi = () => {
+    if (ctx.anthropic) return ctx.anthropic;
+    if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) return null;
+    if (!aiClient) { const A = require('@anthropic-ai/sdk'); aiClient = new (A.default || A)(); }
+    return aiClient;
+  };
+  const nullable = (type) => ({ anyOf: [{ type }, { type: 'null' }] });
+  const AI_SCHEMA = {
+    type: 'object',
+    properties: {
+      type_document: { type: 'string', enum: ['rib', 'visite_medicale', 'mutuelle_adhesion', 'mutuelle_dispense', 'bulletin_paie', 'contrat_ou_avenant', 'autre'] },
+      iban: nullable('string'), titulaire_du_compte: nullable('string'), date_visite: nullable('string'),
+      salaire_base_mensuel_brut: nullable('number'), justificatif_de_dispense: { type: 'boolean' },
+    },
+    required: ['type_document', 'iban', 'titulaire_du_compte', 'date_visite', 'salaire_base_mensuel_brut', 'justificatif_de_dispense'],
+    additionalProperties: false,
+  };
+  const AI_PROMPT = `Document RH d'une entreprise française (souvent un scan ou une photo). Identifie son type et relève uniquement ce qui y est écrit lisiblement :
+- rib : l'IBAN complet (sans espaces) et le titulaire du compte ;
+- visite_medicale (attestation de suivi, fiche d'aptitude, visite d'information et de prévention) : la date de la visite, au format AAAA-MM-JJ ;
+- mutuelle_adhesion / mutuelle_dispense : justificatif_de_dispense = true si le document est une demande de dispense accompagnée d'un motif ou d'un justificatif (mutuelle du conjoint, CSS, CDD court, contrat individuel…) ;
+- bulletin_paie : le montant du salaire de base mensuel brut (ligne « Salaire de base », colonne montant, en euros) ;
+- contrat_ou_avenant : la rémunération brute mensuelle de base en euros (pas un taux horaire, pas un montant annuel).
+Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
+  const AI_MIME = { 'image/jpeg': 'image', 'image/png': 'image', 'image/gif': 'image', 'image/webp': 'image', 'application/pdf': 'document' };
+
+  async function readWithAi(ai, buf, mime) {
+    const kind = AI_MIME[mime];
+    const block = kind === 'image'
+      ? { type: 'image', source: { type: 'base64', media_type: mime, data: buf.toString('base64') } }
+      : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } };
+    const r = await ai.messages.create({
+      model: AI_MODEL, max_tokens: 4000,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
+      messages: [{ role: 'user', content: [block, { type: 'text', text: AI_PROMPT }] }],
+    });
+    if (r.stop_reason === 'refusal') return null;
+    const txt = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+    try { return JSON.parse(txt); } catch { return null; }
+  }
+
+  /** Applique ce que l'IA a lu : seulement les cases vides, avec les mêmes garde-fous que la lecture automatique. */
+  function applyAi(emp, x, today) {
+    const out = [];
+    if (!x) return out;
+    const { isValidIban, normalizeIban } = require('../lib/iban');
+    const t = x.type_document;
+    if (!emp.iban_enc && x.iban) {
+      const iban = normalizeIban(x.iban);
+      if (isValidIban(iban) && !companyIbans(emp.company_id).map(normalizeIban).includes(iban)) {
+        q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = NULL WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
+        out.push(`IBAN ${maskIban(iban)}${x.titulaire_du_compte ? ` (titulaire : ${String(x.titulaire_du_compte).slice(0, 60)})` : ''}, à confirmer avec le salarié avant le premier virement`);
+      }
+    }
+    if (!emp.medical_visit_date && t === 'visite_medicale' && /^\d{4}-\d{2}-\d{2}$/.test(x.date_visite || '') && x.date_visite >= '2000-01-01' && x.date_visite <= today && !Number.isNaN(Date.parse(x.date_visite))) {
+      q.run('UPDATE employees SET medical_visit_date = ? WHERE id = ?', x.date_visite, emp.id); emp.medical_visit_date = x.date_visite;
+      out.push(`visite médicale du ${x.date_visite.split('-').reverse().join('/')}`);
+    }
+    if (t === 'mutuelle_adhesion' && emp.mutuelle === 'a_traiter') { q.run("UPDATE employees SET mutuelle = 'adherent' WHERE id = ?", emp.id); emp.mutuelle = 'adherent'; out.push('mutuelle : adhérent(e)'); }
+    if (t === 'mutuelle_dispense' && (emp.mutuelle === 'a_traiter' || (emp.mutuelle === 'dispense' && !emp.mutuelle_proof))) {
+      const proof = x.justificatif_de_dispense ? 1 : 0;
+      q.run("UPDATE employees SET mutuelle = 'dispense', mutuelle_proof = MAX(mutuelle_proof, ?) WHERE id = ?", proof, emp.id);
+      if (emp.mutuelle === 'a_traiter') out.push(proof ? 'mutuelle : dispense, justificatif reçu' : 'mutuelle : dispense (justificatif à demander)');
+      else if (proof) out.push('mutuelle : justificatif de dispense reçu');
+      emp.mutuelle = 'dispense'; emp.mutuelle_proof = emp.mutuelle_proof || proof;
+    }
+    const g = Number(x.salaire_base_mensuel_brut);
+    if (emp.base_salary_cents == null && ['bulletin_paie', 'contrat_ou_avenant'].includes(t) && Number.isFinite(g) && g >= 400 && g <= 25000) {
+      q.run('UPDATE employees SET base_salary_cents = ? WHERE id = ?', Math.round(g * 100), emp.id); emp.base_salary_cents = Math.round(g * 100);
+      out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut`);
+    }
+    return out;
+  }
+
+  /** Documents à faire lire : ceux qui peuvent remplir une case vide et que l'IA n'a pas encore lus. */
+  function aiCandidates(companyId) {
+    const docs = q.all(`SELECT d.id, d.employee_id, d.kind, d.title, d.original_name, d.mime, d.storage_key, d.size_bytes FROM documents d
+      WHERE d.company_id = ? AND NOT EXISTS (SELECT 1 FROM doc_ai_reads r WHERE r.document_id = d.id) ORDER BY COALESCE(d.period, '') DESC, d.uploaded_at DESC`, companyId);
+    const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); if (/\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t)) return 'rib'; if (/mutuelle|dispense|complementaire sante/.test(t)) return 'mutuelle'; if (/medecin|visite|aptitude|sante au travail|\bvip\b/.test(t)) return 'medecine'; return d.kind; };
+    const out = [];
+    for (const e of q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0", companyId)) {
+      const need = { rib: !e.iban_enc, medecine: !e.medical_visit_date, mutuelle: e.mutuelle === 'a_traiter' || (e.mutuelle === 'dispense' && !e.mutuelle_proof), gross: e.base_salary_cents == null };
+      if (!Object.values(need).some(Boolean)) continue;
+      const mine = docs.filter((d) => d.employee_id === e.id && AI_MIME[d.mime || 'application/pdf'] && (d.size_bytes || 0) < 15 * 1024 * 1024);
+      const pick = [];
+      for (const d of mine) {
+        const k = kindOf(d);
+        if ((k === 'rib' && need.rib) || (k === 'medecine' && need.medecine) || (k === 'mutuelle' && need.mutuelle)) pick.push(d);
+      }
+      // Le salaire : le bulletin le plus récent, sinon le dernier avenant ou contrat
+      if (need.gross) { const g = mine.find((d) => d.kind === 'bulletin') || mine.find((d) => ['avenant', 'contrat'].includes(d.kind)); if (g) pick.push(g); }
+      // Documents sans type (« Scan_0012.pdf ») : peut-être le RIB ou l'attestation qui manque
+      if (need.rib || need.medecine || need.mutuelle) pick.push(...mine.filter((d) => ['autre', 'attestation', 'identite'].includes(d.kind) && !pick.includes(d)).slice(0, 3));
+      for (const d of [...new Set(pick)].slice(0, 5)) out.push({ ...d, emp: e });
+    }
+    return out;
+  }
+
+  app.get('/api/lecture-ia', auth, role('admin'), (req, res) => {
+    const c = q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', req.user.company_id);
+    res.json({ enabled: Boolean(c?.ai_doc_reading), available: Boolean(getAi()), pending: c?.ai_doc_reading ? aiCandidates(req.user.company_id).length : null });
+  });
+  app.put('/api/lecture-ia', auth, role('admin'), (req, res) => {
+    const on = req.body?.enabled ? 1 : 0;
+    q.run('UPDATE companies SET ai_doc_reading = ? WHERE id = ?', on, req.user.company_id);
+    audit(req, on ? 'lecture_ia.activee' : 'lecture_ia.desactivee', {});
+    res.json({ enabled: Boolean(on) });
+  });
+  app.post('/api/lecture-ia/lancer', auth, role('admin'), async (req, res, next) => {
+    try {
+      const companyId = req.user.company_id;
+      if (!q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', companyId)?.ai_doc_reading) throw new HttpError(400, 'Activez d\'abord la lecture des scans par l\'IA.');
+      const ai = getAi();
+      if (!ai) throw new HttpError(400, 'L\'intelligence artificielle n\'est pas configurée sur ce serveur (même réglage que l\'Assistant RH).');
+      const list = aiCandidates(companyId);
+      const batch = list.slice(0, 25);
+      const today = new Date().toISOString().slice(0, 10);
+      const filled = []; let read = 0, errors = 0;
+      const one = async (d) => {
+        let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { errors++; return; }
+        let x;
+        try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) { errors++; console.error('Lecture IA :', err.status || '', err.message); return; }
+        read++;
+        const emp = q.get('SELECT * FROM employees WHERE id = ?', d.emp.id);
+        const f = applyAi(emp, x, today);
+        q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, x?.type_document || null);
+        if (f.length) filled.push({ employee: empName(emp), employee_id: emp.id, fields: f, source: d.title });
+      };
+      // Quelques lectures en parallèle, salarié par salarié (pas deux documents du même salarié en même temps)
+      const byEmp = new Map(); for (const d of batch) { if (!byEmp.has(d.emp.id)) byEmp.set(d.emp.id, []); byEmp.get(d.emp.id).push(d); }
+      const queues = [...byEmp.values()];
+      await Promise.all(Array.from({ length: 4 }, async () => { for (let qd = queues.shift(); qd; qd = queues.shift()) for (const d of qd) await one(d); }));
+      audit(req, 'lecture_ia.lancee', { read, filled: filled.length, errors });
+      res.json({ read, errors, filled, remaining: Math.max(0, aiCandidates(companyId).length) });
+    } catch (err) { next(err); }
+  });
+
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await ficheFromDocs(c.id); } catch { /* base fermée */ } }, 15000).unref();
 
   // ---------- Affichage obligatoire complété depuis les documents importés ----------
