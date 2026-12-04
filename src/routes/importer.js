@@ -1198,12 +1198,15 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       const d = require('../lib/aikey').aiKeyDiagnostic();
       const hints = [];
       if (err?.status === 401) {
-        if (!d.starts_ok) hints.push('la clé enregistrée ne commence pas par « sk-ant- » : ce n\'est pas une clé d\'API Anthropic complète');
-        if (d.length && (d.length < 90 || d.length > 130)) hints.push(`la clé fait ${d.length} caractères, une clé complète en fait un peu plus de 100 : elle a sans doute été coupée au collage`);
+        if (d.masked_copy) hints.push('la clé collée est la version masquée affichée dans la liste de console.anthropic.com (avec « … ») : elle ne fonctionne pas. Créez une nouvelle clé et copiez-la au moment où elle s\'affiche en entier, avec le bouton Copier');
+        else if (!d.starts_ok) hints.push(`la valeur enregistrée (${d.length} caractères) ne contient pas de clé « sk-ant-… » : ce qui a été collé n'est pas une clé d'API Anthropic. Créez une clé dans console.anthropic.com › Settings › API Keys et copiez-la avec le bouton Copier`);
+        else if (d.length < 90) hints.push(`la clé ne fait que ${d.length} caractères, une clé complète en fait un peu plus de 100 : elle a été coupée au collage`);
+        else if (d.length > 130) hints.push(`la clé fait ${d.length} caractères, une clé complète en fait un peu plus de 100 : du texte en trop a été collé avec`);
+        if (d.extracted) hints.push('du texte entourait la clé dans le fichier : ZotRH a gardé seulement le morceau « sk-ant-… »');
         if (d.auth_token_too) hints.push('une variable ANTHROPIC_AUTH_TOKEN existe aussi dans le fichier : supprimez cette ligne');
         if (!hints.length) hints.push('la clé a le bon format : elle a sans doute été désactivée ou supprimée dans console.anthropic.com, ou le compte n\'a pas de crédit ; créez-en une nouvelle');
       }
-      res.json({ ok: false, message: explain(err).text, status: err?.status || null, hints, key: { length: d.length, starts_ok: d.starts_ok, cleaned: d.cleaned } });
+      res.json({ ok: false, message: explain(err).text, status: err?.status || null, hints, key: { length: d.length, starts_ok: d.starts_ok, cleaned: d.cleaned, extracted: d.extracted } });
     }
   });
   app.get('/api/lecture-ia', auth, role('admin'), (req, res) => {
