@@ -51,7 +51,8 @@ function toDate(v) {
   return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
 const { splitFull: splitName, capFirst } = require('../lib/noms');
-const { decryptBuffer } = require('../lib/secret');
+const { decryptBuffer, encrypt, decrypt } = require('../lib/secret');
+const { extractPerso, companyDomains, isCompanyDomain, domainOf } = require('../lib/persoextract');
 
 // Mois d'un bulletin de paie, lu dans le nom du fichier ou du dossier, puis dans le texte du bulletin
 const MOIS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
@@ -564,6 +565,15 @@ function register(app, ctx) {
       const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
       q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
+      // Coordonnées personnelles vides : complétées depuis une fiche d'embauche, un CV ou un contrat
+      if (text && PERSO_SRC.test(`${low} ${kind}`.replace('fiche_poste', ''))) {
+        try {
+          const cx = persoContext(req.user.company_id), me = cx.emps.find((x) => x.id === emp.id);
+          const hk = /embauche|renseignement|fiche/.test(low) ? 'fiche' : kind === 'cv' || /\bcv\b|curriculum/.test(low) ? 'cv' : 'contrat';
+          const set = me ? fillPerso(me, text, hk, cx) : [];
+          if (set.length) filled.push(`coordonnées personnelles : ${set.join(', ')} (lu dans le document, à vérifier)`);
+        } catch { /* lecture impossible : rien n'est modifié */ }
+      }
       // Informations lues dans le contenu : classification, formation SST, entretien professionnel
       const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
       const fresh = q.get('SELECT * FROM employees WHERE id = ?', emp.id);
@@ -796,6 +806,67 @@ function register(app, ctx) {
       }
     } catch { /* base fermée */ }
   }, 6000).unref();
+  // ---------- Coordonnées personnelles lues dans les documents (fiche d'embauche, CV, contrat, avenant) ----------
+  const persoOf = (enc) => { if (!enc) return {}; try { return JSON.parse(decrypt(enc)) || {}; } catch { return {}; } };
+  const PERSO_SRC = /embauche|renseignement|fiche (salarie|personnel|individuelle|signaletique)|\bcv\b|curriculum|contrat|avenant/;
+  function persoContext(companyId) {
+    const emps = q.all('SELECT id, first_name, last_name, email_pro, phone_pro, perso_enc FROM employees WHERE company_id = ?', companyId);
+    const users = q.all('SELECT u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.company_id = ?', companyId).map((u) => u.email);
+    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId) || {};
+    return { emps, company: c.name, domains: companyDomains([...emps.map((e) => e.email_pro), ...users, c.email]), phones: [c.phone, ...emps.map((e) => e.phone_pro)].filter(Boolean), addr: [c.address].filter(Boolean) };
+  }
+  /** Complète les coordonnées perso vides d'un salarié à partir du texte d'un document. Rien n'est remplacé. */
+  function fillPerso(emp, text, kindHint, cx) {
+    const p = persoOf(emp.perso_enc);
+    const got = extractPerso(text, { first: emp.first_name, last: emp.last_name, kind: kindHint, domains: cx.domains, excludePhones: cx.phones, excludeText: cx.addr, company: cx.company });
+    const set = [];
+    if (got.email && !p.email && !cx.emps.some((o) => o.id !== emp.id && (o.email_pro === got.email || persoOf(o.perso_enc).email === got.email))) { p.email = got.email; set.push('e-mail'); }
+    if (got.phone && !p.phone) { p.phone = got.phone; set.push('téléphone'); }
+    if (got.address && !p.address && !p.city) { p.address = got.address; p.postal_code = got.postal_code; p.city = got.city; set.push('adresse'); }
+    if (set.length) { q.run('UPDATE employees SET perso_enc = ? WHERE id = ?', encrypt(JSON.stringify(p)), emp.id); emp.perso_enc = q.get('SELECT perso_enc FROM employees WHERE id = ?', emp.id).perso_enc; }
+    return set;
+  }
+  /** Pour toute l'entreprise : adresses pro rangées par erreur en « perso » remises en pro, puis coordonnées perso complétées depuis les documents. */
+  async function persoFromDocs(companyId, onlyEmployee = null) {
+    const cx = persoContext(companyId), moved = [], filled = [];
+    for (const e of cx.emps) {
+      if (onlyEmployee && e.id !== onlyEmployee) continue;
+      const p = persoOf(e.perso_enc);
+      if (p.email && isCompanyDomain(domainOf(p.email), cx.domains, cx.company)) {
+        if (!e.email_pro) q.run('UPDATE employees SET email_pro = ? WHERE id = ?', p.email, e.id);
+        delete p.email;
+        q.run('UPDATE employees SET perso_enc = ? WHERE id = ?', Object.keys(p).length ? encrypt(JSON.stringify(p)) : null, e.id);
+        e.perso_enc = q.get('SELECT perso_enc FROM employees WHERE id = ?', e.id).perso_enc;
+        moved.push(empName(e));
+      }
+    }
+    const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key, uploaded_at FROM documents WHERE company_id = ? ${onlyEmployee ? 'AND employee_id = ?' : ''}
+      AND kind IN ('contrat', 'avenant', 'cv', 'autre', 'attestation', 'fiche_poste') ORDER BY uploaded_at DESC`, companyId, ...(onlyEmployee ? [onlyEmployee] : []));
+    // Fiche de renseignements et CV d'abord (les plus sûrs), puis contrats et avenants, du plus récent au plus ancien
+    const hint = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return /embauche|renseignement|fiche/.test(t) && d.kind !== 'fiche_poste' ? 'fiche' : d.kind === 'cv' || /\bcv\b|curriculum/.test(t) ? 'cv' : ['contrat', 'avenant'].includes(d.kind) || /contrat|avenant/.test(t) ? 'contrat' : null; };
+    const rank = { fiche: 0, cv: 1, contrat: 2 };
+    const list = docs.map((d) => ({ ...d, h: hint(d) })).filter((d) => d.h).sort((a, b) => rank[a.h] - rank[b.h]);
+    for (const d of list) {
+      const e = cx.emps.find((x) => x.id === d.employee_id); if (!e) continue;
+      const p = persoOf(e.perso_enc); if (p.email && p.phone && p.address) continue;
+      let text = '';
+      try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf'); } catch { continue; }
+      if (!text) continue;
+      const set = fillPerso(e, text, d.h, cx);
+      if (set.length) filled.push({ employee: empName(e), employee_id: e.id, fields: set, source: d.title });
+    }
+    return { moved, filled };
+  }
+  app.post('/api/employees/perso-depuis-documents', auth, role('admin'), async (req, res, next) => {
+    try {
+      const r = await persoFromDocs(req.user.company_id, req.body?.employee_id ? Number(req.body.employee_id) : null);
+      audit(req, 'employees.perso_documents', { moved: r.moved.length, filled: r.filled.length });
+      res.json(r);
+    } catch (err) { next(err); }
+  });
+  // Au démarrage : pour chaque entreprise, en arrière-plan
+  setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await persoFromDocs(c.id); } catch { /* base fermée */ } }, 9000).unref();
+
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;

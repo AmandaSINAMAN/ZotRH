@@ -4568,6 +4568,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
+      <button type="button" class="ghost" id="persodocbtn" title="Lit les fiches d'embauche, CV et contrats déjà rangés dans le coffre-fort">Coordonnées perso depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table id="emptab">
@@ -4601,6 +4602,22 @@ async function viewEmployees(v) {
     box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';
     box.querySelector('#dosx').addEventListener('click', () => { box.innerHTML = ''; });
     bulkImportPanel(box.querySelector('#dospanel'));
+  });
+  $('#persodocbtn')?.addEventListener('click', async (ev) => {
+    const b = ev.currentTarget; b.disabled = true; const t = b.textContent; b.textContent = 'Lecture des documents…';
+    try {
+      const r = await api('POST', '/api/employees/perso-depuis-documents', {});
+      const box = document.createElement('div'); box.className = 'overlay';
+      box.innerHTML = `<div class="card dialog"><h2>Coordonnées personnelles</h2>
+        ${r.moved.length ? `<p class="small"><span class="pill ok">corrigé</span> Adresse professionnelle retirée des coordonnées perso et remise en « pro » : ${r.moved.map(esc).join(', ')}.</p>` : ''}
+        ${r.filled.length ? `<p class="small"><strong>${r.filled.length} fiche(s) complétée(s)</strong> à partir des documents (seules les cases vides sont remplies) :</p>
+          <ul class="small">${r.filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(', ')} <span class="muted">(lu dans « ${esc(f.source)} »)</span></li>`).join('')}</ul>
+          <p class="small muted">Vérifiez-les dans la fiche de chaque salarié : une lecture automatique peut se tromper. Chaque salarié peut aussi corriger les siennes dans « Mes coordonnées ».</p>`
+        : '<p class="small">Aucune nouvelle information trouvée. Seuls les documents avec du texte sont lisibles (pas les scans en image) : fiche de renseignements ou d\'embauche, CV, contrat (« demeurant au… »).</p>'}
+        <div class="row"><button type="button" data-x>Fermer</button></div></div>`;
+      document.body.appendChild(box);
+      box.querySelector('[data-x]').onclick = () => { box.remove(); router(); };
+    } catch (e) { toast(e.message); } finally { b.disabled = false; b.textContent = t; }
   });
   $('#impbtn').addEventListener('click', () => {
     const box = $('#impbox');

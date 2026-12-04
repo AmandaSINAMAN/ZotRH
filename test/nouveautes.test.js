@@ -147,3 +147,50 @@ test('mise à jour des fiches par un tableau à jour : seules les colonnes rempl
   assert.equal(after.weekly_hours, 28, 'les heures absentes du tableau ne sont pas remises à 35');
   assert.equal(after.start_date, '2020-01-06');
 });
+
+test('coordonnées personnelles : lues dans les documents, adresse pro retirée des coordonnées perso', async (t) => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const pdfOf = async (lines) => { const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const p = d.addPage([595, 842]);
+    lines.forEach((l, i) => p.drawText(l, { x: 40, y: 800 - i * 18, size: 10, font: f })); return Buffer.from(await d.save()); };
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@acme.re', password: 'Zt-essai-2026!' });
+  await a('PUT', '/api/company', { address: '5 rue du Port 97420 Le Port' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  const kev = await (await a('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2021-02-01' })).json();
+  const andy = await (await a('POST', '/api/employees', { first_name: 'Andy', last_name: 'Exemple', start_date: '2022-03-01' })).json();
+  // Adresse pro saisie dans la case perso : refusée désormais, et corrigée si elle y est déjà
+  assert.equal((await a('PUT', `/api/employees/${andy.id}/perso`, { email: 'andy.com@acme.re' })).status, 400);
+  // Contrat (« demeurant au… ») pour Léa, CV pour Kévin
+  const contrat = await pdfOf(['CONTRAT DE TRAVAIL A DUREE INDETERMINEE', 'Entre la societe Demo, 5 rue du Port 97420 Le Port, tel 0262 11 22 33,', 'et Mme Lea Hoarau, demeurant au 12 chemin des Lilas, 97411 Saint-Paul, de nationalite francaise.']);
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=contrat&title=Contrat%20CDI`, null, contrat);
+  const cv = await pdfOf(['Kevin PAYET', 'Assistant commercial', '3 impasse Bel Air 97430 Le Tampon', 'Tel : 0693 45 67 89', 'kevin.payet974@gmail.com', 'Experiences : contact rh@acme.re']);
+  await a('POST', `/api/documents/upload?employee_id=${kev.id}&kind=cv&title=CV`, null, cv);
+  const r = await (await a('POST', '/api/employees/perso-depuis-documents', {})).json();
+  const byId = Object.fromEntries(r.filled.map((f) => [f.employee_id, f.fields]));
+  assert.deepEqual(byId[lea.id], ['adresse']);
+  assert.deepEqual(byId[kev.id], ['e-mail', 'téléphone', 'adresse']);
+  const pl = await (await a('GET', `/api/employees/${lea.id}/perso`)).json();
+  assert.equal(pl.address, '12 chemin des Lilas'); assert.equal(pl.postal_code, '97411'); assert.equal(pl.city, 'Saint-Paul');
+  const pk = await (await a('GET', `/api/employees/${kev.id}/perso`)).json();
+  assert.equal(pk.email, 'kevin.payet974@gmail.com'); assert.equal(pk.phone, '0693 45 67 89');
+  // Rien n'est remplacé : un deuxième passage ne change rien
+  assert.equal((await (await a('POST', '/api/employees/perso-depuis-documents', {})).json()).filled.length, 0);
+});
+
+test('adresse pro rangée par erreur dans les coordonnées perso : remise en pro', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db).listen(0); t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`; let cookie = '';
+  const a = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
+  await a('POST', '/api/signup', { companyName: 'Acmeplus Réunion', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'gerante@gmail.com', password: 'Zt-essai-2026!' });
+  const andy = await (await a('POST', '/api/employees', { first_name: 'Andy', last_name: 'Exemple', start_date: '2022-03-01' })).json();
+  const { encrypt } = require('../src/lib/secret');
+  db.prepare('UPDATE employees SET perso_enc = ? WHERE id = ?').run(encrypt(JSON.stringify({ email: 'andy.communication@acmeplus.re', city: 'Saint-Denis' })), andy.id);
+  const r = await (await a('POST', '/api/employees/perso-depuis-documents', {})).json();
+  assert.deepEqual(r.moved, ['Andy EXEMPLE']);
+  const p = await (await a('GET', `/api/employees/${andy.id}/perso`)).json();
+  assert.equal(p.email, undefined); assert.equal(p.city, 'Saint-Denis');
+  assert.equal((await (await a('GET', '/api/employees')).json()).find((x) => x.id === andy.id).email_pro, 'andy.communication@acmeplus.re');
+  assert.equal((await a('PUT', `/api/employees/${andy.id}/perso`, { email: 'andy@acmeplus.re' })).status, 400);
+  assert.equal((await a('PUT', `/api/employees/${andy.id}/perso`, { email: 'andy974@gmail.com' })).status, 200);
+});

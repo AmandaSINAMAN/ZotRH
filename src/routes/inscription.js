@@ -10,6 +10,7 @@
 const PERSO = ['email', 'phone', 'address', 'postal_code', 'city', 'emergency_name', 'emergency_phone', 'emergency_relation'];
 const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
 const nameKey = (f, l) => `${norm(f)} ${norm(l)}`.split(' ').filter(Boolean).sort().join(' ');
+const { companyDomains, isCompanyDomain, domainOf } = require('../lib/persoextract');
 const isMail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || ''));
 const isPhone = (v) => /^[+0-9 .()-]{6,20}$/.test(String(v || '')) && (String(v).match(/\d/g) || []).length >= 6;
 
@@ -49,6 +50,13 @@ function register(app, ctx) {
     q.run('UPDATE employees SET perso_enc = ?, personal_contact = ? WHERE id = ?', encrypt(JSON.stringify(p)), rest || null, e.id);
   }
   const filled = (p) => ['email', 'phone', 'address', 'city'].filter((k) => p[k]).length;
+  /** Une adresse au nom de domaine de l'entreprise est professionnelle : elle va dans les coordonnées pro. */
+  const notPro = (companyId, p) => {
+    if (!p.email) return;
+    const doms = companyDomains([...q.all('SELECT email_pro FROM employees WHERE company_id = ?', companyId).map((e) => e.email_pro),
+      ...q.all('SELECT u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.company_id = ?', companyId).map((u) => u.email)]);
+    if (isCompanyDomain(domainOf(p.email), doms, q.get('SELECT name FROM companies WHERE id = ?', companyId)?.name)) throw bad(`${p.email} est une adresse professionnelle (@${domainOf(p.email)}) : indiquez-la dans les coordonnées pro, et mettez ici une adresse personnelle`);
+  };
   const origin = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
 
   // ---------- Coordonnées personnelles ----------
@@ -63,6 +71,7 @@ function register(app, ctx) {
     const e = q.get('SELECT id, perso_enc FROM employees WHERE id = ? AND company_id = ?', req.user.employee_id, req.user.company_id);
     if (!e) throw new HttpError(404, 'Fiche introuvable');
     const p = cleanPerso(req.body || {}, persoOf(e.perso_enc));
+    if ((req.body || {}).email) notPro(req.user.company_id, p);
     q.run('UPDATE employees SET perso_enc = ? WHERE id = ?', Object.keys(p).length ? encrypt(JSON.stringify(p)) : null, e.id);
     audit(req, 'employee.perso_self', { employee_id: e.id });
     res.json({ ok: true });
@@ -76,6 +85,7 @@ function register(app, ctx) {
     const e = q.get('SELECT id, perso_enc FROM employees WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     if (!e) throw new HttpError(404, 'Salarié introuvable');
     const p = cleanPerso(req.body || {}, persoOf(e.perso_enc));
+    if ((req.body || {}).email) notPro(req.user.company_id, p);
     q.run('UPDATE employees SET perso_enc = ? WHERE id = ?', Object.keys(p).length ? encrypt(JSON.stringify(p)) : null, e.id);
     audit(req, 'employee.perso', { employee_id: e.id });
     res.json({ ok: true });
