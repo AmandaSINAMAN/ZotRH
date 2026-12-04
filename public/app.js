@@ -4118,8 +4118,10 @@ async function entretiensRules(box, reload) {
 async function bulkImportPanel(box, onDone) {
   const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
   const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
+  const entFolders = await api('GET', '/api/docs-entreprise').then((x) => x.folders || []).catch(() => []);
   box.innerHTML = `<div class="dropzone" id="bdz"><strong>Glissez ici les dossiers de vos salariés</strong> <small class="muted">ou utilisez les boutons</small>
-      <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.</p>
+      <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.
+        Les documents de l'entreprise (livret d'accueil, chartes, règlement intérieur, DUERP, plan de formation, organigramme, DSN, URSSAF…) sont reconnus et rangés dans « Documents de l'entreprise ». Un dossier nommé « Direction » ou « Confidentiel » reste réservé aux administrateurs.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
       <label class="ghost-file"><input type="file" id="bfiles" multiple hidden><span class="btnlike ghost">Choisir des fichiers (ou un ZIP)</span></label></div></div>
     <div id="bprog"></div><div id="bres"></div>
@@ -4130,7 +4132,8 @@ async function bulkImportPanel(box, onDone) {
   const results = [];
   let empList = emps;
   const render = () => {
-    const ok = results.filter((r) => r.stored), dup = results.filter((r) => r.duplicate), ko0 = results.filter((r) => !r.stored && !r.duplicate);
+    const ent = results.filter((r) => r.stored && r.company);
+    const ok = results.filter((r) => r.stored && !r.company), dup = results.filter((r) => r.duplicate), ko0 = results.filter((r) => !r.stored && !r.duplicate);
     // Fichiers d'une même personne sans fiche (stagiaire, ancien salarié…) : regroupés par dossier
     const groups = new Map();
     for (const r of ko0.filter((x) => x.person)) {
@@ -4140,7 +4143,7 @@ async function bulkImportPanel(box, onDone) {
     }
     const ko = ko0.filter((r) => !r.person);
     const gl = [...groups.values()];
-    box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span><span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
+    box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span>${ent.length ? `<span class="pill ok">${ent.length} document(s) de l'entreprise</span>` : ''}<span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
       ${gl.length ? `<h3>Personnes sans fiche (${gl.length})</h3><p class="small muted">Stagiaires, anciens salariés… : ZotRH a reconnu un dossier au nom d'une personne qui n'a pas encore de fiche. Créez-la (elle n'entre pas dans l'effectif si elle est partie, et les stagiaires n'y comptent jamais), ou rattachez à une fiche existante : tous ses fichiers sont rangés d'un coup, avec leurs sous-dossiers.</p>
         ${gl.map((g, gi) => `<div class="card imp-person"><div class="row" style="justify-content:space-between"><div><strong>${esc(g.name)}</strong> <span class="pill">${g.files.length} fichier(s)</span><small class="muted" style="display:block">${esc(g.key)}</small></div></div>
           <form class="grid ipf" data-g="${gi}"><label>Prénom<input name="first_name" value="${esc(g.first || '')}" required></label><label>Nom<input name="last_name" value="${esc(g.last || '')}" required></label>
@@ -4150,13 +4153,15 @@ async function bulkImportPanel(box, onDone) {
           <div class="row small" style="margin-top:6px">ou rattacher à <select data-gemp="${gi}" style="width:auto"><option value="">— fiche existante —</option>${empList.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('')}</select><button type="button" class="ghost small" data-ggo="${gi}">Ranger ses ${g.files.length} fichiers</button></div>
           ${g.files.some((r) => !r.file) ? '<p class="small muted">Fichiers lus dans un ZIP : après avoir créé la fiche, importez de nouveau le ZIP, ils seront reconnus automatiquement.</p>' : ''}</div>`).join('')}` : ''}
       ${ko.length ? `<h3>À rattacher</h3>${ko.map((r) => `<div class="absent"><span>${esc(r.path || r.filename)}<small class="muted" style="display:block">${esc(r.reason || '')}</small></span>
-        ${r.zipped && !r.file ? '<small class="muted">dans un ZIP : renommez le dossier comme la fiche du salarié, ou importez le fichier seul</small>' : ''}${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié —</option>${opts}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
+        ${r.zipped && !r.file ? '<small class="muted">dans un ZIP : renommez le dossier comme la fiche du salarié, ou importez le fichier seul</small>' : ''}${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié ou dossier de l'entreprise —</option><optgroup label="Salariés">${opts}</optgroup>${entFolders.length ? `<optgroup label="Documents de l'entreprise">${entFolders.map((f) => `<option value="ent:${esc(f.path)}">${esc(f.path.replace(/\//g, ' › '))} (${f.visibility === 'all' ? 'tous les salariés' : f.visibility === 'staff' ? 'responsables' : 'administrateurs'})</option>`).join('')}</optgroup>` : ''}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
+      ${ent.length ? `<h3>Documents de l'entreprise (${ent.length})</h3><p class="small muted">Reconnus comme documents de l'entreprise (pas d'un salarié) et rangés dans <a href="#/documents-entreprise">Documents de l'entreprise</a>. Vous pouvez y changer qui peut les voir, dossier par dossier.</p>
+        <div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Dossier</th><th>Visible par</th></tr></thead><tbody>${ent.map((r) => `<tr><td>${esc(r.filename)}</td><td>${esc(String(r.folder || '').replace(/\//g, ' › '))}</td><td>${r.visibility === 'all' ? '<span class="pill ok">tous les salariés</span>' : r.visibility === 'staff' ? '<span class="pill">responsables et administrateurs</span>' : '<span class="pill warn">administrateurs uniquement</span>'}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <details ${ok.length < 40 ? 'open' : ''}><summary><strong>Rangés</strong></summary><div class="table-wrap"><table><thead><tr><th>Fichier</th><th>Salarié</th><th>Type</th><th>Dossier</th><th>Fiche complétée</th></tr></thead><tbody>
       ${ok.map((r) => `<tr><td>${esc(r.filename)}</td><td>${esc(r.employee)}<small class="muted" style="display:block">${esc(r.method || '')}</small></td><td>${esc(KINDS[r.kind] || r.kind)}</td><td>${esc(r.folder || '—')}</td><td>${(r.filled || []).map((f) => `<small style="display:block">${esc(f)}</small>`).join('') || '—'}</td></tr>`).join('')}</tbody></table></div></details>`;
     box.querySelectorAll('[data-bgo]').forEach((b) => b.addEventListener('click', async () => {
       const r = results[Number(b.dataset.bgo)], emp = box.querySelector(`[data-bemp="${b.dataset.bgo}"]`).value;
-      if (!emp) { toast('Choisissez le salarié'); return; }
-      Object.assign(r, await send(r.file, r.path, emp)); render();
+      if (!emp) { toast('Choisissez le salarié ou le dossier'); return; }
+      Object.assign(r, emp.startsWith('ent:') ? await send(r.file, r.path, null, undefined, emp.slice(4)) : await send(r.file, r.path, emp)); render();
     }));
     const rangeGroup = async (g, empId) => {
       const files = g.files.filter((r) => r.file);
@@ -4178,8 +4183,8 @@ async function bulkImportPanel(box, onDone) {
     }));
   };
   const batch = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} ${Math.random().toString(36).slice(2, 6)}`;
-  const send = async (f, path, empId, depth) => {
-    const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId); if (depth !== undefined) qs.set('depth', depth);
+  const send = async (f, path, empId, depth, companyFolder) => {
+    const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId); if (depth !== undefined) qs.set('depth', depth); if (companyFolder) qs.set('company_folder', companyFolder);
     try {
       // Coupure réseau ou serveur occupé : jusqu'à 3 nouvelles tentatives avant de signaler le fichier
       for (let attempt = 0; ; attempt++) {

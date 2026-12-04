@@ -291,3 +291,32 @@ test('matériel : le salarié demande sa fiche de remise et la signe dans son co
   const d = (docs.documents || docs).find((x) => x.id === id);
   assert.equal(d.action, 'sign'); assert.equal(d.folder, 'Matériel');
 });
+
+test('import en lot : documents de l\'entreprise reconnus et rangés, confidentiels réservés aux administrateurs', async (t) => {
+  const client = setup(t); const a = client(), s = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const e = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/employees/${e.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await s('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  const pdf = (n) => Buffer.from(`%PDF-1.4\n% document fictif ${n}\n%%EOF\n`);
+  const imp = async (filename, path, extra = '') => (await a('POST', `/api/import/fichier?filename=${encodeURIComponent(filename)}&path=${encodeURIComponent(path)}&batch=t${extra}`, null, pdf(filename))).json();
+  const liv = await imp('Livret_accueil_salaries_DEMO_v2.pdf', 'RH/Livret_accueil_salaries_DEMO_v2.pdf');
+  assert.equal(liv.stored, true); assert.equal(liv.company, true); assert.equal(liv.folder, "Vie de l'entreprise/Livret d'accueil"); assert.equal(liv.visibility, 'all');
+  const cha = await imp('Charte_IA_DEMO_Annexe1_v7.pdf', 'Charte_IA_DEMO_Annexe1_v7.pdf');
+  assert.equal(cha.folder, "Vie de l'entreprise/Chartes et politiques internes");
+  const dir = await imp('Bilan 2025.pdf', 'Direction/Bilan 2025.pdf');
+  assert.equal(dir.folder, 'Juridique et assurances'); assert.equal(dir.visibility, 'admin');
+  const conf = await imp('Note stratégie.pdf', 'Direction/Note stratégie.pdf');
+  assert.equal(conf.folder, 'Direction (confidentiel)'); assert.equal(conf.visibility, 'admin');
+  // Document signé d'une personne inconnue : jamais exposé à tous, reste à rattacher
+  const signee = await imp('Charte informatique signée.pdf', 'Charte informatique signée.pdf');
+  assert.equal(signee.stored, false); assert.match(signee.reason, /non reconnu/);
+  // Rangement manuel dans un dossier de l'entreprise
+  const man = await imp('Divers.pdf', 'Divers.pdf', `&company_folder=${encodeURIComponent('Notes de service')}`);
+  assert.equal(man.stored, true); assert.equal(man.folder, 'Notes de service');
+  // Doublon exact
+  assert.equal((await imp('Livret_accueil_salaries_DEMO_v2.pdf', 'Autre/Livret_accueil_salaries_DEMO_v2.pdf')).duplicate, true);
+  // La salariée voit le livret et la charte, pas les documents de direction
+  const seen = (await (await s('GET', '/api/docs-entreprise')).json()).docs.map((d) => d.title).sort();
+  assert.deepEqual(seen, ['Charte_IA_DEMO_Annexe1_v7', 'Divers', 'Livret_accueil_salaries_DEMO_v2']);
+});

@@ -20,6 +20,10 @@ const DEFAULTS = [
   { path: 'Représentants du personnel (CSE)', visibility: 'all' },
   { path: 'Représentants du personnel (CSE)/Procès-verbaux', visibility: 'all' },
   { path: 'Représentants du personnel (CSE)/Élections', visibility: 'all' },
+  { path: 'Vie de l\'entreprise', visibility: 'all' },
+  { path: 'Vie de l\'entreprise/Livret d\'accueil', visibility: 'all' },
+  { path: 'Vie de l\'entreprise/Chartes et politiques internes', visibility: 'all' },
+  { path: 'Vie de l\'entreprise/Organigramme', visibility: 'all' },
   { path: 'Santé et sécurité', visibility: 'staff' },
   { path: 'Formation', visibility: 'staff' },
   { path: 'Formation/Plan de développement des compétences', visibility: 'staff' },
@@ -29,7 +33,60 @@ const DEFAULTS = [
   { path: 'Social et paie/Retraite, prévoyance, mutuelle', visibility: 'admin' },
   { path: 'Contrôles et contentieux', visibility: 'admin' },
   { path: 'Juridique et assurances', visibility: 'admin' },
+  { path: 'Direction (confidentiel)', visibility: 'admin' },
 ];
+
+/**
+ * Document de l'entreprise reconnu à son nom (ou à son dossier d'origine) : dossier où le ranger.
+ * Les documents confidentiels (paie, contrôle, juridique, direction) vont dans des dossiers réservés aux administrateurs.
+ */
+const RULES = [
+  [/\b(dsn|declaration sociale nominative|accuse de reception dsn|crm dsn)\b/, 'Social et paie/DSN et accusés de réception'],
+  [/urssaf|attestation de vigilance|bordereau de cotisations|attestation de regularite/, 'Social et paie/URSSAF et attestations'],
+  [/retraite complementaire|prevoyance|contrat (de )?mutuelle|agirc|arrco|klesia|humanis|malakoff/, 'Social et paie/Retraite, prévoyance, mutuelle'],
+  [/controle urssaf|inspection du travail.{0,20}(courrier|mise en demeure)|prud.?hom|contentieux|mise en demeure|redressement/, 'Contrôles et contentieux'],
+  [/\b(kbis|statuts|assurance|responsabilite civile|bail|pv d.?assemblee|ag ordinaire|bilan|liasse|comptes annuels)\b/, 'Juridique et assurances'],
+  [/\bduerp\b|document unique|evaluation des risques/, 'Obligations légales/Document unique (DUERP)'],
+  [/reglement interieur/, 'Obligations légales/Règlement intérieur'],
+  [/affichage obligatoire|affichages obligatoires/, 'Obligations légales/Affichages obligatoires'],
+  [/convention collective|accord d.?entreprise|\bidcc\b|accord collectif|\bnao\b|accord (de )?(teletravail|interessement|participation)/, 'Obligations légales/Convention collective et accords'],
+  [/\bcse\b.{0,40}(pv|proces.verbal|compte rendu|reunion)|(\bpv\b|proces.verbal|compte rendu).{0,40}\bcse\b/, 'Représentants du personnel (CSE)/Procès-verbaux'],
+  [/elections? (professionnelles?|du cse)|protocole d.?accord preelectoral/, 'Représentants du personnel (CSE)/Élections'],
+  [/plan (de )?developpement (des )?competences|plan de formation/, 'Formation/Plan de développement des compétences'],
+  [/livret (d.?)?accueil|guide (d.?)?accueil|welcome/, 'Vie de l\'entreprise/Livret d\'accueil'],
+  [/\bcharte\b|politique (interne|rgpd|de confidentialite|informatique)|code de (conduite|deontologie|bonne conduite)/, 'Vie de l\'entreprise/Chartes et politiques internes'],
+  [/organigramme/, 'Vie de l\'entreprise/Organigramme'],
+  [/note de service|note d.?information|note interne/, 'Notes de service'],
+  [/consignes? (de securite|incendie)|plan d.?evacuation|registre (de securite|des accidents)|\bsst\b.{0,20}liste/, 'Santé et sécurité'],
+];
+const nrm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ');
+/** Dossier des documents de l'entreprise pour ce nom de fichier et ce chemin, ou null. */
+function folderFor(filename, relPath, text = '') {
+  const name = nrm(`${relPath || ''} ${filename || ''}`);
+  for (const [re, folder] of RULES) if (re.test(name)) return folder;
+  // Titre lu en tête du document (première page)
+  const head = nrm(String(text).slice(0, 400));
+  for (const [re, folder] of RULES.filter(([, f]) => /DUERP|Règlement|Convention|Livret|Chartes|Plan de dév/.test(f))) if (re.test(head)) return folder;
+  // Dossier d'origine « Direction », « Confidentiel », « Administratif »… : réservé aux administrateurs
+  if (/\b(direction|confidentiel|reserve admin|administrateurs?)\b/.test(nrm(relPath))) return 'Direction (confidentiel)';
+  return null;
+}
+
+/** Range un fichier dans les documents de l'entreprise (doublon exact ignoré). */
+function storeFile({ q, vaultPath, encryptBuffer, token }, companyId, folder, filename, buf, userId) {
+  const ext = kindOf(buf, filename);
+  if (!ext) return { stored: false, reason: 'Format non accepté dans les documents de l\'entreprise (PDF, Word, Excel, PowerPoint, photo)' };
+  const hash = crypto.createHash('sha256').update(buf).digest('hex');
+  const dup = q.get('SELECT id, folder, title FROM company_docs WHERE company_id = ? AND sha256 = ?', companyId, hash);
+  if (dup) return { stored: false, duplicate: true, folder: dup.folder, reason: `Déjà dans les documents de l'entreprise (« ${dup.title} », ${dup.folder})` };
+  const title = String(filename || 'Document').normalize('NFC').replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 160) || 'Document';
+  const key = `${companyId}/ent-${token()}.bin`;
+  fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
+  fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
+  const r = q.run('INSERT INTO company_docs (company_id, folder, title, ext, storage_key, size_bytes, sha256, uploaded_by) VALUES (?,?,?,?,?,?,?,?)',
+    companyId, cleanPath(folder), title, ext, key, buf.length, hash, userId || null);
+  return { stored: true, id: Number(r.lastInsertRowid), title, folder: cleanPath(folder) };
+}
 const DEF = Object.fromEntries(DEFAULTS.map((d) => [d.path, d]));
 
 const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -159,4 +216,14 @@ function register(app, ctx) {
   });
 }
 
-module.exports = { register, DEFAULTS, LEVELS };
+/** Niveau d'accès par défaut d'un dossier (le sien, sinon celui de son parent). */
+function defaultVisibility(folder, q, companyId) {
+  for (let p = folder; p; p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') {
+    const own = q && q.get('SELECT visibility FROM company_doc_folders WHERE company_id = ? AND path = ?', companyId, p);
+    if (own) return own.visibility;
+    if (DEF[p]) return DEF[p].visibility;
+  }
+  return 'admin';
+}
+
+module.exports = { register, DEFAULTS, LEVELS, folderFor, storeFile, defaultVisibility };

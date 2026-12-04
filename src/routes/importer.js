@@ -51,7 +51,8 @@ function toDate(v) {
   return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
 }
 const { splitFull: splitName, capFirst } = require('../lib/noms');
-const { decryptBuffer, encrypt, decrypt } = require('../lib/secret');
+const { decryptBuffer, encryptBuffer, token, encrypt, decrypt } = require('../lib/secret');
+const DocEnt = require('./docentreprise');
 const { extractPerso, companyDomains, isCompanyDomain, domainOf } = require('../lib/persoextract');
 
 // Mois d'un bulletin de paie, lu dans le nom du fichier ou du dossier, puis dans le texte du bulletin
@@ -517,9 +518,21 @@ function register(app, ctx) {
         if (depth < 0 && opts.depth !== undefined && opts.depth !== '' && Number(opts.depth) >= -1) depth = Math.min(dirs.length - 1, Number(opts.depth));
         if (depth < 0 && opts.depth === undefined) depth = dirs.length - 1; // fichier rangé seul : pas de dossiers de classement repris
       }
-      for (let i = dirs.length - 1; !found && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
+      for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
-      if (!found) found = matchEmployee(emps, clean);
+      if (!found && !opts.company_folder) found = matchEmployee(emps, clean);
+      // Document de l'entreprise (livret d'accueil, charte, règlement, plan de formation, DSN…) : rangé dans « Documents de l'entreprise »
+      if (!found) {
+        // Prudence : un document signé ou rangé dans le dossier d'une personne reste personnel (jamais exposé à tous)
+        const personal = !opts.company_folder && (personDir(dirs) || /\bsigne|\bnom du salarie|\bpour (m|mme|monsieur|madame)\b/.test(key(filename)));
+        const companyFolder = opts.company_folder || (personal ? null : DocEnt.folderFor(filename, dirs.join('/'), mime === 'application/pdf' ? await textOf(buf, mime) : ''));
+        if (companyFolder) {
+          let r;
+          try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, companyFolder, filename, buf, req.user.id); } catch { r = { stored: false, reason: 'Rangement impossible dans les documents de l\'entreprise' }; }
+          if (r.stored) audit(req, 'import.document_entreprise', { id: r.id, folder: r.folder });
+          return { ...r, reason: r.stored ? `Documents de l'entreprise › ${r.folder}` : r.reason, filename, path: relPath, company: true, folder: r.folder || companyFolder, visibility: DocEnt.defaultVisibility(r.folder || companyFolder, q, req.user.company_id), document_id: undefined, company_doc_id: r.id };
+        }
+      }
       if (!found) {
         // Dossier qui ressemble à une personne (« Quentin HIVANOHE ») : proposé pour créer la fiche (stagiaire, ancien salarié…)
         const g = personDir(dirs);
@@ -1028,7 +1041,7 @@ function register(app, ctx) {
       const filename = String(req.query.filename || '').normalize('NFC').slice(0, 250) || 'document';
       const relPath = String(req.query.path || '').normalize('NFC').replace(/\\/g, '/').slice(0, 1000);
       const batch = String(req.query.batch || '').slice(0, 40) || new Date().toISOString().slice(0, 16);
-      const opts = { employee_id: req.query.employee_id, kind: req.query.kind, depth: req.query.depth };
+      const opts = { employee_id: req.query.employee_id, kind: req.query.kind, depth: req.query.depth, company_folder: typeof req.query.company_folder === 'string' && req.query.company_folder.trim() ? req.query.company_folder.trim().slice(0, 200) : undefined };
       // Archive ZIP : chaque fichier est traité comme s'il était dans un dossier
       if (buf[0] === 0x50 && buf[1] === 0x4b && /\.zip$/i.test(filename)) {
         let zip; try { zip = await JSZip.loadAsync(buf, { decodeFileName: zipName }); } catch { throw bad('Archive ZIP illisible'); }
