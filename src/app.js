@@ -570,7 +570,7 @@ function createApp(db, opts = {}) {
     const { iban_enc, dsn_identity_enc, registre_enc, perso_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
-    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.pas_rate; delete out.cp_ref_gross_cents; }
+    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.base_salary_src; delete out.pas_rate; delete out.cp_ref_gross_cents; }
     return out;
   }
 
@@ -707,6 +707,7 @@ function createApp(db, opts = {}) {
     e.ebulletin_optout ? 1 : 0, checkManager(req, e.manager_id, cur.id), e.phone_pro || null, e.email_pro || null,
     'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
+    if ((e.base_salary_cents ?? null) !== (cur.base_salary_cents ?? null)) q.run('UPDATE employees SET base_salary_src = NULL WHERE id = ?', cur.id); // saisi à la main
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
     q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,
       e.cp_ref_days === '' || e.cp_ref_days == null ? null : Number(e.cp_ref_days), cur.id);

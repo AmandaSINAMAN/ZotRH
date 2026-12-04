@@ -583,7 +583,7 @@ function register(app, ctx) {
       const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
       q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
-      if (text) filled.push(...fillFiche(q.get('SELECT * FROM employees WHERE id = ?', emp.id), kind, text, low));
+      if (text) { const sd = q.get('SELECT id, title, sha256 FROM documents WHERE id = ?', id); filled.push(...fillFiche(q.get('SELECT * FROM employees WHERE id = ?', emp.id), kind, text, low, { id, title: sd?.title, sha: sd?.sha256 })); }
       // Coordonnées personnelles vides : complétées depuis une fiche d'embauche, un CV ou un contrat
       if (text && PERSO_SRC.test(`${low} ${kind}`.replace('fiche_poste', ''))) {
         try {
@@ -889,12 +889,18 @@ function register(app, ctx) {
   // ---------- Fiche salarié complétée depuis les documents : brut de base, IBAN ----------
   const companyIbans = (companyId) => { try { const c = q.get('SELECT iban_enc FROM companies WHERE id = ?', companyId); return c?.iban_enc ? [decrypt(c.iban_enc)] : []; } catch { return []; } };
   /** Remplit le brut de base et l'IBAN s'ils sont vides. L'IBAN lu est marqué « à confirmer » avant tout virement. */
-  function fillFiche(emp, kind, text, low = '') {
+  /** Même fichier dans le coffre-fort de plusieurs salariés (note, grille, modèle) : ce n'est pas un document personnel. */
+  const sharedDoc = (companyId, sha) => Boolean(sha) && (q.get('SELECT COUNT(DISTINCT employee_id) AS n FROM documents WHERE company_id = ? AND sha256 = ?', companyId, sha)?.n || 0) > 1;
+  const setGross = (emp, g, src) => {
+    q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', Math.round(g * 100), JSON.stringify(src || {}), emp.id);
+    emp.base_salary_cents = Math.round(g * 100);
+  };
+  function fillFiche(emp, kind, text, low = '', src = null) {
     const out = [];
     if (!emp || !text) return out;
-    if (emp.base_salary_cents == null && ['bulletin', 'contrat', 'avenant'].includes(kind)) {
+    if (emp.base_salary_cents == null && ['bulletin', 'contrat', 'avenant'].includes(kind) && !(src && sharedDoc(emp.company_id, src.sha))) {
       const g = grossFrom(text, kind);
-      if (g) { q.run('UPDATE employees SET base_salary_cents = ? WHERE id = ?', Math.round(g * 100), emp.id); emp.base_salary_cents = Math.round(g * 100); out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut (lu dans le document, à vérifier)`); }
+      if (g) { setGross(emp, g, { doc_id: src?.id || null, title: src?.title || null, how: 'lecture' }); out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut (lu dans le document, à vérifier)`); }
     }
     if (!emp.iban_enc && (kind === 'rib' || /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(low))) {
       const iban = ibanFrom(text, companyIbans(emp.company_id));
@@ -913,7 +919,7 @@ function register(app, ctx) {
   async function ficheFromDocs(companyId) {
     const filled = [];
     const add = (e, fields, source) => { if (fields.length) filled.push({ employee: empName(e), employee_id: e.id, fields, source }); };
-    const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key, period, uploaded_at FROM documents WHERE company_id = ?
+    const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key, period, uploaded_at, sha256 FROM documents WHERE company_id = ?
       ORDER BY CASE kind WHEN 'bulletin' THEN 0 WHEN 'avenant' THEN 1 WHEN 'contrat' THEN 2 ELSE 3 END, COALESCE(period, '') DESC, uploaded_at DESC`, companyId);
     for (const e of q.all('SELECT * FROM employees WHERE company_id = ?', companyId)) {
       const mine = docs.filter((d) => d.employee_id === e.id);
@@ -927,7 +933,7 @@ function register(app, ctx) {
         const low = key(`${d.title} ${d.original_name || ''}`);
         const f = [];
         if (['medecine', 'mutuelle', 'droit_image'].includes(k)) f.push(...(await fillFromDocument(n.x, k, buf, low)).filter((x) => !/date à compléter/.test(x)));
-        if (['bulletin', 'contrat', 'avenant', 'rib'].includes(k)) { const text = await textOf(buf, 'application/pdf'); f.push(...fillFiche(n.x, k, text, low)); }
+        if (['bulletin', 'contrat', 'avenant', 'rib'].includes(k)) { const text = await textOf(buf, 'application/pdf'); f.push(...fillFiche(n.x, k, text, low, { id: d.id, title: d.title, sha: d.sha256 })); }
         add(e, f, d.title);
       }
     }
@@ -975,6 +981,10 @@ function register(app, ctx) {
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
       if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB dans le coffre-fort. Demandez un RIB au salarié et importez-le (ZotRH lira l\'IBAN), ou saisissez-le dans la fiche.'));
       else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document : confirmez-le auprès du salarié (de vive voix) avant le prochain virement, puis cochez « IBAN vérifié » dans la fiche.' });
+      if (e.base_salary_cents != null && e.base_salary_src) {
+        let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
+        items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
+      }
       if (e.base_salary_cents == null) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
       if (!e.ebulletin_optout && !e.ebulletin_info_at) {
         const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
@@ -988,6 +998,59 @@ function register(app, ctx) {
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json(await todoFiches(req.user.company_id)); } catch (err) { next(err); }
   });
+  // ---------- Contrôle des salaires de base ----------
+  // Compare le salaire de la fiche au bulletin le plus récent du salarié (lecture stricte : base × taux = montant),
+  // signale un salaire identique chez plusieurs salariés et un salaire lu dans un document commun à plusieurs salariés.
+  async function salaryCheck(companyId) {
+    const emps = q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 ORDER BY last_name, first_name", companyId);
+    const same = new Map(); for (const e of emps) if (e.base_salary_cents != null) same.set(e.base_salary_cents, (same.get(e.base_salary_cents) || 0) + 1);
+    const rows = [];
+    for (const e of emps) {
+      let src = null; try { src = e.base_salary_src ? JSON.parse(e.base_salary_src) : null; } catch { src = null; }
+      const slips = q.all("SELECT id, title, period, mime, storage_key, sha256 FROM documents WHERE employee_id = ? AND kind = 'bulletin' ORDER BY COALESCE(period, '') DESC, uploaded_at DESC LIMIT 6", e.id);
+      let read = null;
+      for (const d of slips) {
+        if (d.mime && d.mime !== 'application/pdf') continue;
+        if (sharedDoc(companyId, d.sha256)) continue;
+        let text = ''; try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'); } catch { continue; }
+        const g = grossFrom(text, 'bulletin');
+        if (g) { read = { value_cents: Math.round(g * 100), doc: { id: d.id, title: d.title, period: d.period } }; break; }
+        if (!read) read = { value_cents: null, doc: { id: d.id, title: d.title, period: d.period } };
+      }
+      const srcShared = src?.doc_id ? sharedDoc(companyId, q.get('SELECT sha256 FROM documents WHERE id = ?', src.doc_id)?.sha256) : false;
+      const flags = [];
+      if (e.base_salary_cents != null && (same.get(e.base_salary_cents) || 0) >= 3) flags.push('identique');
+      if (srcShared) flags.push('document_commun');
+      if (e.base_salary_cents != null && read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) > 100) flags.push('different');
+      if (src) flags.push('automatique');
+      rows.push({ employee_id: e.id, employee: empName(e), current_cents: e.base_salary_cents, src, read, flags, same_count: e.base_salary_cents != null ? same.get(e.base_salary_cents) : 0 });
+    }
+    return { rows, suspects: rows.filter((r) => r.flags.some((f) => ['identique', 'document_commun', 'different'].includes(f))).length };
+  }
+  app.get('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
+    try { res.json(await salaryCheck(req.user.company_id)); } catch (err) { next(err); }
+  });
+  app.post('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
+    try {
+      const b = req.body || {};
+      const ids = (Array.isArray(b.employee_ids) ? b.employee_ids : [b.employee_id]).map(Number).filter(Boolean);
+      let done = 0;
+      for (const id of ids) {
+        const e = ownEmployee(req, id);
+        if (b.action === 'confirm') q.run('UPDATE employees SET base_salary_src = NULL WHERE id = ?', e.id);
+        else if (b.action === 'clear') q.run('UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE id = ?', e.id);
+        else if (b.action === 'set') {
+          const v = Number(String(b.value).replace(/\s/g, '').replace(',', '.'));
+          if (!(v >= 0 && v <= 100000)) throw bad('Montant invalide');
+          q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = NULL WHERE id = ?', Math.round(v * 100), e.id);
+        } else throw bad('Action inconnue');
+        done++;
+      }
+      audit(req, 'salaires.controle', { action: b.action, n: done });
+      res.json({ done });
+    } catch (err) { next(err); }
+  });
+
   // ---------- Lecture des scans par l'IA (option activée par l'administrateur) ----------
   // Pour les documents qu'aucune lecture automatique n'a pu exploiter (scans, photos, mises en page inhabituelles).
   // Seul le document est envoyé, sans le nom du salarié ; seules les cases vides sont remplies, et l'IBAN reste à confirmer.
@@ -1035,7 +1098,7 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
   }
 
   /** Applique ce que l'IA a lu : seulement les cases vides, avec les mêmes garde-fous que la lecture automatique. */
-  function applyAi(emp, x, today) {
+  function applyAi(emp, x, today, src = null) {
     const out = [];
     if (!x) return out;
     const { isValidIban, normalizeIban } = require('../lib/iban');
@@ -1060,16 +1123,16 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
       emp.mutuelle = 'dispense'; emp.mutuelle_proof = emp.mutuelle_proof || proof;
     }
     const g = Number(x.salaire_base_mensuel_brut);
-    if (emp.base_salary_cents == null && ['bulletin_paie', 'contrat_ou_avenant'].includes(t) && Number.isFinite(g) && g >= 400 && g <= 25000) {
-      q.run('UPDATE employees SET base_salary_cents = ? WHERE id = ?', Math.round(g * 100), emp.id); emp.base_salary_cents = Math.round(g * 100);
-      out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut`);
+    if (emp.base_salary_cents == null && ['bulletin_paie', 'contrat_ou_avenant'].includes(t) && Number.isFinite(g) && g >= 400 && g <= 25000 && !(src && sharedDoc(emp.company_id, src.sha))) {
+      setGross(emp, g, { doc_id: src?.id || null, title: src?.title || null, how: 'ia' });
+      out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut (à vérifier)`);
     }
     return out;
   }
 
   /** Documents à faire lire : ceux qui peuvent remplir une case vide et que l'IA n'a pas encore lus. */
   function aiCandidates(companyId) {
-    const docs = q.all(`SELECT d.id, d.employee_id, d.kind, d.title, d.original_name, d.mime, d.storage_key, d.size_bytes FROM documents d
+    const docs = q.all(`SELECT d.id, d.employee_id, d.kind, d.title, d.original_name, d.mime, d.storage_key, d.size_bytes, d.sha256 FROM documents d
       WHERE d.company_id = ? AND NOT EXISTS (SELECT 1 FROM doc_ai_reads r WHERE r.document_id = d.id) ORDER BY COALESCE(d.period, '') DESC, d.uploaded_at DESC`, companyId);
     const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); if (/\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t)) return 'rib'; if (/mutuelle|dispense|complementaire sante/.test(t)) return 'mutuelle'; if (/medecin|visite|aptitude|sante au travail|\bvip\b/.test(t)) return 'medecine'; return d.kind; };
     const out = [];
@@ -1117,7 +1180,7 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
         try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) { errors++; console.error('Lecture IA :', err.status || '', err.message); return; }
         read++;
         const emp = q.get('SELECT * FROM employees WHERE id = ?', d.emp.id);
-        const f = applyAi(emp, x, today);
+        const f = applyAi(emp, x, today, { id: d.id, title: d.title, sha: d.sha256 });
         q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, x?.type_document || null);
         if (f.length) filled.push({ employee: empName(emp), employee_id: emp.id, fields: f, source: d.title });
       };
@@ -1130,6 +1193,29 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
     } catch (err) { next(err); }
   });
 
+  /** Reprise unique : un salaire déjà présent qui figure dans un bulletin, contrat ou avenant du salarié est marqué « à vérifier ». */
+  async function markLegacySalaries(companyId) {
+    const c = q.get('SELECT salary_src_marked FROM companies WHERE id = ?', companyId);
+    if (!c || c.salary_src_marked) return 0;
+    let n = 0;
+    for (const e of q.all('SELECT id, base_salary_cents FROM employees WHERE company_id = ? AND base_salary_cents IS NOT NULL AND base_salary_src IS NULL', companyId)) {
+      const docs = q.all("SELECT id, title, kind, mime, storage_key, sha256 FROM documents WHERE employee_id = ? AND kind IN ('bulletin', 'contrat', 'avenant') ORDER BY uploaded_at DESC LIMIT 12", e.id);
+      for (const d of docs) {
+        if (d.mime && d.mime !== 'application/pdf') continue;
+        let text = ''; try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'); } catch { continue; }
+        const v = e.base_salary_cents / 100;
+        const forms = [v.toFixed(2).replace('.', ','), v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\s/g, ' '), v.toFixed(2)];
+        const flatText = text.replace(/[\s  ]/g, ' ');
+        if (forms.some((f) => flatText.includes(f) || flatText.replace(/(\d) (?=\d{3}\b)/g, '$1').includes(f.replace(/ /g, '')))) {
+          q.run('UPDATE employees SET base_salary_src = ? WHERE id = ?', JSON.stringify({ doc_id: d.id, title: d.title, how: 'lecture', reprise: 1, commun: sharedDoc(companyId, d.sha256) ? 1 : 0 }), e.id);
+          n++; break;
+        }
+      }
+    }
+    q.run('UPDATE companies SET salary_src_marked = 1 WHERE id = ?', companyId);
+    return n;
+  }
+  setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await markLegacySalaries(c.id); } catch { /* base fermée */ } }, 9000).unref();
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await ficheFromDocs(c.id); } catch { /* base fermée */ } }, 15000).unref();
 
   // ---------- Affichage obligatoire complété depuis les documents importés ----------

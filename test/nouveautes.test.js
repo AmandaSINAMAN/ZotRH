@@ -437,3 +437,40 @@ test('lecture des scans par l\'IA : option à activer, cases vides remplies, IBA
   const reg = require('../src/lib/rgpd').registre({ lectureIa: true });
   assert.ok(reg.some((x) => /scannés/.test(x.nom)));
 });
+
+test('salaires : document commun ignoré, lecture stricte du bulletin, contrôle et correction', async (t) => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const pdfOf = async (lines) => { const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const p = d.addPage([595, 842]);
+    lines.forEach((l, i) => p.drawText(l, { x: 40, y: 800 - i * 18, size: 10, font: f })); return Buffer.from(await d.save()); };
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const mk = async (f, l) => (await (await a('POST', '/api/employees', { first_name: f, last_name: l, start_date: '2020-01-06' })).json());
+  const e1 = await mk('Léa', 'Un'), e2 = await mk('Max', 'Deux'), e3 = await mk('Zoé', 'Trois');
+  const up = async (emp, kind, title, buf) => a('POST', `/api/documents/upload?employee_id=${emp}&kind=${kind}&title=${encodeURIComponent(title)}`, null, buf);
+  // Le même document (grille, note) déposé chez les trois : ne doit jamais donner un salaire
+  const grille = await pdfOf(['GRILLE DES SALAIRES', 'Salaire de base 3 989,54']);
+  for (const e of [e1, e2, e3]) await up(e.id, 'bulletin', 'Grille', grille);
+  // Un vrai bulletin pour e1
+  await up(e1.id, 'bulletin', 'Paie mars 2026', await pdfOf(['BULLETIN DE PAIE', 'Salaire de base 151,67 13,8460 2 100,00', 'Total brut 2 150,00']));
+  await a('POST', '/api/employees/completer-depuis-documents', {});
+  let emps = await (await a('GET', '/api/employees')).json();
+  const g = (id) => emps.find((e) => e.id === id);
+  assert.equal(g(e1.id).base_salary_cents, 210000);
+  assert.ok(g(e1.id).base_salary_src, 'origine notée');
+  assert.equal(g(e2.id).base_salary_cents, null); assert.equal(g(e3.id).base_salary_cents, null);
+  // Contrôle : e2 a un salaire faux saisi, e1 lu automatiquement
+  await a('PUT', `/api/employees/${e2.id}`, { ...g(e2.id), base_salary: '9999' });
+  const c = await (await a('GET', '/api/salaires/controle')).json();
+  const row = (id) => c.rows.find((x) => x.employee_id === id);
+  assert.ok(row(e1.id).flags.includes('automatique')); assert.equal(row(e1.id).read.value_cents, 210000);
+  assert.equal(row(e2.id).src, null);
+  // Le todo signale le salaire lu à vérifier
+  const todo = await (await a('GET', '/api/employees/a-completer')).json();
+  assert.ok(todo.employees.find((x) => x.employee_id === e1.id).items.some((i) => i.field === 'gross_check'));
+  // Confirmer, corriger, vider
+  await a('POST', '/api/salaires/controle', { action: 'confirm', employee_id: e1.id });
+  await a('POST', '/api/salaires/controle', { action: 'set', employee_id: e2.id, value: '1 850,50' });
+  await a('POST', '/api/salaires/controle', { action: 'clear', employee_id: e3.id });
+  emps = await (await a('GET', '/api/employees')).json();
+  assert.equal(g(e1.id).base_salary_src, null); assert.equal(g(e2.id).base_salary_cents, 185050);
+});

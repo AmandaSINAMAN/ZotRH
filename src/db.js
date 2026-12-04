@@ -708,6 +708,8 @@ function migrate(db) {
   add('employees', 'benefits', 'TEXT'); // carte essence, véhicule, frais kilométriques…
   add('employees', 'image_rights', 'TEXT'); // 'ok', 'refus', 'a_discuter'
   add('employees', 'exit_date', 'TEXT');
+  add('employees', 'base_salary_src', 'TEXT'); // salaire de base lu dans un document (JSON : document, mode) ; vidé quand l'administrateur le saisit ou le confirme
+  add('companies', 'salary_src_marked', 'INTEGER NOT NULL DEFAULT 0'); // reprise unique : salaires déjà remplis depuis un document marqués « à vérifier »
   add('companies', 'ai_doc_reading', 'INTEGER NOT NULL DEFAULT 0'); // lecture des scans par l'IA (option RGPD, activée par l'administrateur)
   add('employees', 'exit_reason', 'TEXT');
   add('employees', 'exit_notes', 'TEXT');

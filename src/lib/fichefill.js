@@ -28,10 +28,16 @@ function grossFrom(text, kind) {
     const i = low.search(/salaire (de )?base|appointements|salaire mensuel/);
     if (i < 0) return null;
     // Nombres qui suivent l'intitulé, jusqu'à la ligne suivante (mot en lettres)
-    const after = t.slice(i, i + 160).replace(/^[^\d]*/, '');
+    const after = t.slice(i, i + 160).replace(/^[^\d]*/, '').split(/[A-Za-zÀ-ÿ]{4,}/)[0];
     const nums = [...after.matchAll(/\d{1,3}(?:[\s .]\d{3})*(?:[.,]\d{1,4})?/g)].map((m) => ({ raw: m[0], v: amount(m[0]) })).slice(0, 4);
+    // Ligne complète « base × taux = montant » : le montant n'est retenu que si le calcul tombe juste
+    for (let k = 0; k + 2 < nums.length; k++) {
+      const [b, r, m] = nums.slice(k, k + 3);
+      if (b.v > 0 && r.v > 0 && plausible(m.v) && /[.,]\d{2}$/.test(m.raw) && Math.abs(b.v * r.v - m.v) <= Math.max(1, m.v * 0.005)) return m.v;
+    }
+    // Sinon : un seul montant plausible sur la ligne, sans ambiguïté
     const money = nums.filter((x) => /[.,]\d{2}$/.test(x.raw) && plausible(x.v));
-    return money.length ? money[money.length - 1].v : null;
+    return money.length === 1 ? money[0].v : null;
   }
   const re = new RegExp(`(?:remuneration|salaire|appointements)(?: de base)?(?: mensuel(?:le)?)?(?: brut(?:e)?)?(?: mensuel(?:le)?)?(?: forfaitaire)?(?: (?:de|d'un montant de|fixee a|s'eleve a|est fixee a|egale a))?\\s*[:=]?\\s*${NUM}\\s*(?:€|eur|euros)`, 'i');
   const m = re.exec(low);

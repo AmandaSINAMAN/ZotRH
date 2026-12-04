@@ -4682,6 +4682,37 @@ async function coordGrid(box, emps) {
     try { const r = await api('POST', '/api/employees/coordonnees', { rows }); toast(`${r.updated} fiche(s) mise(s) à jour`); DIR = null; box.innerHTML = ''; } catch (e) { toast(e.message); }
   });
 }
+/** Contrôle des salaires de base : fiche ↔ dernier bulletin, salaires identiques, documents communs. */
+async function salaryPanel(box) {
+  box.innerHTML = '<div class="card"><p class="muted">Lecture des derniers bulletins…</p></div>';
+  const r = await api('GET', '/api/salaires/controle');
+  const eur = (c) => (c == null ? '—' : `${num(c / 100)} €`);
+  const FLAG = { identique: ['warn', 'même montant que d\'autres'], document_commun: ['bad', 'lu dans un document commun'], different: ['bad', 'différent du bulletin'], automatique: ['', 'lu automatiquement'] };
+  const auto = r.rows.filter((x) => x.src).map((x) => x.employee_id);
+  box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Contrôler les salaires de base</h2><button type="button" class="ghost small" id="salclose">Fermer</button></div>
+    <p class="small muted">Pour chaque salarié en poste : le salaire de la fiche, et celui lu sur son dernier bulletin (seulement si la ligne « Salaire de base » est complète : heures × taux = montant). ${r.suspects ? `<strong>${r.suspects} salaire(s) à regarder en priorité.</strong>` : ''}</p>
+    ${auto.length ? `<p><button type="button" class="ghost" id="salclear">Vider les ${auto.length} salaire(s) remplis automatiquement</button> <small class="muted">vous les saisirez ensuite à la main, ou avec « Prendre le bulletin »</small></p>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
+    ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}</td>
+      <td class="num">${eur(x.current_cents)}</td>
+      <td class="num">${x.read ? `${x.read.value_cents != null ? eur(x.read.value_cents) : '<span class="muted">illisible</span>'}<small style="display:block"><a href="#" data-salv="${x.read.doc.id}" data-t="${esc(x.read.doc.title)}">${esc(x.read.doc.title)}</a></small>` : '<span class="muted">aucun bulletin</span>'}</td>
+      <td>${x.flags.map((f) => `<span class="pill ${FLAG[f][0]}">${FLAG[f][1]}${f === 'identique' ? ` (${x.same_count})` : ''}</span>`).join(' ') || '<span class="pill ok">cohérent</span>'}</td>
+      <td><form class="row salf" data-id="${x.employee_id}" style="gap:4px;flex-wrap:nowrap"><input name="v" inputmode="decimal" placeholder="montant" style="width:110px" value="${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? num(x.read.value_cents / 100) : ''}"><button class="small">Enregistrer</button>
+        ${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? `<button type="button" class="ghost small" data-saluse="${x.employee_id}" data-v="${x.read.value_cents / 100}">Prendre le bulletin</button>` : ''}
+        ${x.src ? `<button type="button" class="ghost small" data-salok="${x.employee_id}">C'est juste</button>` : ''}
+        ${x.current_cents != null ? `<button type="button" class="ghost small" data-salnull="${x.employee_id}">Vider</button>` : ''}</form></td></tr>`).join('')}
+    </tbody></table></div><p class="small muted">Le net estimé de la page Salariés est recalculé à partir du salaire de la fiche : il sera juste dès que le brut le sera. Sans taux de prélèvement à la source dans la fiche, « avant impôt » et net sont égaux.</p></div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const act = async (body) => { await api('POST', '/api/salaires/controle', body); toast('Enregistré'); await router(); if ($('#impbox')) salaryPanel($('#impbox')); };
+  $('#salclose').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#salclear')?.addEventListener('click', () => { if (confirm(`Vider les ${auto.length} salaire(s) remplis automatiquement ? Les salaires saisis à la main ne sont pas touchés.`)) act({ action: 'clear', employee_ids: auto }); });
+  box.querySelectorAll('[data-salv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.salv}/file`, a.dataset.t); }));
+  box.querySelectorAll('.salf').forEach((f) => f.addEventListener('submit', (ev) => { ev.preventDefault(); const v = f.v.value.trim(); if (!v) return toast('Indiquez un montant'); act({ action: 'set', employee_id: Number(f.dataset.id), value: v }); }));
+  box.querySelectorAll('[data-saluse]').forEach((b) => b.addEventListener('click', () => act({ action: 'set', employee_id: Number(b.dataset.saluse), value: b.dataset.v })));
+  box.querySelectorAll('[data-salok]').forEach((b) => b.addEventListener('click', () => act({ action: 'confirm', employee_id: Number(b.dataset.salok) })));
+  box.querySelectorAll('[data-salnull]').forEach((b) => b.addEventListener('click', () => { if (confirm('Vider le salaire de base de cette fiche ?')) act({ action: 'clear', employee_id: Number(b.dataset.salnull) }); }));
+}
+
 /** Ce qu'il reste à faire sur les fiches : case par case, avec la raison et l'action à mener. */
 async function todoPanel(box, emps, sites) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des documents des coffres-forts…</p></div>';
@@ -4746,6 +4777,7 @@ async function viewEmployees(v) {
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
       <button type="button" id="todobtn">Ce qu'il me reste à faire</button>
+      <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
@@ -4759,7 +4791,7 @@ async function viewEmployees(v) {
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
-        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
+        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${e.base_salary_src ? '<small style="display:block"><span class="pill warn" title="Lu dans un document : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>' : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
@@ -4800,6 +4832,7 @@ async function viewEmployees(v) {
     bulkImportPanel(box.querySelector('#dospanel'));
   });
   $('#todobtn')?.addEventListener('click', () => todoPanel($('#impbox'), emps, sites));
+  $('#salchk')?.addEventListener('click', () => salaryPanel($('#impbox')));
   api('GET', '/api/employees/a-completer').then((r) => { if (r.total) $('#todobtn').innerHTML += ` <span class="pill warn">${r.total}</span>`; }).catch(() => {});
   $('#persodocbtn')?.addEventListener('click', async (ev) => {
     const b = ev.currentTarget; b.disabled = true; const t = b.textContent; b.textContent = 'Lecture des documents…';
