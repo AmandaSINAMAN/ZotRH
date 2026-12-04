@@ -1528,6 +1528,38 @@ function bulletinCheck(box) {
 }
 
 /** Vérification complète des documents (faite par ZotRH après chaque mise à jour) : ce qui a été corrigé, ce qui reste. */
+/** Fichiers en double dans les coffres-forts et les documents de l'entreprise. */
+async function dupFiles(box) {
+  box.innerHTML = '<p class="muted small">Recherche dans tous les documents…</p>';
+  const r = await api('GET', '/api/documents/doublons');
+  const open = (id, t) => `<button type="button" class="linkbtn" data-dupv="${id}" data-t="${esc(t)}">${esc(t)}</button>`;
+  const meta = (f) => `<small class="muted"> · ${esc(f.employee)}${f.folder ? ` · ${esc(f.folder)}` : ''} · déposé le ${fr(String(f.uploaded_at).slice(0, 10))}${f.signed ? ' · <strong>signé</strong>' : ''}</small>`;
+  const mo = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} Mo` : `${Math.max(1, Math.round(b / 1024))} Ko`);
+  const sec = (title, help, body) => `<h3 style="margin-top:14px">${title}</h3><p class="small muted">${help}</p>${body}`;
+  const none = !r.same.length && !r.across.length && !r.payslips.length && !r.near.length && !r.company.length;
+  box.innerHTML = `<p class="small">${r.checked} document(s) vérifié(s). ${none ? '<span class="pill ok">Aucun doublon trouvé</span>' : ''}</p>
+    ${r.removable ? `<div class="alert info row" style="justify-content:space-between"><span><strong>${r.removable} copie(s) identique(s)</strong> peuvent être retirées sans rien perdre${r.bytes ? ` (${mo(r.bytes)})` : ''} : l'original est gardé, un document signé n'est jamais retiré.</span><button type="button" id="dupclean">Retirer les copies identiques</button></div>` : ''}
+    ${r.same.length ? sec(`Copies identiques chez le même salarié (${r.same.length})`, 'Même contenu, déposé plusieurs fois. Le premier est gardé.',
+      r.same.map((g) => `<div class="absent" style="display:block"><div>Gardé : ${open(g.keep.id, g.keep.title)}${meta(g.keep)}</div>${g.copies.map((c) => `<div class="small">Copie : ${open(c.id, c.title)}${meta(c)}</div>`).join('')}</div>`).join('')) : ''}
+    ${r.across.length ? sec(`Même fichier chez plusieurs salariés (${r.across.length})`, 'Souvent un document glissé dans le mauvais dossier. Ouvrez-le pour voir à qui il appartient, puis retirez l\'autre exemplaire (ou déplacez-le avec « Retrouver un document »).',
+      r.across.map((g) => `<div class="absent" style="display:block">${g.files.map((f) => `<div class="small">${open(f.id, f.title)}${meta(f)} <button type="button" class="ghost small" data-dupdel="${f.id}" ${f.signed ? 'disabled' : ''}>Retirer celui-ci</button></div>`).join('')}</div>`).join('')) : ''}
+    ${r.payslips.length ? sec(`Bulletins du même mois en plusieurs exemplaires (${r.payslips.length})`, 'Contenus différents : un bulletin rectificatif, ou le bulletin d\'un autre mois mal daté. Ouvrez-les et retirez celui qui est faux.',
+      r.payslips.map((g) => `<div class="absent" style="display:block"><strong>${esc(g.employee)} · ${esc(g.label)}</strong>${g.files.map((f) => `<div class="small">${open(f.id, f.title)}${meta(f)} <button type="button" class="ghost small" data-dupdel="${f.id}" ${f.signed ? 'disabled' : ''}>Retirer</button></div>`).join('')}</div>`).join('')) : ''}
+    ${r.near.length ? sec(`Noms très proches (${r.near.length})`, 'Contenus différents : probablement deux versions du même document (« (1) », « copie », « v2 »…). À vérifier, rien n\'est retiré automatiquement.',
+      r.near.map((g) => `<div class="absent" style="display:block"><strong>${esc(g.employee)}</strong>${g.files.map((f) => `<div class="small">${open(f.id, f.title)}${meta(f)} <button type="button" class="ghost small" data-dupdel="${f.id}" ${f.signed ? 'disabled' : ''}>Retirer</button></div>`).join('')}</div>`).join('')) : ''}
+    ${r.company.length ? sec(`Documents de l'entreprise en double (${r.company.length})`, 'Même contenu déposé plusieurs fois.',
+      r.company.map((g) => `<div class="absent" style="display:block"><div>Gardé : <strong>${esc(g.keep.title)}</strong> <small class="muted">${esc(g.keep.folder)}</small></div>${g.copies.map((c) => `<div class="small">Copie : ${esc(c.title)} <small class="muted">${esc(c.folder)}</small></div>`).join('')}</div>`).join('')) : ''}`;
+  box.querySelectorAll('[data-dupv]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/documents/${b.dataset.dupv}/file`, b.dataset.t)));
+  box.querySelectorAll('[data-dupdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Retirer ce document ? Il sera supprimé du coffre-fort.')) return;
+    try { await api('DELETE', `/api/documents/${b.dataset.dupdel}`); toast('Document retiré'); dupFiles(box); } catch (e) { toast(e.message); }
+  }));
+  box.querySelector('#dupclean')?.addEventListener('click', async () => {
+    if (!confirm(`Retirer ${r.removable} copie(s) identique(s) ? L'original de chaque document est gardé.`)) return;
+    try { const x = await api('POST', '/api/documents/doublons/nettoyer'); toast(`${x.removed} copie(s) retirée(s)`); dupFiles(box); } catch (e) { toast(e.message); }
+  });
+}
+
 async function vaultCheck(v, data) {
   const box = $('#vcheck'); if (!box) return;
   const { report: r, my_fiche: me } = data || await api('GET', '/api/documents/verification');
@@ -1602,6 +1634,7 @@ async function viewVault(v) {
   KINDS = kinds;
   v.innerHTML = `<h1>Coffre-fort</h1>
     ${admin ? `<div class="card vcheck" id="vcheck"><p class="muted small">Vérification des documents…</p></div>
+    <details class="card" id="vdup"><summary><strong>Fichiers en double</strong> <small class="muted">copies identiques, même fichier chez deux salariés, bulletins du même mois, versions d'un même document</small></summary><div id="vdupbox" style="margin-top:10px"><p class="muted small">Recherche…</p></div></details>
     <details class="card vfind" id="vfind"><summary><strong>Retrouver un document</strong> <small class="muted">cherche partout, y compris sur les fiches masquées, sorties ou en double, et dans le journal des imports</small></summary>
       <form id="vfindf" class="row" style="margin-top:10px"><input type="search" name="q" placeholder="ex. Amanda novembre 2026" style="flex:1;min-width:200px" required><button type="submit">Chercher</button></form><div id="vfindres"></div></details>
     <div class="tabs vtabs">${[['salaries', `${ICO.users} Par salarié`], ['signatures', `${ICO.pen} Signatures en attente <span class="nbadge" id="vsigc" hidden></span>`], ['deposer', `${ICO.upload} Déposer`], ['tous', `${ICO.file} Tous les documents`]].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
@@ -1674,6 +1707,7 @@ async function viewVault(v) {
   loadAllDocs();
   vaultFinder(v).catch(() => {});
   vaultCheck(v).catch(() => {});
+  $('#vdup')?.addEventListener('toggle', (ev) => { if (ev.target.open) dupFiles($('#vdupbox')); });
   const loadFolders = async () => {
     const fl = await api('GET', '/api/vault/folders');
     VAULT_FOLDERS = [...new Set([...Object.values(DEFAULT_FOLDER), ...fl])].sort((a, b) => a.localeCompare(b, 'fr'));

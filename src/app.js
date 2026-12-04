@@ -63,6 +63,7 @@ const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
 const rgpdRoutes = require('./routes/rgpd');
 const doublons = require('./routes/doublons');
+const fichiersDoubles = require('./routes/fichiersdoubles');
 const inscription = require('./routes/inscription');
 const apprendre = require('./routes/apprendre');
 const indicateurs = require('./routes/indicateurs');
@@ -2351,6 +2352,7 @@ function createApp(db, opts = {}) {
   const mdl = modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
+  fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });

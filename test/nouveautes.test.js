@@ -320,3 +320,27 @@ test('import en lot : documents de l\'entreprise reconnus et rangés, confidenti
   const seen = (await (await s('GET', '/api/docs-entreprise')).json()).docs.map((d) => d.title).sort();
   assert.deepEqual(seen, ['Charte_IA_DEMO_Annexe1_v7', 'Divers', 'Livret_accueil_salaries_DEMO_v2']);
 });
+
+test('fichiers en double : détection et retrait des copies identiques (jamais un document signé)', async (t) => {
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  const kev = await (await a('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2020-01-06' })).json();
+  const pdf = (n) => Buffer.from(`%PDF-1.4\n% document fictif ${n}\n%%EOF\n`);
+  const up = async (emp, title, buf) => (await a('POST', `/api/documents/upload?employee_id=${emp}&kind=autre&title=${encodeURIComponent(title)}`, null, buf)).json();
+  await up(lea.id, 'Diplôme', pdf('diplome'));
+  await up(lea.id, 'Diplôme (1)', pdf('diplome'));
+  await up(lea.id, 'Attestation formation', pdf('formation-a'));
+  await up(lea.id, 'Attestation formation v2', pdf('formation-b'));
+  await up(kev.id, 'Mutuelle', pdf('mutuelle'));
+  await up(lea.id, 'Mutuelle', pdf('mutuelle'));
+  const r = await (await a('GET', '/api/documents/doublons')).json();
+  assert.equal(r.checked, 6);
+  assert.equal(r.same.length, 1); assert.equal(r.same[0].keep.title, 'Diplôme'); assert.equal(r.same[0].copies[0].title, 'Diplôme (1)');
+  assert.equal(r.across.length, 1); assert.equal(r.across[0].files.length, 2);
+  assert.equal(r.near.length, 1); assert.equal(r.near[0].files.length, 2);
+  assert.equal(r.removable, 1);
+  assert.equal((await (await a('POST', '/api/documents/doublons/nettoyer')).json()).removed, 1);
+  const after = await (await a('GET', '/api/documents/doublons')).json();
+  assert.equal(after.same.length, 0); assert.equal(after.checked, 5);
+});
