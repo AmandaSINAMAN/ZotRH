@@ -1,0 +1,125 @@
+'use strict';
+// Coordonnées bancaires dans l'espace salarié : le salarié voit son compte (masqué) et demande un changement
+// en déposant son nouveau RIB. Le changement n'est jamais immédiat : le service RH le valide après l'avoir
+// vérifié auprès du salarié (protection contre la fraude au changement de RIB, fréquente par piratage de compte).
+
+const express = require('express');
+
+const DOC_TYPES = ['application/pdf', 'image/png', 'image/jpeg'];
+
+function register(app, ctx) {
+  const { q, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged } = ctx;
+
+  ctx.db.exec(`CREATE TABLE IF NOT EXISTS iban_requests (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL,
+    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    iban_enc TEXT NOT NULL,
+    bic TEXT,
+    document_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT,
+    decided_by INTEGER,
+    note TEXT
+  )`);
+
+  const myEmp = (req) => {
+    if (!req.user.employee_id) throw bad('Aucune fiche salarié liée à ce compte');
+    return q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.user.employee_id, req.user.company_id);
+  };
+  const pendingOf = (empId) => q.get("SELECT * FROM iban_requests WHERE employee_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1", empId);
+  const companyIban = (companyId) => { try { const c = q.get('SELECT iban_enc FROM companies WHERE id = ?', companyId); return c?.iban_enc ? normalizeIban(decrypt(c.iban_enc)) : null; } catch { return null; } };
+  const mask = (enc) => { try { return enc ? maskIban(decrypt(enc)) : null; } catch { return null; } };
+
+  app.get('/api/me/banque', auth, (req, res) => {
+    const e = myEmp(req);
+    const p = pendingOf(e.id);
+    const last = q.get("SELECT status, decided_at, note FROM iban_requests WHERE employee_id = ? AND status != 'pending' ORDER BY id DESC LIMIT 1", e.id);
+    res.json({
+      iban_masked: mask(e.iban_enc), has_iban: Boolean(e.iban_enc), bic: e.bic || null,
+      checked: Boolean(e.iban_enc && e.iban_checked_at), changed_at: e.iban_changed_at || null,
+      pending: p ? { id: p.id, iban_masked: mask(p.iban_enc), created_at: p.created_at, has_document: Boolean(p.document_id) } : null,
+      last: last || null,
+    });
+  });
+
+  /** Demande de changement : le nouvel IBAN est gardé à part, chiffré, jusqu'à la validation par le service RH. */
+  app.post('/api/me/banque', auth, (req, res) => {
+    const e = myEmp(req);
+    const iban = normalizeIban((req.body || {}).iban || '');
+    const bic = String((req.body || {}).bic || '').replace(/\s/g, '').toUpperCase() || null;
+    if (!isValidIban(iban)) throw bad('IBAN invalide : vérifiez les chiffres (la clé de contrôle ne correspond pas)');
+    if (bic && !isValidBic(bic)) throw bad('BIC invalide');
+    if (iban === companyIban(req.user.company_id)) throw bad('Cet IBAN est celui de l\'entreprise');
+    try { if (e.iban_enc && normalizeIban(decrypt(e.iban_enc)) === iban) throw bad('C\'est déjà le compte enregistré'); } catch (err) { if (err.status) throw err; }
+    q.run("UPDATE iban_requests SET status = 'replaced', decided_at = datetime('now') WHERE employee_id = ? AND status = 'pending'", e.id);
+    const r = q.run('INSERT INTO iban_requests (company_id, employee_id, iban_enc, bic) VALUES (?, ?, ?, ?)', req.user.company_id, e.id, encrypt(iban), bic);
+    audit(req, 'banque.demande', { employee_id: e.id, iban: maskIban(iban) });
+    const name = `${e.first_name} ${e.last_name}`;
+    push?.toRh(req.user.company_id, e.id, { title: 'Demande de changement de RIB', body: `${name} : à vérifier puis valider`, url: '/#/salaries', tag: 'securite' });
+    for (const to of adminEmails(req.user.company_id)) {
+      mail.send(req.user.company_id, { to, subject: `Demande de changement de RIB : ${name}`, title: 'Changement de coordonnées bancaires demandé', category: 'securite', force: true,
+        lines: [`${name} demande que son salaire soit versé sur un nouveau compte (${maskIban(iban)}).`,
+          'Le RIB actuel reste utilisé tant que vous n\'avez pas validé la demande (Salariés, en haut de la page).',
+          'Avant de valider, confirmez-la avec le salarié de vive voix ou au numéro que vous connaissez déjà, jamais à un numéro donné dans un message : la fraude au changement de RIB passe souvent par un compte piraté.'] }).catch(() => {});
+    }
+    const u = q.get('SELECT email FROM users WHERE employee_id = ? AND company_id = ?', e.id, req.user.company_id);
+    if (u) {
+      mail.send(req.user.company_id, { to: u.email, subject: 'Demande de changement de RIB reçue', title: 'Votre demande de changement de RIB', category: 'securite', force: true,
+        lines: [`Bonjour ${e.first_name},`, `Une demande de changement du compte sur lequel votre salaire est versé a été faite depuis votre espace (nouveau compte : ${maskIban(iban)}).`,
+          'Le service RH la vérifiera avec vous avant de l\'appliquer.', 'Si vous n\'êtes pas à l\'origine de cette demande, prévenez immédiatement votre service RH et changez votre mot de passe.'] }).catch(() => {});
+    }
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+
+  /** Le RIB (PDF ou photo) joint à la demande : rangé dans le coffre-fort du salarié. */
+  app.post('/api/me/banque/:id/rib', auth, express.raw({ type: DOC_TYPES, limit: '10mb' }), (req, res) => {
+    const e = myEmp(req);
+    const p = q.get("SELECT * FROM iban_requests WHERE id = ? AND employee_id = ? AND status = 'pending'", Number(req.params.id), e.id);
+    if (!p) throw new HttpError(404, 'Demande introuvable');
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw bad('Fichier manquant (PDF, PNG ou JPEG)');
+    const d = new Date().toISOString().slice(0, 10);
+    const id = storeDocument(req, e.id, 'rib', null, `RIB - ${e.first_name} ${e.last_name} (${d.split('-').reverse().join('/')})`, req.body, { notify: false });
+    q.run("UPDATE documents SET folder = 'Coordonnées bancaires', mime = ? WHERE id = ?", String(req.headers['content-type'] || 'application/pdf').split(';')[0], id);
+    q.run('UPDATE iban_requests SET document_id = ? WHERE id = ?', id, p.id);
+    res.status(201).json({ document_id: id });
+  });
+  app.delete('/api/me/banque/demande', auth, (req, res) => {
+    const e = myEmp(req);
+    q.run("UPDATE iban_requests SET status = 'cancelled', decided_at = datetime('now') WHERE employee_id = ? AND status = 'pending'", e.id);
+    audit(req, 'banque.demande_annulee', { employee_id: e.id });
+    res.json({ ok: true });
+  });
+
+  // ---------- Côté service RH ----------
+  app.get('/api/banque/demandes', auth, role('admin'), (req, res) => {
+    res.json(q.all(`SELECT r.id, r.employee_id, r.iban_enc, r.bic, r.document_id, r.created_at, e.first_name, e.last_name, e.iban_enc AS cur_enc
+      FROM iban_requests r JOIN employees e ON e.id = r.employee_id WHERE r.company_id = ? AND r.status = 'pending' ORDER BY r.created_at`, req.user.company_id)
+      .map((r) => ({ id: r.id, employee_id: r.employee_id, employee: `${r.first_name} ${String(r.last_name).toUpperCase()}`, iban: (() => { try { return decrypt(r.iban_enc); } catch { return null; } })(),
+        bic: r.bic, document_id: r.document_id, created_at: r.created_at, current_masked: mask(r.cur_enc) })));
+  });
+  app.post('/api/banque/demandes/:id', auth, role('admin'), (req, res) => {
+    const p = q.get("SELECT * FROM iban_requests WHERE id = ? AND company_id = ? AND status = 'pending'", Number(req.params.id), req.user.company_id);
+    if (!p) throw new HttpError(404, 'Demande introuvable ou déjà traitée');
+    const b = req.body || {};
+    const e = q.get('SELECT * FROM employees WHERE id = ?', p.employee_id);
+    if (b.decision === 'approve') {
+      if (!b.verified) throw bad('Confirmez d\'abord que vous avez vérifié la demande avec le salarié');
+      const iban = decrypt(p.iban_enc), old = e.iban_enc ? decrypt(e.iban_enc) : null;
+      q.run('UPDATE employees SET iban_enc = ?, bic = COALESCE(?, bic) WHERE id = ?', p.iban_enc, p.bic, e.id);
+      ibanChanged(req, e.id, old, iban);
+      q.run("UPDATE employees SET iban_checked_at = datetime('now') WHERE id = ?", e.id); // vérifié avec le salarié avant validation
+      q.run("UPDATE iban_requests SET status = 'approved', decided_at = datetime('now'), decided_by = ? WHERE id = ?", req.user.id, p.id);
+      audit(req, 'banque.demande_validee', { employee_id: e.id, iban: maskIban(iban) });
+      push?.toEmployee(e.id, { title: 'RIB mis à jour', body: `Votre salaire sera versé sur le compte ${maskIban(iban)}.`, url: '/#/mes-coordonnees', tag: 'securite' });
+    } else if (b.decision === 'refuse') {
+      q.run("UPDATE iban_requests SET status = 'refused', decided_at = datetime('now'), decided_by = ?, note = ? WHERE id = ?", req.user.id, String(b.note || '').slice(0, 300) || null, p.id);
+      audit(req, 'banque.demande_refusee', { employee_id: e.id });
+      push?.toEmployee(e.id, { title: 'Changement de RIB non validé', body: b.note ? String(b.note).slice(0, 120) : 'Contactez le service RH.', url: '/#/mes-coordonnees', tag: 'securite' });
+    } else throw bad('Décision inconnue');
+    res.json({ ok: true });
+  });
+}
+
+module.exports = { register };

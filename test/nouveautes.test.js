@@ -500,3 +500,31 @@ test('lecture des scans par l\'IA : une erreur (clé refusée) est expliquée et
   assert.equal(calls, 1, 'arrêt dès la première erreur générale');
   assert.equal((await (await a('GET', '/api/lecture-ia')).json()).pending, 1);
 });
+
+test('RIB : le salarié demande le changement depuis son espace, le service RH valide après vérification', async (t) => {
+  const client = setup(t); const a = client(); const s = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/employees/${lea.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await s('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  let b = await (await s('GET', '/api/me/banque')).json();
+  assert.equal(b.has_iban, false);
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 188' })).status, 400, 'clé de contrôle fausse');
+  const r = await (await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189' })).json();
+  assert.equal((await s('POST', `/api/me/banque/${r.id}/rib`, null, Buffer.from('%PDF-1.4 rib'))).status, 201);
+  b = await (await s('GET', '/api/me/banque')).json();
+  assert.ok(b.pending && b.pending.has_document); assert.equal(b.has_iban, false, 'pas appliqué avant validation');
+  // Le salarié ne peut pas valider lui-même
+  assert.equal((await s('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve', verified: true })).status, 403);
+  const list = await (await a('GET', '/api/banque/demandes')).json();
+  assert.equal(list.length, 1); assert.equal(list[0].iban, 'FR7630006000011234567890189');
+  assert.equal((await a('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve' })).status, 400, 'vérification obligatoire');
+  assert.equal((await a('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve', verified: true })).status, 200);
+  b = await (await s('GET', '/api/me/banque')).json();
+  assert.equal(b.has_iban, true); assert.equal(b.checked, true); assert.equal(b.pending, null);
+  // Nouvelle demande refusée : le compte reste le même
+  const r2 = await (await s('POST', '/api/me/banque', { iban: 'FR14 2004 1010 0505 0001 3M02 606' })).json();
+  await a('POST', `/api/banque/demandes/${r2.id}`, { decision: 'refuse', note: 'Non confirmée' });
+  b = await (await s('GET', '/api/me/banque')).json();
+  assert.match(b.iban_masked, /0189|189/); assert.equal(b.last.status, 'refused');
+});

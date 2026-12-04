@@ -579,9 +579,70 @@ async function viewMesCoordonnees(v) {
     <div class="card"><h2>Coordonnées professionnelles</h2><p class="small muted">Visibles de vos collègues (annuaire et organigramme).</p>
       <form id="mprof" class="grid"><label>Téléphone professionnel<input name="phone_pro" data-allow-empty="1" value="${esc(e.phone_pro || '')}" placeholder="0692 …"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" data-allow-empty="1" value="${esc(e.email_pro || '')}"></label><div><button type="submit">Enregistrer</button></div></form></div>
-    <p class="small muted">Votre identifiant de connexion se change dans le menu de votre compte. Votre n° de sécurité sociale et votre IBAN sont gérés par le service RH.</p>`;
+    <div class="card" id="mbank"></div>
+    <p class="small muted">Votre identifiant de connexion se change dans le menu de votre compte. Votre n° de sécurité sociale est géré par le service RH.</p>`;
   onSubmit($('#mpf'), async (d) => { await api('PUT', '/api/me/perso', d); toast('Coordonnées personnelles enregistrées'); });
+  myBankCard($('#mbank'));
   onSubmit($('#mprof'), async (d) => { await api('PUT', '/api/me/contact', d); ME = null; toast('Coordonnées professionnelles enregistrées'); });
+}
+
+/** Mes coordonnées bancaires : compte actuel (masqué) et demande de changement avec le nouveau RIB, validée par le service RH. */
+async function myBankCard(box) {
+  const b = await api('GET', '/api/me/banque').catch(() => null);
+  if (!b) { box.remove(); return; }
+  const viewHdr = () => { const h = {}; if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee') h['X-ZotRH-View'] = 'perso'; return h; };
+  box.innerHTML = `<h2>Mes coordonnées bancaires</h2>
+    <p>Compte sur lequel votre salaire est versé : <strong>${b.has_iban ? esc(b.iban_masked) : 'aucun compte enregistré'}</strong>
+      ${b.has_iban ? (b.checked ? ' <span class="pill ok">vérifié</span>' : ' <span class="pill warn">à confirmer par le service RH</span>') : ''}</p>
+    ${b.pending ? `<div class="alert low" style="display:block"><strong>Demande en cours</strong> : nouveau compte ${esc(b.pending.iban_masked)}, envoyée le ${fr(b.pending.created_at.slice(0, 10))}.
+        ${b.pending.has_document ? '' : '<br><span class="small">Pensez à joindre votre RIB : sans lui, le service RH ne pourra pas valider.</span>'}
+        <br><span class="small">Le service RH va la vérifier avec vous avant de l'appliquer. D'ici là, votre salaire reste versé sur le compte actuel.</span>
+        <p style="margin-top:6px"><button type="button" class="ghost small" id="mbcancel">Annuler ma demande</button></p></div>`
+      : b.last?.status === 'refused' ? `<p class="small"><span class="pill bad">dernière demande non validée</span> ${esc(b.last.note || 'Contactez le service RH.')}</p>` : ''}
+    <details ${b.has_iban || b.pending ? '' : 'open'}><summary>${b.has_iban ? 'Changer de compte bancaire' : 'Indiquer mon compte bancaire'}</summary>
+      <form id="mbf" class="grid" style="margin-top:8px">
+        <label>Nouvel IBAN<input name="iban" required autocomplete="off" placeholder="FR76 …" style="text-transform:uppercase"></label>
+        <label>BIC (facultatif)<input name="bic" autocomplete="off" style="text-transform:uppercase"></label>
+        <label style="grid-column:1/-1">Votre RIB (PDF ou photo)<input type="file" name="rib" accept="application/pdf,image/png,image/jpeg" required></label>
+        <p class="small muted" style="grid-column:1/-1">Par sécurité, le changement n'est pas immédiat : le service RH le vérifie avec vous avant le prochain virement, et vous recevez un e-mail de confirmation. Si vous recevez un jour un e-mail de changement de RIB que vous n'avez pas demandé, prévenez tout de suite le service RH.</p>
+        <div><button type="submit">Envoyer ma demande</button></div></form></details>`;
+  $('#mbcancel')?.addEventListener('click', async () => { if (!confirm('Annuler votre demande de changement de RIB ?')) return; await api('DELETE', '/api/me/banque/demande'); toast('Demande annulée'); myBankCard(box); });
+  $('#mbf')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, file = f.rib.files[0];
+    if (!file || !['application/pdf', 'image/png', 'image/jpeg'].includes(file.type) || file.size > 10 * 1024 * 1024) return toast('Joignez votre RIB en PDF, PNG ou JPEG (10 Mo maximum)');
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/me/banque', { iban: f.iban.value, bic: f.bic.value });
+      const up = await fetch(`/api/me/banque/${r.id}/rib`, { method: 'POST', headers: { 'Content-Type': file.type, ...viewHdr() }, body: file });
+      if (!up.ok) throw new Error((await up.json().catch(() => ({}))).error || 'Envoi du RIB impossible');
+      toast('Demande envoyée au service RH'); myBankCard(box);
+    } catch (err) { btn.disabled = false; toast(err.message); }
+  });
+}
+
+/** Demandes de changement de RIB à valider (service RH). */
+async function bankRequestsBox(box) {
+  const list = await api('GET', '/api/banque/demandes').catch(() => []);
+  if (!list.length) { box.innerHTML = ''; return; }
+  const fmtIban = (x) => String(x || '').replace(/(.{4})/g, '$1 ').trim();
+  box.innerHTML = `<div class="alert" style="display:block;margin-bottom:12px"><strong>${list.length} demande(s) de changement de RIB à valider</strong>
+    <p class="small" style="margin:4px 0">Avant de valider, appelez le salarié au numéro que vous connaissez déjà (jamais à un numéro donné dans un message) et relisez-lui les 4 derniers chiffres. Tant que vous n'avez pas validé, l'ancien compte reste utilisé.</p>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Compte actuel</th><th>Nouveau compte demandé</th><th>Demandé le</th><th></th></tr></thead><tbody>
+    ${list.map((r) => `<tr><td><strong>${esc(r.employee)}</strong></td><td>${esc(r.current_masked || '—')}</td><td><code>${esc(fmtIban(r.iban))}</code>${r.bic ? `<small class="muted" style="display:block">BIC ${esc(r.bic)}</small>` : ''}</td><td>${fr(r.created_at.slice(0, 10))}</td>
+      <td><span class="slipbtns">${r.document_id ? `<button type="button" class="ghost small" data-bkv="${r.document_id}">Voir le RIB</button>` : '<span class="pill warn">RIB non joint</span>'}
+        <button type="button" class="small" data-bkok="${r.id}" data-n="${esc(r.employee)}">Valider</button><button type="button" class="ghost small" data-bkno="${r.id}">Refuser</button></span></td></tr>`).join('')}
+    </tbody></table></div></div>`;
+  box.querySelectorAll('[data-bkv]').forEach((x) => x.addEventListener('click', () => previewDoc(`/api/documents/${x.dataset.bkv}/file`, 'RIB')));
+  box.querySelectorAll('[data-bkok]').forEach((x) => x.addEventListener('click', async () => {
+    if (!confirm(`Avez-vous vérifié cette demande avec ${x.dataset.n}, de vive voix ou au numéro que vous connaissez déjà ? Le nouveau compte sera utilisé pour les prochains virements.`)) return;
+    await api('POST', `/api/banque/demandes/${x.dataset.bkok}`, { decision: 'approve', verified: true }); toast('RIB mis à jour'); router();
+  }));
+  box.querySelectorAll('[data-bkno]').forEach((x) => x.addEventListener('click', async () => {
+    const note = prompt('Motif du refus (envoyé au salarié), facultatif :', 'Demande non confirmée : contactez le service RH.');
+    if (note === null) return;
+    await api('POST', `/api/banque/demandes/${x.dataset.bkno}`, { decision: 'refuse', note }); toast('Demande refusée'); bankRequestsBox(box);
+  }));
 }
 
 // ---------------- Connexion / création d'entreprise ----------------
@@ -4800,7 +4861,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
-      <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="bankbox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="tabs" id="emptabs"><button type="button" class="btnlike small" data-tab="cur">Salariés en poste (${cur.length})</button><button type="button" class="btnlike small ghost" data-tab="old">Anciens salariés (${old.length})</button></div>
     <div class="card" id="curcard"><div class="table-wrap"><table id="emptab">
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
@@ -4845,6 +4906,7 @@ async function viewEmployees(v) {
   $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
   if (admin) dupPanel($('#dupbox'), () => router());
   if (admin) namesPanel($('#nombox'));
+  if (admin) bankRequestsBox($('#bankbox'));
   $('#dosbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';

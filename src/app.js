@@ -58,6 +58,7 @@ const modeles = require('./routes/modeles');
 const obligations = require('./routes/obligations');
 const entretiens = require('./routes/entretiens');
 const docEntreprise = require('./routes/docentreprise');
+const banque = require('./routes/banque');
 const pushRoutes = require('./routes/push');
 const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
@@ -2354,6 +2355,7 @@ function createApp(db, opts = {}) {
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
   fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
+  banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
