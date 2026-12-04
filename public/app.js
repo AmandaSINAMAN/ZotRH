@@ -4742,15 +4742,27 @@ async function todoPanel(box, emps, sites) {
     await api('PUT', '/api/lecture-ia', { enabled: ev.target.checked }); todoPanel(box, emps, sites);
   });
   $('#iago')?.addEventListener('click', async (ev) => {
-    ev.target.disabled = true; ev.target.textContent = 'Lecture en cours… (ne fermez pas la page)';
-    try {
-      const x = await api('POST', '/api/lecture-ia/lancer', {});
-      const list = x.filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(' ; ')} <small class="muted">(${esc(f.source)})</small></li>`).join('');
-      toast(`${x.read} document(s) lu(s), ${x.filled.length} fiche(s) complétée(s)`);
-      await todoPanel(box, emps, sites);
-      const res = $('#iares');
-      if (res) res.innerHTML = `<div class="small" style="margin-top:8px"><strong>Dernier passage : ${x.read} document(s) lu(s)${x.errors ? `, ${x.errors} erreur(s)` : ''}.</strong>${list ? `<ul>${list}</ul>` : '<p class="muted">Aucune nouvelle information trouvée dans ces documents.</p>'}${x.remaining ? `<p>Il reste ${x.remaining} document(s) : relancez la lecture.</p>` : ''}</div>`;
-    } catch (err) { ev.target.disabled = false; ev.target.textContent = 'Réessayer la lecture'; toast(err.message || 'Lecture impossible'); }
+    const btn = ev.target, start = ia.pending; btn.disabled = true;
+    let read = 0, errors = 0, filled = [], stop = null, reasons = [], remaining = start;
+    // Passages successifs de quelques documents, jusqu'au bout ou jusqu'à une erreur générale
+    for (;;) {
+      btn.textContent = `Lecture en cours… ${start - remaining} / ${start} (ne fermez pas la page)`;
+      let x;
+      try { x = await api('POST', '/api/lecture-ia/lancer', {}); } catch (err) { stop = err.message || 'Lecture impossible'; break; }
+      read += x.read; errors += x.errors; filled = filled.concat(x.filled); reasons = [...new Set(reasons.concat(x.reasons || []))];
+      if (x.stop) { stop = x.stop; break; }
+      if (!x.remaining || x.remaining >= remaining) { remaining = x.remaining; break; }
+      remaining = x.remaining;
+    }
+    toast(`${read} document(s) lu(s), ${filled.length} fiche(s) complétée(s)`);
+    await todoPanel(box, emps, sites);
+    const res = $('#iares');
+    const list = filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(' ; ')} <small class="muted">(${esc(f.source)})</small></li>`).join('');
+    if (res) res.innerHTML = `<div class="small" style="margin-top:8px">${stop ? `<div class="alert" style="display:block"><strong>Lecture arrêtée :</strong> ${esc(stop)}</div>` : ''}
+      <strong>Résultat : ${read} document(s) lu(s)${errors ? `, ${errors} erreur(s)` : ''}.</strong>
+      ${reasons.length && !stop ? `<ul>${reasons.map((r) => `<li class="muted">${esc(r)}</li>`).join('')}</ul>` : ''}
+      ${list ? `<ul>${list}</ul>` : read ? '<p class="muted">Aucune nouvelle information trouvée dans ces documents.</p>' : ''}
+      ${remaining ? `<p>Il reste ${remaining} document(s) à lire.</p>` : ''}</div>`;
   });
   box.querySelectorAll('[data-tdv]').forEach((x) => x.addEventListener('click', () => previewDoc(`/api/documents/${x.dataset.tdv}/file`, x.dataset.t)));
   box.querySelectorAll('[data-tde]').forEach((x) => x.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(x.dataset.tde)), sites, emps)));

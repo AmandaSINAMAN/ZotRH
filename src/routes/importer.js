@@ -1062,13 +1062,12 @@ function register(app, ctx) {
     if (!aiClient) { const A = require('@anthropic-ai/sdk'); aiClient = new (A.default || A)(); }
     return aiClient;
   };
-  const nullable = (type) => ({ anyOf: [{ type }, { type: 'null' }] });
   const AI_SCHEMA = {
     type: 'object',
     properties: {
       type_document: { type: 'string', enum: ['rib', 'visite_medicale', 'mutuelle_adhesion', 'mutuelle_dispense', 'bulletin_paie', 'contrat_ou_avenant', 'autre'] },
-      iban: nullable('string'), titulaire_du_compte: nullable('string'), date_visite: nullable('string'),
-      salaire_base_mensuel_brut: nullable('number'), justificatif_de_dispense: { type: 'boolean' },
+      iban: { type: 'string' }, titulaire_du_compte: { type: 'string' }, date_visite: { type: 'string' },
+      salaire_base_mensuel_brut: { type: 'number' }, justificatif_de_dispense: { type: 'boolean' },
     },
     required: ['type_document', 'iban', 'titulaire_du_compte', 'date_visite', 'salaire_base_mensuel_brut', 'justificatif_de_dispense'],
     additionalProperties: false,
@@ -1079,7 +1078,7 @@ function register(app, ctx) {
 - mutuelle_adhesion / mutuelle_dispense : justificatif_de_dispense = true si le document est une demande de dispense accompagnée d'un motif ou d'un justificatif (mutuelle du conjoint, CSS, CDD court, contrat individuel…) ;
 - bulletin_paie : le montant du salaire de base mensuel brut (ligne « Salaire de base », colonne montant, en euros) ;
 - contrat_ou_avenant : la rémunération brute mensuelle de base en euros (pas un taux horaire, pas un montant annuel).
-Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
+Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le salaire). N'invente rien.`;
   const AI_MIME = { 'image/jpeg': 'image', 'image/png': 'image', 'image/gif': 'image', 'image/webp': 'image', 'application/pdf': 'document' };
 
   async function readWithAi(ai, buf, mime) {
@@ -1087,11 +1086,22 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
     const block = kind === 'image'
       ? { type: 'image', source: { type: 'base64', media_type: mime, data: buf.toString('base64') } }
       : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } };
-    const r = await ai.messages.create({
-      model: AI_MODEL, max_tokens: 4000,
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
-      messages: [{ role: 'user', content: [block, { type: 'text', text: AI_PROMPT }] }],
-    });
+    let r;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await ai.messages.create({
+          model: AI_MODEL, max_tokens: 4000,
+          output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
+          messages: [{ role: 'user', content: [block, { type: 'text', text: AI_PROMPT }] }],
+        });
+        break;
+      } catch (err) {
+        // Limite par minute du compte ou service surchargé : on attend puis on réessaie (3 fois)
+        if (![429, 529, 503].includes(err?.status) || attempt >= 3 || ctx.anthropic) throw err;
+        const wait = Math.min(60, Number(err.headers?.get?.('retry-after') || err.headers?.['retry-after']) || 15 * (attempt + 1));
+        await new Promise((ok) => setTimeout(ok, wait * 1000));
+      }
+    }
     if (r.stop_reason === 'refusal') return null;
     const txt = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     try { return JSON.parse(txt); } catch { return null; }
@@ -1171,25 +1181,42 @@ Mets null pour tout ce qui n'est pas écrit ou pas lisible. N'invente rien.`;
       const ai = getAi();
       if (!ai) throw new HttpError(400, 'L\'intelligence artificielle n\'est pas configurée sur ce serveur (même réglage que l\'Assistant RH).');
       const list = aiCandidates(companyId);
-      const batch = list.slice(0, 25);
+      const batch = list.slice(0, 8);
       const today = new Date().toISOString().slice(0, 10);
-      const filled = []; let read = 0, errors = 0;
+      const filled = []; let read = 0, errors = 0, stop = null; const reasons = new Map();
+      const explain = (err) => {
+        const st = err?.status, msg = String(err?.error?.error?.message || err?.message || '').slice(0, 200);
+        if (st === 401) return { global: true, text: 'La clé de l\'intelligence artificielle est refusée par Anthropic (clé invalide ou supprimée). Vérifiez ANTHROPIC_API_KEY sur le serveur.' };
+        if (st === 403) return { global: true, text: 'Cette clé n\'a pas le droit d\'utiliser ce service (droits du compte Anthropic).' };
+        if (st === 404) return { global: true, text: 'Le modèle d\'IA n\'est pas disponible pour cette clé.' };
+        if (st === 402 || /credit|billing|balance/i.test(msg)) return { global: true, text: 'Le compte Anthropic n\'a plus de crédit : rechargez-le sur console.anthropic.com (Billing).' };
+        if (st === 429) return { global: true, text: 'Le compte Anthropic a atteint sa limite de demandes par minute. Attendez une minute et relancez ; la limite augmente avec l\'usage du compte.' };
+        if (st === 529 || st === 503) return { global: true, text: 'Le service d\'IA est surchargé en ce moment : relancez dans quelques minutes.' };
+        if (st === 413) return { global: false, doc: true, text: 'Document trop lourd pour être lu.' };
+        if (st === 400) return { global: false, doc: true, text: `Document refusé par l'IA : ${msg}` };
+        if (!st) return { global: true, text: `Le serveur n'arrive pas à joindre le service d'IA (${msg || 'connexion impossible'}).` };
+        return { global: false, text: `Erreur ${st} : ${msg}` };
+      };
       const one = async (d) => {
-        let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { errors++; return; }
+        let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { errors++; reasons.set('fichier', 'Fichier introuvable dans le coffre-fort.'); q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, 'erreur'); return; }
         let x;
-        try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) { errors++; console.error('Lecture IA :', err.status || '', err.message); return; }
+        try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) {
+          errors++; const e = explain(err); reasons.set(e.text, e.text);
+          console.error('Lecture IA :', err?.status || '', err?.message);
+          if (e.global) stop = e.text;
+          if (e.doc) q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, 'erreur'); // ne bloque pas les suivants
+          return;
+        }
         read++;
         const emp = q.get('SELECT * FROM employees WHERE id = ?', d.emp.id);
         const f = applyAi(emp, x, today, { id: d.id, title: d.title, sha: d.sha256 });
         q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, x?.type_document || null);
         if (f.length) filled.push({ employee: empName(emp), employee_id: emp.id, fields: f, source: d.title });
       };
-      // Quelques lectures en parallèle, salarié par salarié (pas deux documents du même salarié en même temps)
-      const byEmp = new Map(); for (const d of batch) { if (!byEmp.has(d.emp.id)) byEmp.set(d.emp.id, []); byEmp.get(d.emp.id).push(d); }
-      const queues = [...byEmp.values()];
-      await Promise.all(Array.from({ length: 4 }, async () => { for (let qd = queues.shift(); qd; qd = queues.shift()) for (const d of qd) await one(d); }));
+      // Un document après l'autre (les scans sont lourds : respect de la limite par minute du compte) ; arrêt dès une erreur générale
+      for (const d of batch) { if (stop) break; await one(d); }
       audit(req, 'lecture_ia.lancee', { read, filled: filled.length, errors });
-      res.json({ read, errors, filled, remaining: Math.max(0, aiCandidates(companyId).length) });
+      res.json({ read, errors, filled, stop, reasons: [...reasons.values()].slice(0, 5), remaining: Math.max(0, aiCandidates(companyId).length) });
     } catch (err) { next(err); }
   });
 

@@ -474,3 +474,23 @@ test('salaires : document commun ignoré, lecture stricte du bulletin, contrôle
   emps = await (await a('GET', '/api/employees')).json();
   assert.equal(g(e1.id).base_salary_src, null); assert.equal(g(e2.id).base_salary_cents, 185050);
 });
+
+test('lecture des scans par l\'IA : une erreur (clé refusée) est expliquée et les documents restent à lire', async (t) => {
+  const { PDFDocument } = require('pdf-lib');
+  const d = await PDFDocument.create(); d.addPage([600, 842]);
+  let calls = 0;
+  const anthropic = { messages: { create: async () => { calls++; const e = new Error('invalid x-api-key'); e.status = 401; throw e; } } };
+  const server = createApp(openDb(':memory:'), { anthropic }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const a = async (m, u, b, raw) => { const r = await fetch(base + u, { method: m, headers: { Cookie: cookie, 'Content-Type': raw ? 'application/pdf' : 'application/json' }, body: raw || (b === undefined ? undefined : JSON.stringify(b)) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r; };
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=rib&title=RIB`, null, Buffer.from(await d.save()));
+  await a('PUT', '/api/lecture-ia', { enabled: true });
+  const r = await (await a('POST', '/api/lecture-ia/lancer', {})).json();
+  assert.equal(r.read, 0); assert.match(r.stop, /clé/);
+  assert.equal(calls, 1, 'arrêt dès la première erreur générale');
+  assert.equal((await (await a('GET', '/api/lecture-ia')).json()).pending, 1);
+});
