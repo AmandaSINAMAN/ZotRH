@@ -374,3 +374,24 @@ test('fiches complétées depuis les documents : brut, IBAN (à confirmer), visi
   // Rien n'est remplacé au second passage
   assert.equal((await (await a('POST', '/api/employees/completer-depuis-documents', {})).json()).filled.length, 0);
 });
+
+test('reste à faire sur les fiches : raison (document manquant, scan illisible, action du salarié) et action', async (t) => {
+  const { PDFDocument } = require('pdf-lib');
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', mutuelle: 'dispense' })).json();
+  const old = await (await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Parti', start_date: '2019-01-06' })).json();
+  await a('PUT', `/api/employees/${old.id}`, { ...old, active: 0 });
+  // Un RIB scanné : un PDF sans aucun texte
+  const d = await PDFDocument.create(); d.addPage([595, 842]);
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=rib&title=${encodeURIComponent('RIB scanné')}`, null, Buffer.from(await d.save()));
+  const r = await (await a('GET', '/api/employees/a-completer')).json();
+  assert.ok(!r.employees.some((e) => e.employee_id === old.id), 'les anciens salariés ne sont pas listés');
+  const L = r.employees.find((e) => e.employee_id === lea.id);
+  const it = (f) => L.items.find((i) => i.field === f);
+  assert.equal(it('iban').reason, 'scan'); assert.equal(it('iban').doc.title, 'RIB scanné');
+  assert.equal(it('medical').reason, 'none');
+  assert.equal(it('mutuelle_proof').reason, 'none');
+  assert.equal(it('ebulletin').reason, 'employee'); assert.match(it('ebulletin').todo, /Accès des salariés/);
+  assert.ok(r.by_reason.scan >= 1 && r.total >= 4);
+});

@@ -4682,6 +4682,30 @@ async function coordGrid(box, emps) {
     try { const r = await api('POST', '/api/employees/coordonnees', { rows }); toast(`${r.updated} fiche(s) mise(s) à jour`); DIR = null; box.innerHTML = ''; } catch (e) { toast(e.message); }
   });
 }
+/** Ce qu'il reste à faire sur les fiches : case par case, avec la raison et l'action à mener. */
+async function todoPanel(box, emps, sites) {
+  box.innerHTML = '<div class="card"><p class="muted">Lecture des documents des coffres-forts…</p></div>';
+  const r = await api('GET', '/api/employees/a-completer');
+  const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'action du salarié'], check: ['', 'à confirmer'] };
+  const b = r.by_reason;
+  box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
+    ${r.total ? `<p class="small muted">ZotRH a d'abord relu tous les documents des coffres-forts et rempli ce qu'il a pu. Voici ce qu'il ne peut pas faire seul, et pourquoi :</p>
+    <ul class="small">${b.none ? `<li><strong>${b.none} document(s) manquant(s)</strong> : rien dans le coffre-fort pour cette information. Importez le document, ou saisissez l'information.</li>` : ''}
+      ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan, sans texte lisible par la machine. Ouvrez-le (bouton « Voir ») et recopiez l'information.</li>` : ''}
+      ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
+      ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}
+      ${b.check ? `<li><strong>${b.check} IBAN à confirmer</strong> : lu dans un RIB, à vérifier auprès du salarié avant le virement (protection contre la fraude).</li>` : ''}</ul>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
+    ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
+      <td class="small" style="white-space:normal;max-width:520px">${esc(i.todo)}</td>
+      <td><span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
+    </tbody></table></div>` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
+  box.querySelectorAll('[data-tdv]').forEach((x) => x.addEventListener('click', () => previewDoc(`/api/documents/${x.dataset.tdv}/file`, x.dataset.t)));
+  box.querySelectorAll('[data-tde]').forEach((x) => x.addEventListener('click', () => employeeForm(emps.find((e) => e.id === Number(x.dataset.tde)), sites, emps)));
+}
+
 async function viewEmployees(v) {
   const admin = ME.user.role === 'admin';
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
@@ -4702,6 +4726,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
+      <button type="button" id="todobtn">Ce qu'il me reste à faire</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
@@ -4755,6 +4780,8 @@ async function viewEmployees(v) {
     box.querySelector('#dosx').addEventListener('click', () => { box.innerHTML = ''; });
     bulkImportPanel(box.querySelector('#dospanel'));
   });
+  $('#todobtn')?.addEventListener('click', () => todoPanel($('#impbox'), emps, sites));
+  api('GET', '/api/employees/a-completer').then((r) => { if (r.total) $('#todobtn').innerHTML += ` <span class="pill warn">${r.total}</span>`; }).catch(() => {});
   $('#persodocbtn')?.addEventListener('click', async (ev) => {
     const b = ev.currentTarget; b.disabled = true; const t = b.textContent; b.textContent = 'Lecture des documents…';
     try {

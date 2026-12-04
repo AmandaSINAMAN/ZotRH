@@ -942,6 +942,52 @@ function register(app, ctx) {
       res.json(r);
     } catch (err) { next(err); }
   });
+  /**
+   * Ce qu'il reste à faire sur les fiches des salariés en poste, case par case, avec la raison pour laquelle
+   * ZotRH n'a pas pu la remplir seul : aucun document de ce type, document scanné (photo, sans texte lisible),
+   * ou document lu mais l'information n'y figure pas. Chaque ligne dit quoi faire.
+   */
+  async function todoFiches(companyId) {
+    await ficheFromDocs(companyId);
+    const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key FROM documents WHERE company_id = ? ORDER BY uploaded_at DESC`, companyId);
+    const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
+    const scanned = new Map();
+    const isScan = async (d) => {
+      if (scanned.has(d.id)) return scanned.get(d.id);
+      let r = false;
+      if (/^image\//.test(d.mime || '')) r = true;
+      else if (!d.mime || d.mime === 'application/pdf') { try { r = (await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf')).replace(/\s/g, '').length < 40; } catch { r = false; } }
+      scanned.set(d.id, r); return r;
+    };
+    const why = async (mine, kinds, label, importHint) => {
+      const found = mine.filter((d) => kinds.includes(kindOf(d)));
+      if (!found.length) return { reason: 'none', doc: null, todo: importHint };
+      for (const d of found) if (await isScan(d)) return { reason: 'scan', doc: { id: d.id, title: d.title }, todo: `Le document « ${d.title} » est un scan (une photo) : ZotRH ne peut pas lire le texte. Ouvrez-le et recopiez ${label} dans la fiche.` };
+      return { reason: 'unread', doc: { id: found[0].id, title: found[0].title }, todo: `Le document « ${found[0].title} » a été lu mais ${label} n'y figure pas clairement. Vérifiez-le et saisissez l'information dans la fiche.` };
+    };
+    const out = [];
+    for (const e of q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND (exit_date IS NULL OR exit_date >= date('now')) ORDER BY last_name, first_name", companyId)) {
+      const mine = docs.filter((d) => d.employee_id === e.id);
+      const items = [];
+      const push = (field, label, r) => items.push({ field, label, ...r });
+      if (!e.medical_visit_date) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
+      if (e.mutuelle === 'a_traiter') push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
+      if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
+      if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB dans le coffre-fort. Demandez un RIB au salarié et importez-le (ZotRH lira l\'IBAN), ou saisissez-le dans la fiche.'));
+      else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document : confirmez-le auprès du salarié (de vive voix) avant le prochain virement, puis cochez « IBAN vérifié » dans la fiche.' });
+      if (e.base_salary_cents == null) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
+      if (!e.ebulletin_optout && !e.ebulletin_info_at) {
+        const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
+        items.push({ field: 'ebulletin', label: 'Bulletin électronique', reason: 'employee', doc: null, todo: acc ? 'Ce n\'est pas dans un document : le salarié doit se connecter une fois à son espace et cliquer « J\'ai compris » sur l\'écran des bulletins. Relancez-le.' : 'Ce n\'est pas dans un document : invitez le salarié à créer son espace (bouton « Accès des salariés »). À sa première connexion, il sera informé et la case se remplira. S\'il préfère le papier, cochez « bulletin papier » dans sa fiche.' });
+      }
+      if (items.length) out.push({ employee_id: e.id, employee: empName(e), items });
+    }
+    const count = (r) => out.reduce((n, x) => n + x.items.filter((i) => i.reason === r).length, 0);
+    return { employees: out, total: out.reduce((n, x) => n + x.items.length, 0), by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check') } };
+  }
+  app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
+    try { res.json(await todoFiches(req.user.company_id)); } catch (err) { next(err); }
+  });
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await ficheFromDocs(c.id); } catch { /* base fermée */ } }, 15000).unref();
 
   // ---------- Affichage obligatoire complété depuis les documents importés ----------
