@@ -398,6 +398,7 @@ function createApp(db, opts = {}) {
     if (b.punch_mode !== undefined && !['free', 'validation'].includes(b.punch_mode)) throw bad('Mode de pointage inconnu');
     if (b.qr_mode !== undefined && !['off', 'optional', 'required'].includes(b.qr_mode)) throw bad('Mode QR code inconnu');
     if (b.qr_mode) q.run('UPDATE companies SET qr_mode = ? WHERE id = ?', b.qr_mode, c.id);
+    if (b.punch_reminders !== undefined) q.run('UPDATE companies SET punch_reminders = ? WHERE id = ?', b.punch_reminders ? 1 : 0, c.id);
     const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
     const cpm = b.cp_per_month ?? c.cp_per_month;
     if (!(Number.isInteger(tol) && tol >= 0 && tol <= 30)) throw bad('Tolérance : entre 0 et 30 minutes');
@@ -1084,7 +1085,15 @@ function createApp(db, opts = {}) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const to = isDate(req.query.to) ? req.query.to : R.localDate(clock());
     const from = isDate(req.query.from) ? req.query.from : R.addDays(to, -27);
-    res.json(weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, from, to) }));
+    const out = weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, from, to) });
+    // Arrivée badgée aujourd'hui sans départ : journée en cours, pas un oubli
+    const todayL = R.localDate(clock());
+    const last = q.get('SELECT ts, type FROM punches WHERE employee_id = ? ORDER BY ts DESC LIMIT 1', emp.id);
+    if (last && last.type === 'in' && R.localDate(last.ts) === todayL) {
+      out.anomalies = out.anomalies.filter((a) => !(a.ts === last.ts && a.issue === 'Entrée sans sortie'));
+      out.open_since = last.ts;
+    }
+    res.json(out);
   });
 
   // ---------- Congés et absences ----------
@@ -1221,7 +1230,7 @@ function createApp(db, opts = {}) {
           maladie_days: abs.MALADIE || 0, autre_days: abs.AUTRE || 0,
           out_of_zone: punches.filter((p) => !p.in_zone).length,
           corrections: punches.filter((p) => p.source === 'correction').length,
-          anomalies: ts.anomalies.filter((a) => R.localDate(a.ts) >= start && R.localDate(a.ts) <= end).length,
+          anomalies: ts.anomalies.filter((a) => R.localDate(a.ts) >= start && R.localDate(a.ts) <= end && !(a.issue === 'Entrée sans sortie' && R.localDate(a.ts) === R.localDate(clock()))).length,
         };
       }),
     };
@@ -2388,7 +2397,7 @@ function createApp(db, opts = {}) {
 
   etablissements.register(app, { q, auth, role, audit, bad, HttpError, fetchImpl });
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
-  const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod });
+  const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod, push, noTimer: Boolean(opts.noTimers) });
 
   // ---------- Alertes RH ----------
   app.get('/api/alerts', auth, role('admin', 'manager'), (req, res) => {
@@ -2519,6 +2528,7 @@ function createApp(db, opts = {}) {
     if (status === 500) console.error(err);
     res.status(status).json({ error: status === 500 ? 'Erreur interne' : err.message, ...(err.code ? { code: err.code, ...err.extra } : {}) });
   });
+  app.locals.timeReminders = att.reminders; // rappels de badgeage (tests)
   return app;
 }
 

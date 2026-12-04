@@ -16,6 +16,7 @@ const CATEGORIES = {
   recrutement: { label: 'Nouvelles candidatures (administrateurs)', on: true, tags: ['recrutement'] },
   annonces: { label: 'Annonces à valider', on: false, tags: ['posts'] },
   messages: { label: 'Messages des discussions', on: false, tags: ['chat', 'discussions', 'conv'] },
+  badgeage: { label: 'Rappels de badgeage (oubli d\'arrivée ou de départ, retard à justifier)', on: false, tags: ['badgeage'] },
   recap: { label: 'Récapitulatif quotidien des points à traiter (administrateurs, 7 h)', on: true, tags: [] },
 };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

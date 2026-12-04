@@ -2038,6 +2038,7 @@ async function viewMyTime(v, employeeId) {
   const row = att.rows[0];
   const monthLabel2 = new Date(mStart + 'T12:00:00Z').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
   const tot = (k) => Math.round(ts.weeks.reduce((a, w) => a + (w[k] || 0), 0) * 100) / 100;
+  const canFix = Boolean(employeeId) && ['admin', 'manager'].includes(ME.user.role);
   v.innerHTML = `${employeeId ? `<p><a href="${location.hash === '#/ecarts' ? '#/ecarts' : '#/temps-salaries'}" class="small" data-ttback="1">‹ Retour</a></p>` : ''}<h1>${employeeId ? `Temps de ${esc(row?.employee.first_name || '')} ${esc(row?.employee.last_name || '')}` : 'Mon temps de travail'}</h1>
     <div class="grid">
       ${rcc.overtime_mode === 'rcc' ? `<div class="card"><div class="muted small">Compteur repos compensateur</div>
@@ -2051,33 +2052,51 @@ async function viewMyTime(v, employeeId) {
           ${rcc.adjustments.length ? `<p>Ajustements du service RH :</p>${rcc.adjustments.map((a) => `<div>${fr(a.date)} : ${hmSigned(a.minutes)} — ${esc(a.note)}</div>`).join('')}` : ''}</details>
         ${!employeeId && rcc.balance_minutes - (rcc.pending_minutes || 0) > 0 ? '<button type="button" id="askrcc" style="margin-top:12px">Poser une récupération</button>' : ''}</div>` : ''}
       ${row ? `<div class="card"><div class="muted small">Cette semaine</div><div class="kpi">${hhmm(row.actual_minutes)}</div>
-        <div class="small muted">prévu ${hhmm(row.planned_minutes)} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}</div></div>` : ''}
+        <div class="small muted">prévu ${hhmm(row.planned_minutes)}${row.absence_minutes ? ` · absences ${hhmm(row.absence_minutes)}` : ''} · contrat ${hhmm(Math.round(row.employee.weekly_hours * 60))}${row.days.some((d) => d.live_since) ? ' · journée en cours' : ''}</div></div>` : ''}
+      <div class="card"><div class="muted small">${esc(monthLabel2.charAt(0).toUpperCase() + monthLabel2.slice(1))}</div><div class="kpi">${num(tot('hours'))} h</div>
+        <div class="small muted">${tot('overtime25') || tot('overtime50') ? `heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : tot('complementary') ? `heures complémentaires : ${num(tot('complementary'))} h` : 'aucune heure supplémentaire'}</div></div>
     </div>
+    ${ts.anomalies.length ? `<div class="card"><h2>À régulariser (${ts.anomalies.length})</h2>${ts.anomalies.map((a) => `<div class="alert medium row" style="justify-content:space-between"><span>${esc(a.issue)}<small>${dateTime(a.ts)}</small></span>${canFix ? `<button type="button" class="ghost small" data-fix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Corriger</button>` : ''}</div>`).join('')}
+      <p class="small muted">${canFix ? '« Corriger » ajoute le badgeage oublié (heure et motif). La correction est tracée et visible du salarié.' : 'Un oubli de badgeage se régularise auprès de votre responsable ou du service RH.'}</p></div>` : ''}
+    ${canFix ? `<details class="card" id="fixbox"><summary><strong>Ajouter un badgeage oublié</strong></summary><form id="fixf" class="grid" style="margin-top:12px">
+      <label>Jour<input type="date" name="date" required max="${today()}" value="${today()}"></label>
+      <label>Heure<input type="time" name="time" required></label>
+      <label>Type<select name="type"><option value="in">Arrivée</option><option value="out">Départ</option></select></label>
+      <label>Motif<input name="note" required minlength="5" placeholder="Oubli de badgeage signalé par le salarié"></label>
+      <div><button type="submit">Ajouter</button></div></form></details>` : ''}
     ${row ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>
-      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${attendanceDays(row, false)}
+      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? '<p class="small muted">Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.</p>' : ''}${attendanceDays(row, false)}
       ${row.days.flatMap((d) => d.requests).filter((r) => r.status === 'to_justify').length && !employeeId ? '<p class="small">Des retards ou dépassements attendent votre justification : rendez-vous sur « Badger ».</p>' : ''}</div>` : ''}
-    ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<div class="card"><h2>Ajuster le compteur</h2><form id="adj" class="grid">
-      <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
-      <label>Motif<input name="note" required minlength="3" placeholder="Reprise du solde, régularisation…"></label><div><button type="submit">Enregistrer</button></div></form>
-      <p class="small muted">Ajoutez des heures (reprise d'un solde, jour offert prévu par un accord), retirez-en (heures déjà payées) ou annulez un ajustement saisi par erreur. Chaque opération est tracée.</p>
-      ${rcc.adjustments.map((a) => `<div class="small row">${fr(a.date)} : <strong>${hmSigned(a.minutes)}</strong> — ${esc(a.note)} <button type="button" class="linkbtn" data-adjdel="${a.id}">annuler</button></div>`).join('')}</div>` : ''}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Historique : ${esc(monthLabel2)}</h2>
       <span class="row"><input type="month" id="mtmonth" value="${MT.month}" max="${today().slice(0, 7)}" style="width:auto"><button type="button" class="ghost small" id="mtcsv">Exporter le mois (CSV)</button></span></div>
-      <p class="small muted">Total du mois : <strong>${num(tot('hours'))} h</strong>${tot('overtime25') || tot('overtime50') ? ` · heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : ''}${tot('complementary') ? ` · heures complémentaires : ${num(tot('complementary'))} h` : ''}. Semaines rattachées au mois selon leur dimanche.</p>
+      <p class="small muted">Semaines rattachées au mois selon leur dimanche.</p>
       <div class="table-wrap"><table>
       <thead><tr><th>Semaine du</th><th class="num">Heures</th><th class="num">HS 25 %</th><th class="num">HS 50 %</th><th class="num">H. complémentaires</th></tr></thead>
       <tbody>${ts.weeks.map((w) => `<tr><td>${fr(w.week)}</td><td class="num">${num(w.hours)}</td><td class="num">${num(w.overtime25)}</td>
         <td class="num">${num(w.overtime50)}</td><td class="num">${num(w.complementary)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucun badgeage</td></tr>'}</tbody>
     </table></div>
-    ${ts.anomalies.length ? `<h2>À régulariser</h2>${ts.anomalies.map((a) => `<div class="alert medium">${esc(a.issue)}<small>${dateTime(a.ts)}</small></div>`).join('')}
-      <p class="small muted">Un oubli de badgeage se régularise auprès de votre responsable ou du service RH.</p>` : ''}</div>
-    <div class="card"><h2>Badgeages — ${esc(monthLabel2)} (${punches.length})</h2><div class="table-wrap"><table>
+    <details style="margin-top:12px"${punches.length && punches.length <= 6 ? ' open' : ''}><summary><strong>Badgeages du mois (${punches.length})</strong></summary><div class="table-wrap"><table>
       <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
       <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
           : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}${p.other_site ? ' <span class="pill warn">autre site</span>' : ''}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
-    </table></div></div>`;
+    </table></div></details></div>
+    ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<details class="card"><summary><strong>Ajuster le compteur</strong> <span class="small muted">${rcc.adjustments.length ? `${rcc.adjustments.length} ajustement(s)` : 'reprise de solde, régularisation'}</span></summary><form id="adj" class="grid" style="margin-top:12px">
+      <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
+      <label>Motif<input name="note" required minlength="3" placeholder="Reprise du solde, régularisation…"></label><div><button type="submit">Enregistrer</button></div></form>
+      <p class="small muted">Ajoutez des heures (reprise d'un solde, jour offert prévu par un accord), retirez-en (heures déjà payées) ou annulez un ajustement saisi par erreur. Chaque opération est tracée.</p>
+      ${rcc.adjustments.map((a) => `<div class="small row">${fr(a.date)} : <strong>${hmSigned(a.minutes)}</strong> — ${esc(a.note)} <button type="button" class="linkbtn" data-adjdel="${a.id}">annuler</button></div>`).join('')}</details>` : ''}`;
   const go = (w) => { MT.week = w; viewMyTime(v, employeeId); };
+  v.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => {
+    const f = $('#fixf'), d = new Date(b.dataset.fix);
+    const loc = new Date(d.getTime() + 4 * 3600000).toISOString(); // heure de La Réunion
+    f.date.value = loc.slice(0, 10); f.type.value = b.dataset.fixtype; f.time.value = '';
+    $('#fixbox').open = true; f.time.focus(); $('#fixbox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }));
+  if ($('#fixf')) onSubmit($('#fixf'), async (d) => {
+    await api('POST', '/api/punches/correction', { employee_id: Number(employeeId), type: d.type, ts: `${d.date}T${d.time}:00+04:00`, note: d.note });
+    toast('Badgeage ajouté'); viewMyTime(v, employeeId);
+  });
   $('#wkprev')?.addEventListener('click', () => go(R_addDays(att.week, -7)));
   $('#wknext')?.addEventListener('click', () => go(R_addDays(att.week, 7)));
   $('#wknow')?.addEventListener('click', () => go(today()));
@@ -2102,7 +2121,7 @@ async function viewMyTime(v, employeeId) {
 }
 
 const ATT_STATUS = { ok: '<span class="pill ok">conforme</span>', valide: '<span class="pill ok">validé</span>', ecart: '<span class="pill warn">écart</span>',
-  a_justifier: '<span class="pill bad">à justifier</span>', repos: '', absence: '<span class="pill">absent</span>',
+  a_justifier: '<span class="pill bad">à justifier</span>', repos: '', absence: '<span class="pill">absence</span>',
   a_venir: '<span class="muted small">à venir</span>', en_cours: '<span class="pill">en cours</span>' };
 
 /** Détail jour par jour : prévu, réalisé, écart. */
@@ -2110,8 +2129,9 @@ function attendanceDays(row, mgr) {
   return `<div class="table-wrap"><table class="att"><thead><tr><th>Jour</th><th>Prévu</th><th>Réalisé</th><th class="num">Écart</th><th>Statut</th><th>Demandes</th></tr></thead><tbody>
     ${row.days.filter((d) => d.status !== 'repos' || d.date <= today()).map((d, i) => `<tr class="${d.date === today() ? 'today' : ''}">
       <td>${DAYS[(new Date(d.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${d.date.slice(8)}</td>
-      <td>${d.planned.join('<br>') || (d.leave ? (mgr ? esc(LEAVE_TYPES[d.leave] || d.leave) : 'Absence') : '<span class="muted">—</span>')}</td>
-      <td>${d.actual.join('<br>') || '<span class="muted">—</span>'}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}</td>
+      <td>${d.status === 'absence' ? `<strong>${esc(LEAVE_TYPES[d.leave] || 'Absence')}</strong>${d.leave_pending ? ' <small class="muted">(déclaré, à valider)</small>' : ''}${d.planned.length ? `<br><small class="muted">prévu ${d.planned.join(', ')}</small>` : ''}`
+        : d.planned.join('<br>') || '<span class="muted">—</span>'}</td>
+      <td>${[...d.actual, ...(d.live_since ? [`${d.live_since}–<em>en cours</em>`] : [])].join('<br>') || (d.status === 'absence' ? '' : '<span class="muted">—</span>')}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}</td>
       <td class="num">${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<span class="${Math.abs(d.diff_minutes) > 5 ? (d.diff_minutes > 0 ? 'warn-t' : 'bad-t') : ''}">${hmSigned(d.diff_minutes)}</span>` : ''}</td>
       <td>${ATT_STATUS[d.status]}</td>
       <td style="white-space:normal">${d.requests.map((r) => `<div class="small">${esc(r.label)}${r.minutes ? ` (${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''} ${REQ_STATUS[r.status]}${r.reason ? `<br><span class="muted">« ${esc(r.reason)} »</span>` : ''}</div>`).join('')}</td></tr>`).join('')}
@@ -2466,10 +2486,58 @@ async function matColumns(box, done) {
 async function matGrid(box) {
   const d = await api('GET', '/api/materiel-tableau');
   const cls = { oui: 'ok', non: '', demande: 'warn', perso: '', autre: '' };
-  box.innerHTML = `<div class="table-wrap"><table id="mgrid" class="mgrid"><thead><tr><th>Salarié</th>${d.items.map((i) => `<th>${esc(i.label)}</th>`).join('')}</tr></thead><tbody>
-    ${d.rows.map((r) => `<tr data-name="${esc(`${r.last_name} ${r.first_name} ${r.site || ''}`)}"><td>${pn(r)}<small class="muted" style="display:block">${esc([r.job_title, r.site].filter(Boolean).join(' · '))}</small></td>
+  const uniq = (k) => [...new Set(d.rows.map((r) => r[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+  const sites = uniq('site'), jobs = uniq('job_title');
+  let F = {}; try { F = JSON.parse(sessionStorage.getItem('zotrh-f-materiel') || '{}'); } catch { F = {}; }
+  const opt = (list, cur) => list.map(([k, l]) => `<option value="${esc(k)}" ${cur === k ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  box.innerHTML = `<div class="fbar">
+      <input type="search" data-mf="q" placeholder="Rechercher un salarié…" value="${esc(F.q || '')}">
+      ${sites.length > 1 ? `<select data-mf="site"><option value="">Tous les sites</option>${opt(sites.map((x) => [x, x]), F.site)}</select>` : ''}
+      ${jobs.length > 1 ? `<select data-mf="job"><option value="">Tous les postes</option>${opt(jobs.map((x) => [x, x]), F.job)}</select>` : ''}
+      <select data-mf="item"><option value="">Tout le matériel</option>${opt(d.items.map((i) => [i.key, i.label]), F.item)}</select>
+      <select data-mf="state"><option value="">Tous les états</option>${opt(Object.entries(d.states), F.state)}</select>
+      <span class="fcount small muted"></span><button type="button" class="ghost small" data-mf="reset">Effacer</button><button type="button" class="ghost small" data-mf="csv">Exporter (Excel)</button></div>
+    <div class="table-wrap"><table id="mgrid" class="mgrid"><thead><tr><th>Salarié</th>${d.items.map((i) => `<th data-col="${esc(i.key)}">${esc(i.label)}</th>`).join('')}</tr></thead><tbody>
+    ${d.rows.map((r) => `<tr data-id="${r.id}" data-name="${esc(`${r.last_name} ${r.first_name}`)}" data-site="${esc(r.site || '')}" data-job="${esc(r.job_title || '')}"><td>${pn(r)}<small class="muted" style="display:block">${esc([r.job_title, r.site].filter(Boolean).join(' · '))}</small></td>
       ${d.items.map((i) => { const c = r.items[i.key]; return `<td><select class="mcell ${cls[c.state] || ''}" data-me="${r.id}" data-mi="${i.key}" title="${esc([c.ref, c.note].filter(Boolean).join(' · '))}">${Object.entries(d.states).map(([k, l]) => `<option value="${k}" ${k === c.state ? 'selected' : ''}>${l}</option>`).join('')}</select>${c.ref ? `<small class="muted" style="display:block">${esc(c.ref)}</small>` : c.note && c.state !== 'oui' ? `<small class="muted" style="display:block">${esc(c.note.slice(0, 40))}</small>` : ''}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
-    <p class="small muted">${d.rows.length} salarié(s) · Demandé = matériel souhaité, à commander ou remettre.</p>`;
+    <p class="small muted">${d.rows.length} salarié(s) · Demandé = matériel souhaité, à commander ou remettre. Choisir un matériel seul n'affiche que sa colonne ; avec un état (ex. Ordinateur + Demandé), seulement les salariés concernés.</p>`;
+  const rowsEl = [...box.querySelectorAll('#mgrid tbody tr')];
+  const val = (k) => box.querySelector(`[data-mf="${k}"]`)?.value || '';
+  const nrm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const stateOf = (tr, key) => tr.querySelector(`select[data-mi="${CSS.escape(key)}"]`)?.value;
+  const apply = () => {
+    F = { q: val('q'), site: val('site'), job: val('job'), item: val('item'), state: val('state') };
+    try { sessionStorage.setItem('zotrh-f-materiel', JSON.stringify(F)); } catch { /* stockage indisponible */ }
+    const words = nrm(F.q).split(/\s+/).filter(Boolean);
+    let n = 0;
+    for (const tr of rowsEl) {
+      const ok = words.every((w) => nrm(`${tr.dataset.name} ${tr.dataset.site} ${tr.dataset.job}`).includes(w))
+        && (!F.site || tr.dataset.site === F.site) && (!F.job || tr.dataset.job === F.job)
+        && (!F.state || (F.item ? stateOf(tr, F.item) === F.state : d.items.some((i) => stateOf(tr, i.key) === F.state)));
+      tr.hidden = !ok; if (ok) n++;
+    }
+    // Un matériel choisi : seule sa colonne reste affichée
+    const keys = d.items.map((i) => i.key);
+    box.querySelectorAll('#mgrid th[data-col]').forEach((th) => { th.hidden = Boolean(F.item) && th.dataset.col !== F.item; });
+    rowsEl.forEach((tr) => [...tr.cells].slice(1).forEach((td, i) => { td.hidden = Boolean(F.item) && keys[i] !== F.item; }));
+    box.querySelector('.fcount').textContent = `${n} / ${rowsEl.length} salarié${rowsEl.length > 1 ? 's' : ''}`;
+  };
+  box.querySelectorAll('[data-mf]').forEach((x) => x.addEventListener(x.tagName === 'BUTTON' ? 'click' : 'input', () => {
+    if (x.dataset.mf === 'reset') { box.querySelectorAll('input[data-mf], select[data-mf]').forEach((y) => { y.value = ''; }); apply(); return; }
+    if (x.dataset.mf === 'csv') {
+      const cell = (y) => `"${String(y ?? '').replace(/"/g, '""')}"`;
+      const cols = d.items.filter((i) => !F.item || i.key === F.item);
+      const lines = [['Salarié', 'Site', 'Poste', ...cols.map((i) => i.label)].map(cell).join(';'),
+        ...rowsEl.filter((tr) => !tr.hidden).map((tr) => { const r = d.rows.find((y) => String(y.id) === tr.dataset.id);
+          return [`${r.last_name} ${r.first_name}`, r.site, r.job_title, ...cols.map((i) => d.states[stateOf(tr, i.key)] || '')].map(cell).join(';'); })];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      a.download = `materiel-${today()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      return;
+    }
+    apply();
+  }));
+  apply();
   box.querySelectorAll('.mcell').forEach((sel) => sel.addEventListener('change', async () => {
     try { await api('PUT', '/api/materiel-tableau', { employee_id: Number(sel.dataset.me), item: sel.dataset.mi, state: sel.value }); sel.className = `mcell ${cls[sel.value] || ''}`; toast('Enregistré'); } catch (e) { toast(e.message); }
   }));
@@ -6161,6 +6229,7 @@ async function viewSettings(v) {
       <label>CP acquis par mois (jours ouvrables)<input type="number" name="cp_per_month" step="0.01" min="0" max="5" value="${c.cp_per_month}"></label>
     </div>
     <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
+    <label class="small"><input type="checkbox" name="punch_reminders" ${c.punch_reminders !== 0 ? 'checked' : ''} style="width:auto"> Rappels de badgeage sur le téléphone des salariés : arrivée non badgée 15 min après le début prévu, départ non badgé 30 min après la fin prévue, retard à justifier en fin de journée (jamais pendant un congé ou un arrêt)</label>
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>
     <div class="card" id="exc"></div>

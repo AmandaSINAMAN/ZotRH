@@ -230,3 +230,46 @@ test('affichage obligatoire : complété depuis les documents importés, sans ri
   // Deuxième passage : rien de nouveau
   assert.equal((await (await a('POST', '/api/affichage/auto-remplir')).json()).filled.length, 0);
 });
+
+test('badgeage : rappels au salarié, journée en cours, congé sur un jour planifié', async (t) => {
+  const sent = [];
+  let now = new Date('2027-03-01T04:20:00Z'); // lundi 08:20 à La Réunion
+  const server = createApp(openDb(':memory:'), { noTimers: true, now: () => now, pushSender: async (sub, payload) => { sent.push({ endpoint: sub.endpoint, ...JSON.parse(payload) }); } }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0]; return r.json(); }; };
+  const a = client(), l = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2025-01-06', leave_balance_days: 20 });
+  await a('POST', `/api/employees/${lea.id}/account`, { email: 'l@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await l('POST', '/api/login', { email: 'l@d.re', password: 'Zt-essai-2026!' });
+  await l('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/lea', keys: { p256dh: 'k', auth: 'a' } } });
+  for (const date of ['2027-03-01', '2027-03-02']) await a('POST', '/api/shifts', { employee_id: lea.id, date, start_time: '08:00', end_time: '12:00', break_minutes: 0 });
+  await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
+  const app = server._events.request; // application Express
+  const tick = async () => { const r = app.locals.timeReminders(now); await new Promise((x) => setTimeout(x, 60)); return r; };
+  // 08:20 sans badgeage d'arrivée : un rappel, une seule fois
+  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing']);
+  assert.equal((await tick()).length, 0);
+  assert.equal(sent.filter((x) => x.endpoint === 'https://push.exemple/lea').length, 1);
+  assert.match(sent[0].body, /08:00/);
+  // Arrivée badgée (correction) à 08:25 : journée en cours, ce n'est pas un oubli
+  await a('POST', '/api/punches/correction', { employee_id: lea.id, type: 'in', ts: '2027-03-01T08:25:00+04:00', note: 'Oubli de badgeage' });
+  now = new Date('2027-03-01T06:00:00Z');
+  const att = await a('GET', `/api/attendance?employee_id=${lea.id}&week=2027-03-01`);
+  const d1 = att.rows[0].days.find((d) => d.date === '2027-03-01');
+  assert.equal(d1.live_since, '08:25'); assert.equal(d1.status, 'en_cours'); assert.equal(d1.anomaly, false); assert.equal(d1.actual_minutes, 95);
+  assert.equal((await a('GET', `/api/timesheet?employee_id=${lea.id}&from=2027-03-01&to=2027-03-01`)).anomalies.length, 0);
+  // 12:40 toujours pas de départ : rappel de départ
+  now = new Date('2027-03-01T08:40:00Z');
+  assert.deepEqual((await tick()).map((x) => x.kind), ['out_missing']);
+  // Congé validé le mardi : pas d'écart, pas de rappel
+  const lv = await l('POST', '/api/leaves', { type: 'CP', start_date: '2027-03-02', end_date: '2027-03-02' });
+  await a('POST', `/api/leaves/${lv.id}/decide`, { status: 'approved' });
+  now = new Date('2027-03-03T06:00:00Z');
+  const d2 = (await a('GET', `/api/attendance?employee_id=${lea.id}&week=2027-03-01`)).rows[0].days.find((d) => d.date === '2027-03-02');
+  assert.equal(d2.status, 'absence'); assert.equal(d2.diff_minutes, null); assert.equal(d2.planned_minutes, 0); assert.equal(d2.absence_minutes, 240);
+  now = new Date('2027-03-02T04:30:00Z');
+  assert.equal((await tick()).length, 0);
+});

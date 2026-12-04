@@ -15,7 +15,7 @@ const KIND_LABELS = {
 };
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod, push, noTimer } = ctx;
   const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
   const policyOf = (c) => ({ mode: c.punch_mode, overtimeAllowed: Boolean(c.overtime_allowed), tolerance: c.punch_tolerance_min });
   const publishedShifts = (empId, date) => q.all('SELECT * FROM shifts WHERE employee_id = ? AND date = ? AND published = 1 ORDER BY start_time', empId, date);
@@ -23,6 +23,13 @@ function register(app, ctx) {
   const extensionUntil = (empId, date) => {
     const ext = approved(empId, date, 'EXTEND').map((r) => T.toMin(r.until_time));
     return ext.length ? Math.max(...ext) : null;
+  };
+  /** Congés validés et arrêts de travail (validés ou déclarés en attente) sur une période. */
+  const absencesOf = (empId, from, to) => {
+    const l = q.all("SELECT start_date, end_date, type FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND end_date >= ? AND start_date <= ?", empId, from, to);
+    let s = [];
+    try { s = q.all("SELECT start_date, end_date, status FROM sick_leaves WHERE employee_id = ? AND status IN ('confirmed', 'pending') AND end_date >= ? AND start_date <= ?", empId, from, to); } catch { /* module absent */ }
+    return [...l, ...s.map((x) => ({ start_date: x.start_date, end_date: x.end_date, type: 'MALADIE', pending: x.status === 'pending' }))];
   };
   const monthLates = (empId, date) => q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND kind = 'LATE' AND substr(date,1,7) = ?", empId, date.slice(0, 7)).n;
 
@@ -53,6 +60,7 @@ function register(app, ctx) {
       const n = monthLates(emp.id, date);
       out.late.count_month = n;
       if (n >= c.late_warning_threshold) {
+        if (n === c.late_warning_threshold) push?.toRh(c.id, emp.id, { title: 'Retards répétés', body: `${emp.first_name} ${emp.last_name} : ${n}e retard ce mois-ci`, url: '/#/ecarts', tag: 'badgeage' });
         out.late.warning = `Attention : c'est votre ${n}e retard ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre ou d'une sanction prévue au règlement intérieur.`;
       }
     }
@@ -157,23 +165,37 @@ function register(app, ctx) {
     const anomalies = paired.anomalies;
     const intervals = deductBreaks(paired.intervals, breaksBetween(emp.id, from, to));
     const reqs = q.all('SELECT * FROM time_requests WHERE employee_id = ? AND date BETWEEN ? AND ? ORDER BY id', emp.id, from, to);
-    const leaves = q.all("SELECT start_date, end_date, type FROM leave_requests WHERE employee_id = ? AND status = 'approved' AND end_date >= ? AND start_date <= ?", emp.id, from, to);
+    const leaves = absencesOf(emp.id, from, to);
+    // Journée en cours : arrivée badgée sans départ encore, ce n'est pas un oubli
+    const todayL = R.localDate(clock());
+    const last = q.get('SELECT * FROM punches WHERE employee_id = ? ORDER BY ts DESC LIMIT 1', emp.id);
+    const live = last && last.type === 'in' && R.localDate(last.ts) === todayL && todayL >= from && todayL <= to ? last : null;
+    if (live) {
+      const i = anomalies.findIndex((a) => a.ts === live.ts && a.issue === 'Entrée sans sortie');
+      if (i >= 0) anomalies.splice(i, 1);
+    }
     const vals = new Set(q.all("SELECT ref FROM time_validations WHERE employee_id = ? AND scope = 'day' AND ref BETWEEN ? AND ?", emp.id, from, to).map((v) => v.ref));
     const days = [];
     for (let d = from; d <= to; d = R.addDays(d, 1)) {
       const sh = shifts.filter((s) => s.date === d);
       const iv = intervals.filter((i) => i.date === d);
-      const planned = sh.reduce((s, x) => s + (T.toMin(x.end_time) - T.toMin(x.start_time) - x.break_minutes), 0);
-      const actual = iv.reduce((s, i) => s + i.minutes, 0);
+      const leave = leaves.find((l) => d >= l.start_date && d <= l.end_date);
+      const shiftMin = sh.reduce((s, x) => s + (T.toMin(x.end_time) - T.toMin(x.start_time) - x.break_minutes), 0);
+      const liveMin = live && d === todayL ? Math.max(0, Math.round((clock() - new Date(live.ts)) / 60000)) : 0;
+      const actual = iv.reduce((s, i) => s + i.minutes, 0) + liveMin;
+      // Congé ou arrêt sur un jour planifié : les heures prévues sont couvertes par l'absence, pas un écart
+      const absent = leave && !actual;
+      const planned = absent ? 0 : shiftMin;
       const breakDeducted = iv.reduce((s, i) => s + (i.break_deducted || 0), 0);
       const rq = reqs.filter((r) => r.date === d);
-      const leave = leaves.find((l) => d >= l.start_date && d <= l.end_date);
       const anomaly = anomalies.some((a) => R.localDate(a.ts) === d);
-      const todayStr = R.localDate(clock());
-      const diff = d >= todayStr ? null : actual - planned; // jour à venir ou en cours : pas encore d'écart
+      const todayStr = todayL;
+      const diff = d >= todayStr || absent ? null : actual - planned; // jour à venir, en cours ou d'absence : pas d'écart
       const open = rq.filter((r) => r.status === 'to_justify' || r.status === 'pending' || r.status === 'refused');
+      const weekend = [0, 6].includes(new Date(`${d}T12:00:00Z`).getUTCDay());
       let status = 'ok';
-      if (!sh.length && !iv.length) status = leave ? 'absence' : 'repos';
+      if (absent) status = sh.length || !weekend ? 'absence' : 'repos';
+      else if (!sh.length && !iv.length && !liveMin) status = 'repos';
       else if (open.some((r) => r.status === 'to_justify')) status = 'a_justifier';
       else if (vals.has(d)) status = 'valide';
       else if (d > todayStr) status = 'a_venir';
@@ -181,8 +203,8 @@ function register(app, ctx) {
       else if (Math.abs(diff ?? 0) > tol || anomaly || open.length) status = 'ecart';
       days.push({
         date: d, planned_minutes: planned, actual_minutes: actual, diff_minutes: diff, status, anomaly,
-        leave: leave ? leave.type : null, validated: vals.has(d), break_deducted: breakDeducted,
-        planned: sh.map((s) => `${s.start_time}–${s.end_time}`),
+        leave: leave ? leave.type : null, leave_pending: Boolean(leave?.pending), absence_minutes: absent ? shiftMin : 0, validated: vals.has(d), break_deducted: breakDeducted,
+        planned: sh.map((s) => `${s.start_time}–${s.end_time}`), live_since: liveMin ? T.toHHMM(T.localMinutes(live.ts)) : null,
         actual: iv.map((i) => `${T.toHHMM(T.localMinutes(i.start))}–${T.toHHMM(T.localMinutes(i.end))}`),
         requests: rq.map((r) => ({ id: r.id, kind: r.kind, label: KIND_LABELS[r.kind], minutes: r.minutes, until_time: r.until_time, reason: r.reason, status: r.status })),
       });
@@ -192,6 +214,7 @@ function register(app, ctx) {
       days,
       planned_minutes: days.reduce((s, d) => s + d.planned_minutes, 0),
       actual_minutes: days.reduce((s, d) => s + d.actual_minutes, 0),
+      absence_minutes: days.reduce((s, d) => s + d.absence_minutes, 0),
       to_validate: days.filter((d) => d.status === 'ecart').length,
       to_justify: days.filter((d) => d.status === 'a_justifier').length,
     };
@@ -572,7 +595,45 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
-  return { beforePunch, afterPunch, statusInfo, rccBalance, recupHours, syncAccruals, accrualFor, lastClosedPeriod };
+  // ---------- Rappels de badgeage (notification sur le téléphone du salarié) ----------
+  // Oubli d'arrivée (15 min après le début prévu), oubli de départ (30 min après la fin prévue), retard ou dépassement
+  // encore à justifier (en fin de journée). Jamais pendant un congé ou un arrêt, une seule fois par jour et par type.
+  const once = (empId, date, kind) => q.run('INSERT OR IGNORE INTO time_reminders (employee_id, date, kind) VALUES (?,?,?)', empId, date, kind).changes > 0;
+  function reminders(now = clock()) {
+    if (!push) return [];
+    const date = R.localDate(now), nowMin = T.localMinutes(now), sent = [];
+    for (const c0 of q.all('SELECT * FROM companies WHERE punch_reminders = 1')) {
+      const emps = q.all(`SELECT e.* FROM employees e WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0
+        AND EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id UNION SELECT 1 FROM memberships m WHERE m.employee_id = e.id)`, c0.id);
+      for (const e of emps) {
+        const c = T.forEmployee(c0, e);
+        if (absencesOf(e.id, date, date).length) continue;
+        const sh = publishedShifts(e.id, date).filter((s) => T.toMin(s.end_time) > T.toMin(s.start_time));
+        const today = punchesBetween(e.id, date, date);
+        const send = (kind, title, body) => { if (once(e.id, date, kind)) { push.toEmployee(e.id, { title, body, url: '/#/badger', tag: 'badgeage' }); sent.push({ employee_id: e.id, kind }); } };
+        if (sh.length) {
+          const start = T.toMin(sh[0].start_time), end = Math.max(...sh.map((s) => T.toMin(s.end_time)));
+          const wait = Math.max(15, c.punch_tolerance_min || 0);
+          if (!today.some((p) => p.type === 'in') && nowMin >= start + wait && nowMin < Math.min(end, start + 240)) {
+            send('in_missing', 'Badgeage d\'arrivée manquant', `Votre planning commençait à ${sh[0].start_time} : pensez à badger votre arrivée. Si vous êtes absent(e), prévenez votre responsable.`);
+          }
+          const last = today[today.length - 1];
+          if (last && last.type === 'in' && nowMin >= end + 30 && nowMin < end + 360) {
+            send('out_missing', 'Badgeage de départ manquant', `Votre journée devait finir à ${T.toHHMM(end)} : pensez à badger votre départ. En cas d'oubli, demandez une correction à votre responsable.`);
+          }
+        }
+        if (nowMin >= 17 * 60) {
+          const n = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND status = 'to_justify'", e.id).n;
+          if (n) send('justify', 'Badgeage à justifier', `${n} retard(s) ou dépassement(s) attendent votre explication dans « Badger ».`);
+        }
+      }
+    }
+    q.run("DELETE FROM time_reminders WHERE date < date('now', '-60 days')");
+    return sent;
+  }
+  if (!noTimer && push) { const t = setInterval(() => { try { reminders(); } catch { /* base fermée */ } }, 5 * 60000); t.unref(); }
+
+  return { beforePunch, afterPunch, statusInfo, rccBalance, recupHours, syncAccruals, accrualFor, lastClosedPeriod, reminders };
 }
 
 module.exports = { register, KIND_LABELS };

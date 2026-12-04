@@ -828,6 +828,9 @@ function migrate(db) {
   add('companies', 'orgchart_key', 'TEXT'); // organigramme importé (fichier chiffré)
   add('companies', 'orgchart_mime', 'TEXT');
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
+  add('companies', 'punch_reminders', 'INTEGER NOT NULL DEFAULT 1'); // rappels de badgeage aux salariés (oubli d'arrivée, de départ, retard à justifier)
+  db.exec(`CREATE TABLE IF NOT EXISTS time_reminders (employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, date TEXT NOT NULL, kind TEXT NOT NULL,
+    sent_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (employee_id, date, kind))`);
   const lcols = new Set(db.prepare('PRAGMA table_info(leave_requests)').all().map((c) => c.name));
   if (!lcols.has('hours')) db.exec('ALTER TABLE leave_requests ADD COLUMN hours REAL');
   const dcols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
