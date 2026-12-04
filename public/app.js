@@ -350,6 +350,7 @@ async function setupChat() {
   CHAT = false;
   try { CHAT = (await api('GET', '/api/chat/status')).enabled; } catch { return; }
   document.documentElement.dataset.ai = CHAT ? 'on' : 'off';
+  const mob = $('#aimob'); if (mob) { mob.hidden = false; mob.classList.toggle('ai-opt', ME.user.role !== 'admin'); }
   if (!CHAT) return;
   const msgs = [];
   const btn = document.createElement('button');

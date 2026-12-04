@@ -1628,3 +1628,6 @@ html[data-ai="off"] .aibtn { background: var(--surface); color: var(--bordeaux);
 .dfold-h .ico, .dfold-h svg { width: 18px; height: 18px; vertical-align: -3px; color: var(--bordeaux); }
 .dvis { width: auto; padding: 4px 8px; font-size: .82rem; }
 .doc.hronly { background: repeating-linear-gradient(135deg, transparent 0 8px, rgba(180, 120, 0, .05) 8px 16px); }
+.aibtn.ai-mob { height: 36px; padding: 0 10px; font-size: .82rem; margin-left: auto; }
+.aibtn.ai-mob[hidden] { display: none; }
+@media (min-width: 1024px) { .aibtn.ai-mob { display: none !important; } }
