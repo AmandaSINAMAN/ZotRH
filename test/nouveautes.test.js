@@ -473,6 +473,12 @@ test('salaires : document commun ignoré, lecture stricte du bulletin, contrôle
   await a('POST', '/api/salaires/controle', { action: 'clear', employee_id: e3.id });
   emps = await (await a('GET', '/api/employees')).json();
   assert.equal(g(e1.id).base_salary_src, null); assert.equal(g(e2.id).base_salary_cents, 185050);
+  // Apprenti à 3 989,54 € : signalé
+  const ap = await (await a('POST', '/api/employees', { first_name: 'Noé', last_name: 'Appr', start_date: '2025-09-01', contract_type: 'APPRENTISSAGE', end_date: '2027-08-31', base_salary: '3989.54' })).json();
+  assert.ok(ap.id, JSON.stringify(ap));
+  const c2 = await (await a('GET', '/api/salaires/controle')).json();
+  assert.ok(c2.rows.find((x) => x.employee_id === ap.id).flags.includes('apprenti'));
+  assert.ok(c2.suspect_ids.includes(ap.id));
 });
 
 test('lecture des scans par l\'IA : une erreur (clé refusée) est expliquée et les documents restent à lire', async (t) => {

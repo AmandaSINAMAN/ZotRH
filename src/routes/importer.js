@@ -953,6 +953,8 @@ function register(app, ctx) {
    * ZotRH n'a pas pu la remplir seul : aucun document de ce type, document scanné (photo, sans texte lisible),
    * ou document lu mais l'information n'y figure pas. Chaque ligne dit quoi faire.
    */
+  /** Un bulletin, contrat ou avenant digne de ce nom (pas un arrêt de travail ou un certificat rangé au mauvais endroit). */
+  const payDoc = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return !/arret|maladie|certificat|deces|attestation|justificatif|naissance|mariage|ordonnance|cpam|ijss/.test(t) && (d.kind === 'bulletin' || /contrat|\bcdi\b|\bcdd\b|avenant|apprentissage|alternance|professionnalisation|embauche|paie|bulletin/.test(t)); };
   async function todoFiches(companyId) {
     await ficheFromDocs(companyId);
     const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key FROM documents WHERE company_id = ? ORDER BY uploaded_at DESC`, companyId);
@@ -973,7 +975,7 @@ function register(app, ctx) {
     };
     const out = [];
     for (const e of q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND (exit_date IS NULL OR exit_date >= date('now')) ORDER BY last_name, first_name", companyId)) {
-      const mine = docs.filter((d) => d.employee_id === e.id);
+      const mine = docs.filter((d) => d.employee_id === e.id && !(['bulletin', 'contrat', 'avenant'].includes(d.kind) && !payDoc(d)));
       const items = [];
       const push = (field, label, r) => items.push({ field, label, ...r });
       if (!e.medical_visit_date) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
@@ -1022,10 +1024,15 @@ function register(app, ctx) {
       if (e.base_salary_cents != null && (same.get(e.base_salary_cents) || 0) >= 3) flags.push('identique');
       if (srcShared) flags.push('document_commun');
       if (e.base_salary_cents != null && read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) > 100) flags.push('different');
-      if (src) flags.push('automatique');
+      if (e.base_salary_cents != null && e.contract_type === 'APPRENTISSAGE' && e.base_salary_cents > 240000) flags.push('apprenti');
+      if (e.base_salary_cents != null && e.base_salary_cents > 1200000) flags.push('trop_eleve');
+      if (src?.how === 'excel') flags.push('excel');
+      else if (src) flags.push('automatique');
+      else if (e.base_salary_cents != null && !(read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) <= 100)) flags.push('origine_inconnue');
       rows.push({ employee_id: e.id, employee: empName(e), current_cents: e.base_salary_cents, src, read, flags, same_count: e.base_salary_cents != null ? same.get(e.base_salary_cents) : 0 });
     }
-    return { rows, suspects: rows.filter((r) => r.flags.some((f) => ['identique', 'document_commun', 'different'].includes(f))).length };
+    const SUSPECT = ['identique', 'document_commun', 'different', 'apprenti', 'trop_eleve'];
+    return { rows, suspects: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).length, suspect_ids: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).map((r) => r.employee_id) };
   }
   app.get('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
     try { res.json(await salaryCheck(req.user.company_id)); } catch (err) { next(err); }
@@ -1156,7 +1163,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
         if ((k === 'rib' && need.rib) || (k === 'medecine' && need.medecine) || (k === 'mutuelle' && need.mutuelle)) pick.push(d);
       }
       // Le salaire : le bulletin le plus récent, sinon le dernier avenant ou contrat
-      if (need.gross) { const g = mine.find((d) => d.kind === 'bulletin') || mine.find((d) => ['avenant', 'contrat'].includes(d.kind)); if (g) pick.push(g); }
+      if (need.gross) { const g = mine.find((d) => d.kind === 'bulletin' && payDoc(d)) || mine.find((d) => ['avenant', 'contrat'].includes(d.kind) && payDoc(d)); if (g) pick.push(g); }
       // Documents sans type (« Scan_0012.pdf ») : peut-être le RIB ou l'attestation qui manque
       if (need.rib || need.medecine || need.mutuelle) pick.push(...mine.filter((d) => ['autre', 'attestation', 'identite'].includes(d.kind) && !pick.includes(d)).slice(0, 3));
       for (const d of [...new Set(pick)].slice(0, 5)) out.push({ ...d, emp: e });

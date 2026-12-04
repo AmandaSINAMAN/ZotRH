@@ -109,7 +109,9 @@ function register(app, ctx) {
       for (const pass of [(h, n) => h === n, (h, n) => n.length > 3 && h.startsWith(`${n} `)]) {
         for (const [field, names] of COLS) {
           if (idx[field] !== undefined) continue;
-          const i = head.findIndex((h, k) => !Object.values(idx).includes(k) && names.some((n) => pass(h, n)));
+          // Salaire : jamais une colonne de coût, de charges, d'annuel, d'horaire, de net ou de total
+          const okCol = (h) => field !== 'base_salary' || !/annuel|an\b|charge|cout|net|horaire|heure|total|employeur|patronal|prime|aide|opco|smic/.test(h);
+          const i = head.findIndex((h, k) => !Object.values(idx).includes(k) && okCol(h) && names.some((n) => pass(h, n)));
           if (i >= 0) idx[field] = i;
         }
       }
@@ -213,6 +215,7 @@ function register(app, ctx) {
           // Seuls les champs qui changent sont modifiés ; la liste est gardée au journal
           const ch = r.changes || [];
           if (ch.length) q.run(`UPDATE employees SET ${ch.map((c) => `${c.field} = ?`).join(', ')} WHERE id = ? AND company_id = ?`, ...ch.map((c) => c.value), r.existing_id, req.user.company_id);
+          if (ch.some((c) => c.field === 'base_salary_cents' && c.value != null)) q.run('UPDATE employees SET base_salary_src = ? WHERE id = ?', JSON.stringify({ how: 'excel', title: 'Import Excel' }), r.existing_id);
           audit(req, 'employee.import_update', { id: r.existing_id, fields: ch.map((c) => c.field) });
           updated++;
         } else {
@@ -221,6 +224,7 @@ function register(app, ctx) {
           req.user.company_id, r.first_name, r.last_name, d.job_title, d.department, d.site_id, d.contract_type, d.cdd_reason, d.start_date, d.end_date, d.weekly_hours,
           d.base_salary_cents, d.matricule, d.phone_pro, d.email_pro);
           id = Number(x.lastInsertRowid);
+          if (d.base_salary_cents != null) q.run('UPDATE employees SET base_salary_src = ? WHERE id = ?', JSON.stringify({ how: 'excel', title: 'Import Excel' }), id);
           const more = ['birth_date', 'medical_visit_date', 'mutuelle', 'classification', 'cadre', 'pole', 'benefits', 'image_rights', 'personal_contact'].filter((k) => d[k] !== null && d[k] !== undefined);
           if (more.length) q.run(`UPDATE employees SET ${more.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...more.map((k) => d[k]), id);
           created++;

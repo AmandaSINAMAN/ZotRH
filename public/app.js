@@ -4687,10 +4687,13 @@ async function salaryPanel(box) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des derniers bulletins…</p></div>';
   const r = await api('GET', '/api/salaires/controle');
   const eur = (c) => (c == null ? '—' : `${num(c / 100)} €`);
-  const FLAG = { identique: ['warn', 'même montant que d\'autres'], document_commun: ['bad', 'lu dans un document commun'], different: ['bad', 'différent du bulletin'], automatique: ['', 'lu automatiquement'] };
+  const FLAG = { identique: ['warn', 'même montant que d\'autres'], document_commun: ['bad', 'lu dans un document commun'], different: ['bad', 'différent du bulletin'], automatique: ['', 'lu automatiquement'],
+    apprenti: ['bad', 'trop élevé pour un apprenti'], trop_eleve: ['bad', 'montant très élevé'], excel: ['', 'venu de l\'import Excel'], origine_inconnue: ['', 'origine inconnue, sans bulletin pour comparer'] };
   const auto = r.rows.filter((x) => x.src).map((x) => x.employee_id);
+  const sus = r.suspect_ids || [];
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Contrôler les salaires de base</h2><button type="button" class="ghost small" id="salclose">Fermer</button></div>
     <p class="small muted">Pour chaque salarié en poste : le salaire de la fiche, et celui lu sur son dernier bulletin (seulement si la ligne « Salaire de base » est complète : heures × taux = montant). ${r.suspects ? `<strong>${r.suspects} salaire(s) à regarder en priorité.</strong>` : ''}</p>
+    ${sus.length ? `<p><button type="button" id="salsus">Vider les ${sus.length} salaire(s) signalé(s) en rouge ou orange</button> <small class="muted">puis saisissez le bon montant (bulletin ou contrat sous les yeux)</small></p>` : ''}
     ${auto.length ? `<p><button type="button" class="ghost" id="salclear">Vider les ${auto.length} salaire(s) remplis automatiquement</button> <small class="muted">vous les saisirez ensuite à la main, ou avec « Prendre le bulletin »</small></p>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
     ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}</td>
@@ -4705,6 +4708,7 @@ async function salaryPanel(box) {
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const act = async (body) => { await api('POST', '/api/salaires/controle', body); toast('Enregistré'); await router(); if ($('#impbox')) salaryPanel($('#impbox')); };
   $('#salclose').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#salsus')?.addEventListener('click', () => { if (confirm(`Vider les ${sus.length} salaire(s) signalé(s) ? Ces fiches n'auront plus de salaire de base tant que vous ne l'aurez pas saisi.`)) act({ action: 'clear', employee_ids: sus }); });
   $('#salclear')?.addEventListener('click', () => { if (confirm(`Vider les ${auto.length} salaire(s) remplis automatiquement ? Les salaires saisis à la main ne sont pas touchés.`)) act({ action: 'clear', employee_ids: auto }); });
   box.querySelectorAll('[data-salv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.salv}/file`, a.dataset.t); }));
   box.querySelectorAll('.salf').forEach((f) => f.addEventListener('submit', (ev) => { ev.preventDefault(); const v = f.v.value.trim(); if (!v) return toast('Indiquez un montant'); act({ action: 'set', employee_id: Number(f.dataset.id), value: v }); }));
@@ -4719,24 +4723,28 @@ async function todoPanel(box, emps, sites) {
   const [r, ia] = await Promise.all([api('GET', '/api/employees/a-completer'), api('GET', '/api/lecture-ia').catch(() => null)]);
   const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'action du salarié'], check: ['', 'à confirmer'] };
   const b = r.by_reason;
+  const ibanIds = r.employees.filter((e) => e.items.some((i) => i.field === 'iban_check')).map((e) => e.employee_id);
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
     ${r.total ? `<p class="small muted">ZotRH a d'abord relu tous les documents des coffres-forts et rempli ce qu'il a pu. Voici ce qu'il ne peut pas faire seul, et pourquoi :</p>
     <ul class="small">${b.none ? `<li><strong>${b.none} document(s) manquant(s)</strong> : rien dans le coffre-fort pour cette information. Importez le document, ou saisissez l'information.</li>` : ''}
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan, sans texte lisible par la machine. Ouvrez-le (bouton « Voir ») et recopiez l'information.</li>` : ''}
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
       ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}
-      ${b.check ? `<li><strong>${b.check} IBAN à confirmer</strong> : lu dans un RIB, à vérifier auprès du salarié avant le virement (protection contre la fraude).</li>` : ''}</ul>
+      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN lus dans un RIB, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanall">J'ai vérifié les ${ibanIds.length} IBAN</button>` : ''}</li>` : ''}</ul>
     ${ia ? `<div class="alert low" id="iabox" style="display:block;margin:10px 0"><strong>Lecture des scans par l'intelligence artificielle</strong>
       <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
       ${!ia.available ? '<p class="small muted">L\'intelligence artificielle n\'est pas configurée sur ce serveur (même réglage que l\'Assistant RH).</p>' : `<label class="row small" style="gap:6px"><input type="checkbox" id="iaon" ${ia.enabled ? 'checked' : ''}> J'active la lecture des scans par l'IA pour mon entreprise</label>
-      ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Faire lire les documents par l'IA (${ia.pending})</button> <small class="muted">environ 10 secondes par document, 25 documents par passage</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à saisir à la main ou à demander au salarié.</p>') : ''}<div id="iares"></div>`}</div>` : ''}
+      ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Faire lire les documents par l'IA (${ia.pending})</button> <small class="muted">environ 10 secondes par document ; la lecture continue toute seule jusqu'au bout</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à saisir à la main ou à demander au salarié.</p>') : ''}<div id="iares"></div>`}</div>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
       <td class="small" style="white-space:normal;max-width:520px">${esc(i.todo)}</td>
-      <td><span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
+      <td><span class="slipbtns">${i.field === 'iban_check' ? `<button type="button" class="small" data-tdiban="${e.employee_id}">IBAN vérifié</button>` : ''}${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
     </tbody></table></div>` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
+  const ibanOk = async (ids, how) => { for (const id of ids) await api('POST', `/api/employees/${id}/iban-confirme`, { how }); toast(`${ids.length} IBAN confirmé(s)`); todoPanel(box, emps, sites); };
+  box.querySelectorAll('[data-tdiban]').forEach((x) => x.addEventListener('click', () => { if (confirm('Avez-vous vérifié cet IBAN avec le salarié (de vive voix, ou sur le RIB qu\'il vous a remis lui-même) ?')) ibanOk([Number(x.dataset.tdiban)], 'liste reste à faire'); }));
+  $('#tdibanall')?.addEventListener('click', () => { if (confirm(`Confirmer les ${ibanIds.length} IBAN ? Faites-le seulement si ces RIB vous ont été remis par les salariés eux-mêmes (dossiers d'embauche). Un IBAN modifié plus tard devra de nouveau être confirmé.`)) ibanOk(ibanIds, 'confirmation groupée (RIB des dossiers)'); });
   $('#iaon')?.addEventListener('change', async (ev) => {
     if (ev.target.checked && !confirm('Activer la lecture des scans par l\'IA ? Les documents concernés (RIB, attestations, bulletins…) seront envoyés à Anthropic, sans le nom du salarié. Pensez à renvoyer la note d\'information RGPD aux salariés.')) { ev.target.checked = false; return; }
     await api('PUT', '/api/lecture-ia', { enabled: ev.target.checked }); todoPanel(box, emps, sites);
