@@ -116,7 +116,7 @@ function register(app, ctx) {
       case 'mes_documents':
         return { documents: q.all(`SELECT title AS titre, kind AS type, period AS mois, uploaded_at AS depose_le,
           CASE WHEN action IS NULL THEN 'aucune action' WHEN action_done_at IS NULL THEN 'en attente de ' || CASE action WHEN 'sign' THEN 'signature' ELSE 'accusé de réception' END ELSE 'fait' END AS statut
-          FROM documents WHERE employee_id = ? ORDER BY uploaded_at DESC LIMIT 40`, e.id) };
+          FROM documents WHERE employee_id = ? AND COALESCE(hr_only, 0) = 0 ORDER BY uploaded_at DESC LIMIT 40`, e.id) };
       case 'mon_bulletin': {
         if (!/^\d{4}-\d{2}$/.test(input.mois || '')) return { erreur: 'Mois attendu au format AAAA-MM' };
         const p = q.get("SELECT data FROM payslips WHERE employee_id = ? AND period = ? AND status = 'validated'", e.id, input.mois);

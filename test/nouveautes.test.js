@@ -14,7 +14,7 @@ function setup(t) {
     let cookie = '';
     return async (m, u, b, raw) => {
       const headers = { Cookie: cookie };
-      if (!raw) headers['Content-Type'] = 'application/json';
+      headers['Content-Type'] = raw ? 'application/pdf' : 'application/json';
       const r = await fetch(base + u, { method: m, headers, body: raw || (b === undefined ? undefined : JSON.stringify(b)) });
       const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
       return r;
@@ -78,4 +78,50 @@ test('gérant qui gère aussi : vue groupe et droits d\'administrateur', async (
   assert.equal(gm.user.role, 'admin');
   assert.equal((await g('GET', '/api/employees')).status, 200, 'il gère les salariés');
   assert.equal((await g('GET', '/api/group/overview')).status, 200, 'il garde la vue de pilotage');
+});
+
+test('documents de l\'entreprise : accès par dossier, et document « réservé RH » invisible du salarié', async (t) => {
+  const client = setup(t); const a = client(), s = client(), m = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const e = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  const mgr = await (await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Grondin', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/employees/${e.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await a('POST', `/api/employees/${mgr.id}/account`, { email: 'paul@d.re', password: 'Zt-essai-2026!', role: 'manager' });
+  const pdf = Buffer.from('%PDF-1.4\n% document fictif\n%%EOF\n');
+  const up = async (folder, name) => (await a('POST', `/api/docs-entreprise?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(name)}`, null, pdf)).json();
+  const duerp = await up('Obligations légales/Document unique (DUERP)', 'DUERP 2026.pdf');
+  const dsn = await up('Social et paie/DSN et accusés de réception', 'Accusé DSN novembre.pdf');
+  const plan = await up('Formation/Plan de développement des compétences', 'Plan 2026.pdf');
+  assert.equal((await a('POST', '/api/docs-entreprise?folder=Social&name=x.exe', null, Buffer.from('MZ'))).status, 400);
+  await s('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  await m('POST', '/api/login', { email: 'paul@d.re', password: 'Zt-essai-2026!' });
+  const ls = await (await s('GET', '/api/docs-entreprise')).json();
+  assert.deepEqual(ls.docs.map((x) => x.id), [duerp.id], 'le salarié ne voit que les dossiers ouverts à tous');
+  assert.ok(!ls.folders.some((f) => f.path.startsWith('Social')), 'il ne voit même pas le nom des dossiers fermés');
+  assert.equal((await s('GET', `/api/docs-entreprise/${dsn.id}/file`)).status, 404);
+  assert.equal((await s('GET', `/api/docs-entreprise/${duerp.id}/file`)).status, 200);
+  const lm = await (await m('GET', '/api/docs-entreprise')).json();
+  assert.deepEqual(lm.docs.map((x) => x.id).sort(), [duerp.id, plan.id].sort(), 'le responsable voit aussi les dossiers « responsables »');
+  assert.equal((await s('POST', `/api/docs-entreprise?folder=Notes%20de%20service&name=a.pdf`, null, pdf)).status, 403);
+  // Ouvrir un dossier à tous, avec rappel légal si on ferme un dossier obligatoire
+  await a('PUT', '/api/docs-entreprise-dossiers', { path: 'Social et paie/DSN et accusés de réception', visibility: 'all' });
+  assert.equal((await (await s('GET', '/api/docs-entreprise')).json()).docs.length, 2);
+  const w = await (await a('PUT', '/api/docs-entreprise-dossiers', { path: 'Obligations légales/Document unique (DUERP)', visibility: 'admin' })).json();
+  assert.match(w.warning, /disposition des salariés/);
+  assert.equal((await s('GET', `/api/docs-entreprise/${duerp.id}/file`)).status, 404);
+
+  // Coffre-fort du salarié : document réservé RH
+  const q = new URLSearchParams({ employee_id: String(e.id), kind: 'courrier', title: 'Préparation entretien', hr_only: '1' });
+  assert.equal((await a('POST', `/api/documents/upload?${q}&action=sign`, null, pdf)).status, 400, 'pas de signature sur un document caché');
+  await a('POST', `/api/documents/upload?${q}`, null, pdf);
+  const q2 = new URLSearchParams({ employee_id: String(e.id), kind: 'courrier', title: 'Attestation employeur' });
+  await a('POST', `/api/documents/upload?${q2}`, null, pdf);
+  const mine = await (await s('GET', '/api/documents')).json();
+  assert.deepEqual(mine.map((x) => x.title), ['Attestation employeur']);
+  const all = await (await a('GET', '/api/documents?scope=all')).json();
+  const hidden = all.find((x) => x.title === 'Préparation entretien');
+  assert.equal(hidden.hr_only, 1);
+  assert.equal((await s('GET', `/api/documents/${hidden.id}/file`)).status, 404);
+  await a('PUT', `/api/documents/${hidden.id}/reserve-rh`, { hr_only: false });
+  assert.equal((await (await s('GET', '/api/documents')).json()).length, 2);
 });

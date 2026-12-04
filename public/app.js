@@ -137,6 +137,7 @@ const ROUTES = {
   '#/arrets': { label: 'Arrêts de travail', section: 'Paie', roles: ['admin', 'manager'], view: viewArrets, nav: false, parent: '#/variables' },
   '#/materiel': { group: 'Salariés et dossiers', label: 'Matériel', section: 'RH', roles: ['admin'], view: viewMateriel },
   '#/contrats': { group: 'Documents', label: 'Contrats et avenants', section: 'RH', roles: ['admin'], view: viewContrats },
+  '#/documents-entreprise': { group: 'Documents', label: "Documents de l'entreprise", section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewDocsEntreprise },
   '#/modeles': { group: 'Documents', label: 'Modèles de documents', section: 'RH', roles: ['admin'], view: viewModeles },
   '#/registre': { group: 'Pilotage', label: 'Registre du personnel', section: 'RH', roles: ['admin'], view: viewRegistre },
   '#/mutuelle-rh': { group: 'Salariés et dossiers', label: 'Mutuelle', section: 'RH', roles: ['admin'], view: viewMutuelleRh, badge: 'nb-mut' },
@@ -415,6 +416,7 @@ const ICON_PATHS = {
   '#/formation': '<path d="M3 8l9-4 9 4-9 4z"/><path d="M7 10v5c3 2 7 2 10 0v-5"/>',
   '#/entretiens': '<path d="M4 5h11v8H8l-4 3z"/><path d="M15 9h5v8l-3-2h-6v-2"/>',
   '#/obligations': '<path d="M9 11l2 2 4-4"/><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
+  '#/documents-entreprise': '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8M8 16h5"/>',
   '#/modeles': '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   '#/appli': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   '#/frais': '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
@@ -1475,7 +1477,8 @@ document.addEventListener('click', (ev) => {
 /** Nom affiché d'un document : son intitulé (nom d'origine ou renommé) ; à défaut, « Bulletin de paie — mois ». */
 // Bulletin dont le mois est connu : toujours « Paie mois année », pour une liste homogène
 const docName = (d) => (d.kind === 'bulletin' && d.period ? `Paie ${monthLabel(d.period)}${/remis en papier/.test(d.title || '') ? ' (remis en papier)' : ''}` : d.title || (d.kind === 'bulletin' ? 'Bulletin de paie' : 'Document'));
-const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}</strong>
+const adminDocRow = (d) => `<div class="doc${d.hr_only ? ' hronly' : ''}"><div><strong>${esc(docName(d))}</strong>
+    ${d.hr_only ? '<span class="pill warn" title="Le salarié ne voit pas ce document dans son espace">réservé RH</span>' : ''}
     ${d.kind !== 'bulletin' ? `<span class="pill">${esc(KINDS[d.kind] || d.kind)}</span>` : ''}
     ${d.action && !d.action_done_at ? `<span class="pill bad">${d.action === 'sign' ? 'signature attendue' : 'lecture attendue'}</span>` : ''}
     ${d.action_done_at ? `<span class="pill ok">${d.action === 'sign' ? 'signé' : 'lu'} le ${fr(d.action_done_at)}</span>` : ''}
@@ -1486,6 +1489,7 @@ const adminDocRow = (d) => `<div class="doc"><div><strong>${esc(docName(d))}</st
     ${d.action_done_at ? `<button type="button" data-vproof="${d.id}">Preuve de signature</button>` : ''}
     <button type="button" data-vren="${d.id}" data-name="${esc(d.title || '')}" data-kind="${esc(d.kind)}" data-period="${esc(d.period || '')}">Renommer</button>
     <button type="button" data-vmv="${d.id}" data-f="${esc(folderOf(d))}">Déplacer</button>
+    ${d.kind === 'bulletin' || d.action ? '' : `<button type="button" data-vhr="${d.id}" data-on="${d.hr_only ? 0 : 1}">${d.hr_only ? 'Rendre visible au salarié' : 'Réserver au service RH'}</button>`}
     ${d.action === 'sign' && d.action_done_at ? '' : `<button type="button" class="danger-t" data-vdel="${d.id}">Retirer</button>`}`)}</div></div>`;
 
 /** Vérification du classement des bulletins : chaque bulletin est relu (nom, matricule, période) et comparé à son rangement. */
@@ -1615,6 +1619,7 @@ async function viewVault(v) {
         <label>Demander au salarié<select name="action"><option value="">Rien (simple dépôt)</option><option value="ack">Un accusé de réception</option><option value="sign">Une signature</option></select></label>
         <label>Dossier (facultatif)<input name="folder" list="vfolders" maxlength="200" placeholder="Rangement automatique selon le type"><datalist id="vfolders"></datalist></label>
         <label>Fichier PDF<input type="file" name="file" accept="application/pdf" required></label>
+        <label class="check" style="grid-column:1/-1"><input type="checkbox" name="hr_only"> <span><strong>Réservé RH</strong> : le document est rangé dans le dossier du salarié mais <strong>il ne le voit pas</strong> dans son espace (ex. préparation d'un entretien disciplinaire, échanges avec l'inspection du travail). Pas de signature possible dans ce cas.</span></label>
         <div><button type="submit">Déposer</button></div>
       </form>
       <p class="notice">Ne déposez jamais d'information médicale : pour la médecine du travail, seule l'attestation de suivi ou l'avis d'aptitude remis par le service de santé au travail a sa place ici.</p></div>
@@ -1683,6 +1688,7 @@ async function viewVault(v) {
     if (el.employee_id.value === 'all' && !confirm('Déposer ce document dans le coffre-fort de TOUS les salariés ?')) return;
     const qs = new URLSearchParams({ employee_id: el.employee_id.value, kind: el.kind.value, title: el.title.value || '', action: el.action.value, folder: el.folder.value || '' });
     if (!el.action.value) qs.delete('action');
+    if (el.hr_only.checked) qs.set('hr_only', '1');
     try {
       const res = await fetch(`/api/documents/upload?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file });
       const data = await res.json(); if (!res.ok) throw new Error(data.error);
@@ -1835,6 +1841,11 @@ async function viewVault(v) {
       const f = prompt(`Ranger ce document dans quel dossier ?\n(sous-dossier avec « / », vide = rangement automatique)\n\nDossiers existants : ${VAULT_FOLDERS.join(', ')}`, b.dataset.f);
       if (f === null) return;
       try { await api('PUT', `/api/documents/${b.dataset.vmv}/folder`, { folder: f }); toast('Document déplacé'); loadAllDocs(); } catch (e) { toast(e.message); }
+    }));
+    box.querySelectorAll('[data-vhr]').forEach((b) => b.addEventListener('click', async () => {
+      const on = b.dataset.on === '1';
+      if (!confirm(on ? 'Réserver ce document au service RH ? Le salarié ne le verra plus dans son espace.' : 'Rendre ce document visible au salarié dans son coffre-fort ?')) return;
+      try { await api('PUT', `/api/documents/${b.dataset.vhr}/reserve-rh`, { hr_only: on }); toast(on ? 'Document réservé au service RH' : 'Document visible par le salarié'); loadAllDocs(); } catch (e) { toast(e.message); }
     }));
     box.querySelectorAll('[data-vdel]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Retirer ce document du coffre-fort du salarié ?')) return;
@@ -3351,6 +3362,79 @@ function designThumb(dz, title) {
     stripe: `<i class="dt-co" style="background:${c}"></i><b style="color:${c}">${esc(title)}</b><i class="dt-mini" style="background:${st}"></i>`,
     plain: `<i class="dt-co"></i><b style="color:${c}">${esc(title)}</b>` }[dz.header] || '';
   return `<span class="dthumb" style="${st ? `border-left:5px solid ${st};` : ''}">${head}<i class="dt-l"></i><i class="dt-l"></i><i class="dt-l" style="width:70%"></i><i class="dt-h" style="background:${dz.header === 'minimal' ? '#333' : c}"></i><i class="dt-l"></i><i class="dt-l" style="width:80%"></i></span>`;
+}
+
+/** Documents administratifs, sociaux et RH de l'entreprise, rangés par dossiers ; accès réglé dossier par dossier. */
+async function viewDocsEntreprise(v) {
+  const admin = (NAV_ROLE || ME.user.role) === 'admin' && ME.user.role === 'admin';
+  const d = await api('GET', '/api/docs-entreprise');
+  const LV = { all: ['ok', 'Tous les salariés'], staff: ['warn', 'Responsables + admin'], admin: ['bad', 'Administrateurs'] };
+  const today = new Date().toISOString().slice(0, 10);
+  const docsIn = (p) => d.docs.filter((x) => x.folder === p);
+  const depth = (p) => p.split('/').length - 1;
+  const leaf = (p) => p.split('/').pop();
+  const docRow = (x) => `<div class="doc"><div><strong>${esc(x.title)}</strong> <span class="pill">${esc(x.ext.toUpperCase())}</span>
+      ${x.expires_on ? `<span class="pill ${x.expires_on < today ? 'bad' : 'ok'}">${x.expires_on < today ? 'expiré le' : 'valable jusqu\'au'} ${fr(x.expires_on)}</span>` : ''}
+      <small class="muted">Ajouté le ${fr(x.uploaded_at)} · ${Math.max(1, Math.round(x.size_bytes / 1024))} Ko</small></div>
+    <div class="vacts">${x.ext === 'pdf' || x.ext === 'jpg' || x.ext === 'png' ? `<button type="button" class="ghost small" data-dview="${x.id}" data-t="${esc(x.title)}">Voir</button>` : ''}
+      <button type="button" class="ghost small" data-ddl="${x.id}" data-n="${esc(`${x.title}.${x.ext}`)}">Télécharger</button>
+      ${admin ? kebab(`<button type="button" data-dren="${x.id}" data-t="${esc(x.title)}" data-f="${esc(x.folder)}" data-e="${esc(x.expires_on || '')}">Renommer, déplacer, date de validité</button><button type="button" class="danger-t" data-ddel="${x.id}">Retirer</button>`) : ''}</div></div>`;
+  const opts = d.folders.map((f) => `<option value="${esc(f.path)}">${'  '.repeat(depth(f.path))}${esc(leaf(f.path))}</option>`).join('');
+  v.innerHTML = `<h1>Documents de l'entreprise</h1>
+    ${admin ? `<details class="card howto"><summary><strong>Mode d'emploi</strong> <span class="muted small">où ranger quoi, et qui voit quoi</span></summary>
+      <ol class="small"><li>Les documents de <strong>l'entreprise</strong> (DUERP, règlement intérieur, PV du CSE, DSN, attestations URSSAF, contrôles…) se rangent <strong>ici</strong>, par dossier.</li>
+        <li>Les documents <strong>d'un salarié</strong> (contrat, bulletins, avenants, courriers) restent dans son <strong>Coffre-fort</strong>. Une option « Réservé RH » y cache un document au salarié.</li>
+        <li>Chaque dossier a son <strong>niveau d'accès</strong> : <span class="pill ok">Tous les salariés</span> <span class="pill warn">Responsables + admin</span> <span class="pill bad">Administrateurs</span>. Un salarié ne voit jamais un dossier qui ne lui est pas ouvert, ni même son nom.</li>
+        <li>Les fichiers sont chiffrés ; chaque ouverture est inscrite au journal.</li></ol></details>
+    <div class="card"><h2>Ajouter un document</h2>
+      <form id="def" class="grid"><label>Dossier<select name="folder" required>${opts}</select></label>
+        <label>Nom affiché<input name="title" maxlength="160" placeholder="ex. DUERP mise à jour 2026"></label>
+        <label>Valable jusqu'au <small class="muted">(facultatif : attestation, Kbis…)</small><input type="date" name="expires_on" data-allow-empty="1"></label>
+        <label>Fichier<input type="file" name="file" accept=".pdf,.doc,.docx,.odt,.xls,.xlsx,.ods,.pptx,image/jpeg,image/png" required></label>
+        <div><button type="submit">Ajouter</button></div></form>
+      <p class="small muted">PDF, Word, LibreOffice, Excel, PowerPoint ou photo, 20 Mo maximum.</p></div>` : `<p class="muted">Documents de l'entreprise mis à votre disposition par le service RH${ME.user.role === 'manager' ? ' (y compris ceux réservés aux responsables)' : ''}.</p>`}
+    <div class="card"><div class="row" style="justify-content:space-between"><h2>Dossiers</h2>${admin ? '<button type="button" class="ghost small" id="dnewf">Nouveau dossier</button>' : ''}</div>
+      ${d.folders.length ? d.folders.map((f) => `<section class="dfold" style="margin-left:${depth(f.path) * 18}px">
+        <div class="dfold-h"><span>${ICO.folder} <strong>${esc(leaf(f.path))}</strong> <small class="muted">${f.count || ''}</small></span>
+          ${admin ? `<span class="row"><select class="dvis" data-vis="${esc(f.path)}" aria-label="Qui peut voir ce dossier">${Object.entries(LV).map(([k, [, l]]) => `<option value="${k}" ${f.visibility === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${f.preset || f.count ? '' : `<button type="button" class="linkbtn" data-fdel="${esc(f.path)}" title="Supprimer ce dossier vide">✕</button>`}</span>` : ''}</div>
+        ${admin && f.legal ? `<p class="small ${f.visibility === 'all' ? 'muted' : 'warn-t'}">${f.visibility === 'all' ? '' : 'Attention : '}${esc(f.legal)}</p>` : ''}
+        ${docsIn(f.path).map(docRow).join('')}</section>`).join('') : '<p class="muted">Aucun document pour le moment.</p>'}</div>`;
+  v.querySelectorAll('[data-dview]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/docs-entreprise/${b.dataset.dview}/file`, b.dataset.t)));
+  v.querySelectorAll('[data-ddl]').forEach((b) => b.addEventListener('click', () => download(`/api/docs-entreprise/${b.dataset.ddl}/file`, b.dataset.n).catch((e) => toast(e.message))));
+  if (!admin) return;
+  v.querySelectorAll('[data-vis]').forEach((sel) => sel.addEventListener('change', async () => {
+    try { const r = await api('PUT', '/api/docs-entreprise-dossiers', { path: sel.dataset.vis, visibility: sel.value }); toast(r.warning || 'Accès du dossier modifié'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('DELETE', '/api/docs-entreprise-dossiers', { path: b.dataset.fdel }); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  }));
+  $('#dnewf').addEventListener('click', async () => {
+    const p = prompt('Nom du nouveau dossier\n(sous-dossier avec « / », ex. Social et paie/Prud\'hommes)'); if (!p) return;
+    const vis = confirm('Ce dossier doit-il être visible par TOUS les salariés ?\n\nOK = tous les salariés · Annuler = administrateurs uniquement (modifiable ensuite)') ? 'all' : 'admin';
+    try { await api('PUT', '/api/docs-entreprise-dossiers', { path: p, visibility: vis }); toast('Dossier créé'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  });
+  $('#def').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const el = ev.target.elements, file = el.file.files[0]; if (!file) return;
+    const qs = new URLSearchParams({ folder: el.folder.value, name: file.name, title: el.title.value || file.name });
+    if (el.expires_on.value) qs.set('expires_on', el.expires_on.value);
+    try { const r = await fetch(`/api/docs-entreprise?${qs}`, { method: 'POST', body: file }); const x = await r.json(); if (!r.ok) throw new Error(x.error); toast('Document ajouté'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  });
+  v.querySelectorAll('[data-ddel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Retirer définitivement ce document ?')) return;
+    try { await api('DELETE', `/api/docs-entreprise/${b.dataset.ddel}`); toast('Document retiré'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-dren]').forEach((b) => b.addEventListener('click', () => {
+    const row = b.closest('.doc'); if (row.nextElementSibling?.classList.contains('renf')) { row.nextElementSibling.remove(); return; }
+    row.insertAdjacentHTML('afterend', `<form class="renf grid card" style="margin:4px 0 10px;padding:12px">
+      <label>Nom<input name="title" required maxlength="160" value="${esc(b.dataset.t)}"></label>
+      <label>Dossier<select name="folder">${opts}</select></label>
+      <label>Valable jusqu'au<input type="date" name="expires_on" value="${esc(b.dataset.e)}" data-allow-empty="1"></label>
+      <div class="row"><button type="submit" class="small">Enregistrer</button><button type="button" class="ghost small" data-rx>Annuler</button></div></form>`);
+    const f = row.nextElementSibling; f.folder.value = b.dataset.f;
+    f.querySelector('[data-rx]').addEventListener('click', () => f.remove());
+    onSubmit(f, async (x) => { await api('PUT', `/api/docs-entreprise/${b.dataset.dren}`, { ...x, expires_on: x.expires_on || null }); toast('Document modifié'); viewDocsEntreprise(v); });
+  }));
 }
 
 async function viewModeles(v) {
@@ -6532,7 +6616,7 @@ const GUIDE = {
     cat: [
       ['Mon temps de travail', [['#/badger', 'Badger', 'Pointer votre arrivée, vos pauses et votre départ, sur place.'], ['#/temps', 'Mon temps', 'Heures faites, heures supplémentaires, compteur de récupération (RCC) et demande de récupération.'], ['#/planning', 'Planning', 'Vos horaires de la semaine ; saisie de votre semaine de travail habituelle, validée par les RH.']]],
       ['Mes demandes', [['#/conges', 'Absences', 'Demander un congé, une récupération ou une absence, et suivre la réponse ; voir vos soldes.'], ['#/frais', 'Notes de frais', 'Déclarer une dépense avec la photo du justificatif ; remboursement sur le bulletin.']]],
-      ['Mes documents et mon dossier', [['#/coffre', 'Coffre-fort', 'Bulletins de paie, contrats, attestations : à consulter, télécharger, signer en ligne.'], ['#/mes-coordonnees', 'Mes coordonnées', 'Adresse, téléphone, contact d\'urgence, choix bulletin papier ou numérique.'], ['#/mes-entretiens', 'Mes entretiens individuels', 'Préparer votre entretien (annuel, professionnel, de suivi), relire et signer le compte rendu.'], ['#/mutuelle', 'Ma mutuelle', 'Garanties, adhésion ou dispense, attestation.']]],
+      ['Mes documents et mon dossier', [['#/coffre', 'Coffre-fort', 'Bulletins de paie, contrats, attestations : à consulter, télécharger, signer en ligne.'], ['#/documents-entreprise', "Documents de l'entreprise", 'Règlement intérieur, document unique, notes de service et autres documents mis à disposition.'], ['#/mes-coordonnees', 'Mes coordonnées', 'Adresse, téléphone, contact d\'urgence, choix bulletin papier ou numérique.'], ['#/mes-entretiens', 'Mes entretiens individuels', 'Préparer votre entretien (annuel, professionnel, de suivi), relire et signer le compte rendu.'], ['#/mutuelle', 'Ma mutuelle', 'Garanties, adhésion ou dispense, attestation.']]],
       ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signer un document en ligne : lecture, mention « Lu et approuvé », date et mot de passe, avec une preuve.'], ['#/securite', 'Sécurité de mon compte', 'Appareils connectés, dernières connexions, changement de mot de passe.']]],
       ['Bien-être', [['#/bien-etre', 'Bien-être', 'Dire anonymement comment vous allez cette semaine ; contacts d\'écoute et numéros d\'urgence.']]],
       ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Discussions, annonces, événements, annuaire, actualités et affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Qui fait quoi dans l\'entreprise.'], ['#/apprendre', 'Apprendre', 'Dictionnaire des mots de la paie et des RH, mini-formations.']]],
@@ -6566,7 +6650,7 @@ const GUIDE = {
       ['Salariés et dossiers', [['#/salaries', 'Salariés', 'Fiches, invitations, imports, coordonnées pro, salaires.'], ['#/suivi', 'Suivi RH', 'Visites médicales, fins de période d\'essai, titres de séjour, alertes.'], ['#/mutuelle-rh', 'Mutuelle', 'Contrat, adhésions, dispenses à traiter.'], ['#/materiel', 'Matériel', 'Inventaire du matériel prêté, accusés de remise, restitution.']]],
       ['Équipe et temps', [['#/planning', 'Planning', 'Plannings par site, semaine type, import depuis Excel, demandes des salariés.'], ['#/temps-salaries', 'Temps des salariés', 'Badgeages, heures supplémentaires, compteurs, prévu / réalisé.'], ['#/equipe', 'Communauté', 'Annonces, événements, affichage obligatoire, actualités.'], ['#/organigramme', 'Organigramme', 'Import et modification de l\'organigramme.']]],
       ['Paie', [['#/variables', 'Absences et variables', 'Validation des absences, arrêts de travail, primes et variables du mois.'], ['#/paie', 'Bulletins de paie', 'Calcul, livre de paie, cotisations, DSN, écritures comptables.'], ['#/virements', 'Virements', 'Fichier de virement des salaires.'], ['#/frais', 'Notes de frais', 'Validation et remboursement.']]],
-      ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
+      ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/documents-entreprise', "Documents de l'entreprise", 'DUERP, règlement intérieur, PV du CSE, DSN, URSSAF : rangés par dossier, avec un accès réglé dossier par dossier.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
       ['Recruter et former', [['#/recrutement', 'Recrutement', 'Offres, candidatures, page carrières.'], ['#/formation', 'Plan de formation', 'Actions, participants, heures, financements.'], ['#/entretiens', 'Entretiens individuels', 'Entretiens annuels, professionnels, de suivi et de fin de période : planifiés, préparés, signés.'], ['#/simulateur', 'Simulateur d\'embauche', 'Coût d\'un recrutement, aides et allègements.']]],
       ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
       ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signature intégrée à ZotRH, sans abonnement à un service extérieur, avec une preuve pour chaque document.'], ['#/protection', 'Protection des données', 'Les mesures qui protègent les données des salariés et de l\'entreprise.'], ['#/banque', 'Paiement des salaires via Bridge', 'Ce qu\'est Bridge, pourquoi nous l\'avons choisi, et ce qui est transmis.'], ['#/securite', 'Sécurité de mon compte', 'Appareils connectés, historique des connexions, mot de passe.']]],

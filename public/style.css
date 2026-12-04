@@ -1621,3 +1621,10 @@ html[data-ai="on"] .aibtn::after { content: ""; width: 7px; height: 7px; border-
 html:not([data-ai="on"]) .aibtn.ai-opt { display: none; }
 html[data-ai="off"] .aibtn { background: var(--surface); color: var(--bordeaux); border: 1.5px dashed var(--bordeaux); box-shadow: none; }
 @media (max-width: 560px) { .aibtn span { display: none; } .aibtn { padding: 0 9px; } }
+
+/* Documents de l'entreprise */
+.dfold { border-left: 2px solid var(--line-2); padding: 6px 0 6px 12px; margin-top: 6px; }
+.dfold-h { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dfold-h .ico, .dfold-h svg { width: 18px; height: 18px; vertical-align: -3px; color: var(--bordeaux); }
+.dvis { width: auto; padding: 4px 8px; font-size: .82rem; }
+.doc.hronly { background: repeating-linear-gradient(135deg, transparent 0 8px, rgba(180, 120, 0, .05) 8px 16px); }

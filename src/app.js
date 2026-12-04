@@ -57,6 +57,7 @@ const frais = require('./routes/frais');
 const modeles = require('./routes/modeles');
 const obligations = require('./routes/obligations');
 const entretiens = require('./routes/entretiens');
+const docEntreprise = require('./routes/docentreprise');
 const pushRoutes = require('./routes/push');
 const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
@@ -1762,14 +1763,14 @@ function createApp(db, opts = {}) {
     modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais', materiel: 'Matériel (remise / restitution)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
-    d.action, d.action_done_at, d.sha256, d.folder, d.reminded_at`;
+    d.action, d.action_done_at, d.sha256, d.folder, d.reminded_at, COALESCE(d.hr_only, 0) AS hr_only`;
 
   app.get('/api/documents', auth, (req, res) => {
     if (req.user.role === 'manager' && req.query.scope === 'all') throw new HttpError(403, 'Coffre-fort réservé au salarié et au service RH');
     const rows = req.user.role === 'admin' && req.query.scope === 'all'
       ? q.all(`SELECT ${DOC_COLS}, e.first_name, e.last_name FROM documents d JOIN employees e ON e.id = d.employee_id
           WHERE d.company_id = ? ORDER BY COALESCE(d.period, substr(d.uploaded_at, 1, 7)) DESC, d.uploaded_at DESC, e.last_name`, req.user.company_id)
-      : q.all(`SELECT ${DOC_COLS} FROM documents d WHERE d.employee_id = ? ORDER BY COALESCE(d.period, substr(d.uploaded_at, 1, 7)) DESC, d.uploaded_at DESC, d.id DESC`, req.user.employee_id || -1);
+      : q.all(`SELECT ${DOC_COLS} FROM documents d WHERE d.employee_id = ? AND COALESCE(d.hr_only, 0) = 0 ORDER BY COALESCE(d.period, substr(d.uploaded_at, 1, 7)) DESC, d.uploaded_at DESC, d.id DESC`, req.user.employee_id || -1);
     res.json(rows);
   });
 
@@ -1784,6 +1785,9 @@ function createApp(db, opts = {}) {
     if (folder) q.run('INSERT OR IGNORE INTO vault_folders (company_id, path) VALUES (?,?)', req.user.company_id, folder);
     if (!DOC_KINDS[kind]) throw bad('Type de document inconnu');
     if (action && !['ack', 'sign'].includes(action)) throw bad('Action inconnue');
+    const hrOnly = req.query.hr_only === '1' ? 1 : 0;
+    if (hrOnly && action) throw bad('Un document réservé RH n\'est pas visible du salarié : il ne peut pas lui demander de signature ni d\'accusé de réception');
+    if (hrOnly && employee_id === 'all') throw bad('Un document réservé RH se dépose salarié par salarié');
     const docTitle = String(title || DOC_KINDS[kind]).slice(0, 120);
     const targets = employee_id === 'all'
       ? q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', req.user.company_id)
@@ -1793,9 +1797,9 @@ function createApp(db, opts = {}) {
       const key = `${req.user.company_id}/${token()}.bin`;
       fs.mkdirSync(path.dirname(vaultPath(key)), { recursive: true });
       fs.writeFileSync(vaultPath(key), encryptBuffer(buf), { mode: 0o600 });
-      q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by, action, folder)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, kind, R.localDate(new Date()).slice(0, 7), docTitle, key,
-      buf.length, hash, req.user.id, action || null, folder);
+      q.run(`INSERT INTO documents (company_id, employee_id, kind, period, title, storage_key, size_bytes, sha256, uploaded_by, action, folder, hr_only)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, e.id, kind, R.localDate(new Date()).slice(0, 7), docTitle, key,
+      buf.length, hash, req.user.id, action || null, folder, hrOnly);
     }
     audit(req, 'document.upload', { kind, title: docTitle, count: targets.length, action: action || null });
     res.status(201).json({ created: targets.length });
@@ -1806,7 +1810,7 @@ function createApp(db, opts = {}) {
   // du document signé, l'horodatage, l'adresse IP et le navigateur.
   app.post('/api/documents/:id/action', auth, (req, res) => {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
-    if (!d || d.employee_id !== req.user.employee_id) throw new HttpError(404, 'Document introuvable');
+    if (!d || d.employee_id !== req.user.employee_id || d.hr_only) throw new HttpError(404, 'Document introuvable');
     if (!d.action) throw bad('Aucune action demandée sur ce document');
     if (d.action_done_at) throw bad('Déjà fait le ' + d.action_done_at);
     if (!d.first_viewed_at) throw bad("Ouvrez d'abord le document pour le lire");
@@ -1832,6 +1836,18 @@ function createApp(db, opts = {}) {
     res.json({ ok: true, proof });
   });
 
+  // Réservé RH : le document reste dans le dossier du salarié mais il ne le voit pas dans son espace
+  app.put('/api/documents/:id/reserve-rh', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    const on = Boolean((req.body || {}).hr_only);
+    if (on && d.action) throw bad('Ce document attend (ou a reçu) une signature ou un accusé de réception du salarié : il doit rester visible pour lui');
+    if (on && d.kind === 'bulletin') throw bad('Un bulletin de paie doit rester accessible au salarié');
+    q.run('UPDATE documents SET hr_only = ? WHERE id = ?', on ? 1 : 0, d.id);
+    audit(req, 'document.reserve_rh', { id: d.id, hr_only: on });
+    res.json({ ok: true, hr_only: on });
+  });
+
   app.get('/api/documents/:id/proof', auth, (req, res) => {
     const d = q.get(`SELECT d.*, e.first_name, e.last_name FROM documents d JOIN employees e ON e.id = d.employee_id
       WHERE d.id = ? AND d.company_id = ?`, req.params.id, req.user.company_id);
@@ -1844,7 +1860,8 @@ function createApp(db, opts = {}) {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     const own = d && d.employee_id === req.user.employee_id;
     // Un document d'un autre salarié est « introuvable » : on ne révèle pas son existence.
-    if (!d || (!own && req.user.role !== 'admin')) throw new HttpError(404, 'Document introuvable');
+    // Document « réservé RH » : invisible pour le salarié concerné (sauf s'il est lui-même administrateur)
+    if (!d || (!own && req.user.role !== 'admin') || (d.hr_only && req.user.role !== 'admin')) throw new HttpError(404, 'Document introuvable');
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
     if (sha256(bytes) !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
@@ -2324,6 +2341,7 @@ function createApp(db, opts = {}) {
   const mutuelleHooks = [];
   const mdl = modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
+  docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
