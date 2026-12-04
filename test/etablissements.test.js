@@ -75,7 +75,7 @@ test('import des salariés depuis un tableau : aperçu, erreurs expliquées, cr�
     + 'Sans;Date;Accueil;CDI;;;35;;;\n'
     + 'A;C;Responsable RH;CDI;01/01/2024;;35;;;\n';
   const p = (await call('POST', '/api/employees/import', csv, 'text/csv')).data;
-  assert.deepEqual(p.summary, { create: 3, update: 1, skipped: 1 });
+  assert.deepEqual(p.summary, { create: 3, update: 1, unchanged: 0, skipped: 1 });
   assert.ok(p.columns.some((c) => c.field === 'Date de fin' && c.header === 'Date de fin de contrat'));
   assert.deepEqual(p.ignored_columns, ['Remarques']);
   assert.match(p.rows.find((r) => r.last_name === 'Grondin').warnings[0], /date de fin à compléter/);

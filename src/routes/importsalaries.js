@@ -26,6 +26,20 @@ const COLS = [
   ['benefits', ['avantages', 'avantages en nature', 'bon essence', 'frais kilometriques']], ['image_rights', ['droit a l image', 'droit image']],
   ['nir', ['numero de securite sociale', 'n de securite sociale', 'securite sociale', 'nir', 'n ss', 'numero ss']],
 ];
+const FIELD_LABEL = { job_title: 'Poste', department: 'Service', site_id: 'Site', contract_type: 'Contrat', start_date: "Date d'entrée", end_date: 'Date de fin',
+  weekly_hours: 'Heures par semaine', base_salary_cents: 'Salaire brut', matricule: 'Matricule', phone_pro: 'Téléphone pro', email_pro: 'E-mail pro', cdd_reason: 'Motif du CDD',
+  birth_date: 'Date de naissance', medical_visit_date: 'Visite médicale', mutuelle: 'Mutuelle', classification: 'Classification', cadre: 'Statut cadre', pole: 'Pôle',
+  benefits: 'Avantages', image_rights: "Droit à l'image" };
+/** Valeur lisible pour l'aperçu des changements. */
+function show(k, v, sites = []) {
+  if (v === null || v === undefined || v === '') return '—';
+  if (/_date$/.test(k) && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v.split('-').reverse().join('/');
+  if (k === 'base_salary_cents') return `${(v / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €`;
+  if (k === 'weekly_hours') return `${String(v).replace('.', ',')} h`;
+  if (k === 'site_id') return sites.find((s) => s.id === v)?.name || String(v);
+  if (k === 'cadre') return v ? 'cadre' : 'non cadre';
+  return String(v);
+}
 const TEMPLATE = ['Nom', 'Prénom', 'Poste', 'Service', 'Site', 'Contrat', "Date d'entrée", 'Date de fin', 'Heures par semaine', 'Salaire brut', 'Matricule', 'Téléphone pro', 'E-mail pro', 'Motif du CDD'];
 
 function cellText(v) {
@@ -100,7 +114,7 @@ function register(app, ctx) {
         }
       }
       if (idx.last_name === undefined && idx.full_name === undefined) throw bad('Colonne « Nom » introuvable');
-      const emps = q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id);
+      const emps = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id);
       const sites = q.all('SELECT id, name FROM sites WHERE company_id = ?', req.user.company_id);
       const find = (f, l) => emps.find((e) => norm(e.first_name) === norm(f) && norm(e.last_name) === norm(l));
       const out = [];
@@ -112,16 +126,21 @@ function register(app, ctx) {
         if (!last && !first) continue;
         const errors = [], warnings = [];
         if (!first) errors.push('prénom manquant');
-        const start = toDate(get('start_date')); if (!start) errors.push("date d'entrée manquante ou illisible");
-        const contract = toContract(get('contract_type')); if (!contract) errors.push(`contrat « ${get('contract_type')} » non reconnu (CDI, CDD, apprentissage, stage)`);
+        // Salarié déjà présent : reconnu par le matricule s'il est dans le fichier, sinon par le nom et le prénom.
+        // Pour une mise à jour, seules les colonnes remplies comptent : rien n'est exigé, rien n'est remis par défaut.
+        const existing = (get('matricule') && emps.find((e) => e.matricule && norm(e.matricule) === norm(get('matricule')))) || find(first, last);
+        const start = toDate(get('start_date'));
+        if (!start && (!existing || get('start_date'))) (existing ? warnings : errors).push(get('start_date') ? `date d'entrée « ${get('start_date')} » illisible${existing ? ' (ignorée)' : ''}` : "date d'entrée manquante");
+        const contract = toContract(get('contract_type'));
+        if (!contract && (!existing || get('contract_type'))) (existing ? warnings : errors).push(`contrat « ${get('contract_type')} » non reconnu (CDI, CDD, apprentissage, stage)${existing ? ' : ignoré' : ''}`);
         const rawEnd = get('end_date');
         let end = rawEnd ? toDate(rawEnd) : null;
         if (contract === 'CDI') end = null; // un CDI n'a pas de date de fin (« CDI », « - », « indéterminée »… sont ignorés)
         else if (rawEnd && !end) warnings.push(`date de fin « ${rawEnd} » illisible : à compléter dans la fiche`);
         else if (contract && !end) warnings.push('date de fin à compléter dans la fiche');
         const hm = /(\d+(?:[.,]\d+)?)/.exec(get('weekly_hours'));
-        let hours = hm ? Number(hm[1].replace(',', '.')) : 35;
-        if (!(hours > 0 && hours <= 48)) { warnings.push(`heures « ${get('weekly_hours')} » non comprises : 35 h retenues`); hours = 35; }
+        let hours = hm ? Number(hm[1].replace(',', '.')) : (existing ? null : 35);
+        if (hours !== null && !(hours > 0 && hours <= 48)) { warnings.push(`heures « ${get('weekly_hours')} » non comprises : ${existing ? 'ignorées' : '35 h retenues'}`); hours = existing ? null : 35; }
         const salary = get('base_salary') ? Math.round(Number(get('base_salary').replace(/\s|€/g, '').replace(',', '.')) * 100) : null;
         if (get('base_salary') && !Number.isFinite(salary)) warnings.push('salaire illisible (ignoré)');
         let siteId = null;
@@ -145,13 +164,24 @@ function register(app, ctx) {
         if (get('nir')) warnings.push('n° de sécurité sociale non importé : à saisir dans « Identité pour la DSN » (enregistré chiffré)');
         const used = new Set(Object.values(idx));
         const extra = rows[hi].map((h, i) => (!used.has(i) && h && String(r[i] ?? '').trim() ? `${h} : ${String(r[i]).trim()}` : null)).filter(Boolean);
-        const existing = find(first, last);
-        out.push({ extra, personal, first_name: first, last_name: last, existing_id: existing?.id || null, action: errors.length ? 'ignoré' : existing ? 'mis à jour' : 'créé', errors, warnings,
+        const row = { extra, personal, first_name: existing?.first_name || first, last_name: existing?.last_name || last, existing_id: existing?.id || null, action: errors.length ? 'ignoré' : existing ? 'mis à jour' : 'créé', errors, warnings,
           data: { job_title: get('job_title') || null, department: get('department') || null, site_id: siteId, contract_type: contract, start_date: start, end_date: end,
             weekly_hours: hours, base_salary_cents: Number.isFinite(salary) ? salary : null, matricule: get('matricule') || null, phone_pro: phone,
             email_pro: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null, cdd_reason: get('cdd_reason') || null,
             birth_date: get('birth_date') ? toDate(get('birth_date')) : null, medical_visit_date: med, mutuelle, classification: get('classification') || null, cadre,
-            pole: get('pole') || null, benefits: get('benefits') || null, image_rights: image } });
+            pole: get('pole') || null, benefits: get('benefits') || null, image_rights: image } };
+        // Ce qui change réellement sur la fiche existante (ancienne valeur → nouvelle)
+        if (existing && !errors.length) {
+          row.changes = [];
+          for (const [k, v] of Object.entries(row.data)) {
+            if (v === null || v === undefined || String(v) === String(existing[k] ?? '')) continue;
+            row.changes.push({ field: k, label: FIELD_LABEL[k] || k, before: show(k, existing[k], sites), after: show(k, v, sites), value: v });
+          }
+          if (row.data.contract_type === 'CDI' && existing.end_date) row.changes.push({ field: 'end_date', label: 'Date de fin', before: show('end_date', existing.end_date), after: '(aucune : CDI)', value: null });
+          if (personal && personal !== existing.personal_contact) row.changes.push({ field: 'personal_contact', label: 'Coordonnées personnelles', before: existing.personal_contact ? 'renseignées' : '—', after: 'mises à jour', value: personal });
+          if (!row.changes.length) row.action = 'inchangé';
+        }
+        out.push(row);
       }
       if (!out.length) throw bad('Aucune ligne de salarié trouvée sous les titres');
       const token = require('node:crypto').randomBytes(12).toString('hex');
@@ -164,8 +194,8 @@ function register(app, ctx) {
       const used = new Set(Object.values(idx));
       const kept = out.reduce((a, x) => a + x.extra.length, 0);
       res.json({ token, kept_in_notes: kept, columns: Object.entries(idx).map(([f, i]) => ({ field: LABEL[f], header: rows[hi][i] })),
-        ignored_columns: rows[hi].filter((h, i) => h && !used.has(i)), rows: out.map(({ data, ...x }) => ({ ...x, job_title: data.job_title, contract_type: data.contract_type, start_date: data.start_date })),
-        summary: { create: out.filter((x) => x.action === 'créé').length, update: out.filter((x) => x.action === 'mis à jour').length, skipped: out.filter((x) => x.action === 'ignoré').length } });
+        ignored_columns: rows[hi].filter((h, i) => h && !used.has(i)), rows: out.map(({ data, ...x }) => ({ ...x, changes: (x.changes || []).map(({ value, ...c }) => c), job_title: data.job_title, contract_type: data.contract_type, start_date: data.start_date })),
+        summary: { create: out.filter((x) => x.action === 'créé').length, update: out.filter((x) => x.action === 'mis à jour').length, unchanged: out.filter((x) => x.action === 'inchangé').length, skipped: out.filter((x) => x.action === 'ignoré').length } });
     } catch (err) { next(err); }
   });
 
@@ -175,13 +205,15 @@ function register(app, ctx) {
     let created = 0, updated = 0;
     db.exec('BEGIN');
     try {
-      for (const r of p.rows.filter((x) => x.action !== 'ignoré')) {
+      for (const r of p.rows.filter((x) => x.action === 'créé' || x.action === 'mis à jour')) {
         const d = { ...r.data };
         if (r.personal) d.personal_contact = r.personal;
         let id = r.existing_id;
         if (r.existing_id) {
-          const keys = Object.keys(d).filter((k) => d[k] !== null && d[k] !== undefined);
-          q.run(`UPDATE employees SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ? AND company_id = ?`, ...keys.map((k) => d[k]), r.existing_id, req.user.company_id);
+          // Seuls les champs qui changent sont modifiés ; la liste est gardée au journal
+          const ch = r.changes || [];
+          if (ch.length) q.run(`UPDATE employees SET ${ch.map((c) => `${c.field} = ?`).join(', ')} WHERE id = ? AND company_id = ?`, ...ch.map((c) => c.value), r.existing_id, req.user.company_id);
+          audit(req, 'employee.import_update', { id: r.existing_id, fields: ch.map((c) => c.field) });
           updated++;
         } else {
           const x = q.run(`INSERT INTO employees (company_id, first_name, last_name, job_title, department, site_id, contract_type, cdd_reason, start_date, end_date, weekly_hours,

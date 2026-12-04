@@ -125,3 +125,25 @@ test('documents de l\'entreprise : accès par dossier, et document « réservé 
   await a('PUT', `/api/documents/${hidden.id}/reserve-rh`, { hr_only: false });
   assert.equal((await (await s('GET', '/api/documents')).json()).length, 2);
 });
+
+test('mise à jour des fiches par un tableau à jour : seules les colonnes remplies, aperçu des changements', async (t) => {
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', weekly_hours: 28, job_title: 'Formatrice' })).json();
+  const kev = await (await a('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2021-02-01', job_title: 'Assistant' })).json();
+  await a('PUT', `/api/employees/${kev.id}`, { matricule: 'M042' });
+  // Tableau partiel : ni date d'entrée, ni contrat, ni heures ; Kévin reconnu par son matricule malgré une faute dans le nom
+  const csv = Buffer.from('Nom;Prénom;Poste;Téléphone pro;Matricule\nHoarau;Léa;Responsable pédagogique;0692 11 22 33;\nPayett;Kevin;Assistant;;M042\n');
+  const prev = await (await a('POST', '/api/employees/import', null, csv)).json();
+  assert.equal(prev.summary.skipped, 0, JSON.stringify(prev.rows));
+  assert.equal(prev.summary.create, 0, 'aucun doublon créé');
+  const rl = prev.rows.find((x) => x.existing_id === lea.id);
+  assert.equal(rl.action, 'mis à jour');
+  assert.deepEqual(rl.changes.map((c) => [c.label, c.before, c.after]), [['Poste', 'Formatrice', 'Responsable pédagogique'], ['Téléphone pro', '—', '0692 11 22 33']]);
+  assert.equal(prev.rows.find((x) => x.existing_id === kev.id).action, 'inchangé');
+  await a('POST', `/api/employees/import/${prev.token}/apply`);
+  const after = (await (await a('GET', '/api/employees')).json()).find((x) => x.id === lea.id);
+  assert.equal(after.job_title, 'Responsable pédagogique');
+  assert.equal(after.weekly_hours, 28, 'les heures absentes du tableau ne sont pas remises à 35');
+  assert.equal(after.start_date, '2020-01-06');
+});

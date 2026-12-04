@@ -4604,12 +4604,13 @@ async function viewEmployees(v) {
   });
   $('#impbtn').addEventListener('click', () => {
     const box = $('#impbox');
-    box.innerHTML = `<div class="card"><h2>Importer des salariés depuis Excel</h2>
+    box.innerHTML = `<div class="card"><h2>Importer ou mettre à jour des salariés depuis Excel</h2>
       <p class="small">Une ligne par salarié. Colonnes reconnues : <strong>Nom, Prénom, Date d'entrée</strong> (obligatoires), et si vous les avez : Poste, Service, Site, Contrat (CDI, CDD, apprentissage, stage), Date de fin, Heures par semaine, Salaire brut, Matricule, Téléphone pro, E-mail pro, Motif du CDD. L'ordre des colonnes n'a pas d'importance.</p>
       <div class="row"><button type="button" class="ghost" id="imptpl">Télécharger le modèle à remplir</button>
         <label class="ghost-file"><input type="file" id="impfile" accept=".xlsx,.csv,text/csv" hidden><span class="btnlike">Choisir mon fichier (.xlsx ou .csv)</span></label>
         <button type="button" class="ghost" id="impx">Fermer</button></div>
-      <p class="small muted">Vous voyez un aperçu avant tout enregistrement. Un salarié déjà présent (même nom et prénom) est mis à jour au lieu d'être créé en double. Les colonnes que ZotRH ne connaît pas sont gardées dans une note du dossier de chaque salarié.</p>
+      <p class="small"><strong>Pour mettre à jour les fiches</strong> : importez simplement votre tableau à jour, même avec seulement quelques colonnes (ex. Nom, Prénom, Poste, Téléphone). Seules les colonnes remplies sont prises en compte : rien n'est effacé, et vous voyez <strong>chaque changement (ancienne valeur → nouvelle)</strong> avant d'enregistrer.</p>
+      <p class="small muted">Un salarié déjà présent est reconnu par son matricule (s'il est dans le fichier), sinon par son nom et son prénom : il est mis à jour au lieu d'être créé en double. Les colonnes que ZotRH ne connaît pas sont gardées dans une note du dossier de chaque salarié.</p>
       <p class="small"><strong>Ensuite, les documents</strong> (contrats, visites médicales, mutuelle, droit à l'image…) : <a href="#/suivi" id="todocs">importez tous les PDF d'un coup</a>. Chacun est rangé chez le bon salarié d'après le nom du fichier, et la fiche se complète (date de visite, mutuelle, droit à l'image).</p><div id="impres"></div></div>`;
     box.scrollIntoView({ behavior: 'smooth' });
     $('#impx').addEventListener('click', () => { box.innerHTML = ''; });
@@ -4620,11 +4621,11 @@ async function viewEmployees(v) {
       try {
         const r = await fetch('/api/employees/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
         const p = await r.json(); if (!r.ok) throw new Error(p.error);
-        $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> : la raison est indiquée sur chaque ligne` : ''}.
+        $('#impres').innerHTML = `<div class="alert info">${p.summary.create} à créer, ${p.summary.update} à mettre à jour${p.summary.unchanged ? `, ${p.summary.unchanged} déjà à jour` : ''}${p.summary.skipped ? `, <strong>${p.summary.skipped} ignoré(s)</strong> : la raison est indiquée sur chaque ligne` : ''}.
             <small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}${p.ignored_columns.length ? `<br>Autres colonnes (${p.ignored_columns.map((h) => `« ${esc(h)} »`).join(', ')}) : rien n'est perdu, elles sont conservées dans une note du dossier de chaque salarié (Suivi RH).` : ''}</small></div>
-          <div class="table-wrap"><table class="imp-table"><thead><tr><th>Salarié</th><th>Action</th><th>Pourquoi / à savoir</th><th>Poste</th><th>Contrat</th><th>Entrée</th></tr></thead><tbody>
-          ${p.rows.map((x) => `<tr><td>${pn(x)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : ''}">${esc(x.action)}</span></td>
-            <td>${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('') || '<small class="muted">—</small>'}</td>
+          <div class="table-wrap"><table class="imp-table"><thead><tr><th>Salarié</th><th>Action</th><th>Ce qui change / à savoir</th><th>Poste</th><th>Contrat</th><th>Entrée</th></tr></thead><tbody>
+          ${p.rows.map((x) => `<tr><td>${pn(x)}</td><td><span class="pill ${x.action === 'ignoré' ? 'bad' : x.action === 'créé' ? 'ok' : x.action === 'inchangé' ? 'muted' : 'warn'}">${esc(x.action)}</span></td>
+            <td>${(x.changes || []).map((c) => `<small style="display:block"><strong>${esc(c.label)}</strong> : <s class="muted">${esc(c.before)}</s> → ${esc(c.after)}</small>`).join('')}${[...x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`), ...x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`)].join('') || ((x.changes || []).length ? '' : '<small class="muted">—</small>')}</td>
             <td>${esc(x.job_title || '')}</td><td>${esc(CONTRACTS[x.contract_type] || '')}</td><td>${fr(x.start_date)}</td></tr>`).join('')}</tbody></table></div>
           ${p.summary.create + p.summary.update ? `<button type="button" id="impgo">Enregistrer ${p.summary.create + p.summary.update} salarié(s)</button>` : '<p class="small">Corrigez le fichier puis rechargez-le.</p>'}`;
         $('#impgo')?.addEventListener('click', async () => { try { const x = await api('POST', `/api/employees/import/${p.token}/apply`); toast(`${x.created} salarié(s) créé(s), ${x.updated} mis à jour`); router(); } catch (e) { toast(e.message); } });
