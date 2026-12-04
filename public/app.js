@@ -4794,7 +4794,9 @@ async function todoPanel(box, emps, sites) {
       ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN lus dans un RIB, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanall">J'ai vérifié les ${ibanIds.length} IBAN</button>` : ''}</li>` : ''}</ul>
     ${ia ? `<div class="alert low" id="iabox" style="display:block;margin:10px 0"><strong>Lecture des scans par l'intelligence artificielle</strong>
       <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
-      ${!ia.available ? '<p class="small muted">L\'intelligence artificielle n\'est pas configurée sur ce serveur (même réglage que l\'Assistant RH).</p>' : `<label class="row small" style="gap:6px"><input type="checkbox" id="iaon" ${ia.enabled ? 'checked' : ''}> J'active la lecture des scans par l'IA pour mon entreprise</label>
+      ${!ia.available ? '<p class="small"><span class="pill bad">non configurée</span> La clé de l\'intelligence artificielle (ANTHROPIC_API_KEY) est absente du serveur : ajoutez-la dans /etc/zotrh/zotrh.env puis redémarrez ZotRH.</p>' : `
+      <p class="row small" style="gap:8px;align-items:center;margin:6px 0">${ia.enabled ? '<span class="pill ok">activée</span> <button type="button" class="ghost small" id="iaoff">Désactiver</button>' : '<span class="pill">désactivée</span> <button type="button" class="small" id="iaon">Activer la lecture par l\'IA</button>'}
+        <button type="button" class="ghost small" id="iatest">Tester la connexion</button> <span id="iatestres"></span></p>
       ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Faire lire les documents par l'IA (${ia.pending})</button> <small class="muted">environ 10 secondes par document ; la lecture continue toute seule jusqu'au bout</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à saisir à la main ou à demander au salarié.</p>') : ''}<div id="iares"></div>`}</div>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
@@ -4806,9 +4808,13 @@ async function todoPanel(box, emps, sites) {
   const ibanOk = async (ids, how) => { for (const id of ids) await api('POST', `/api/employees/${id}/iban-confirme`, { how }); toast(`${ids.length} IBAN confirmé(s)`); todoPanel(box, emps, sites); };
   box.querySelectorAll('[data-tdiban]').forEach((x) => x.addEventListener('click', () => { if (confirm('Avez-vous vérifié cet IBAN avec le salarié (de vive voix, ou sur le RIB qu\'il vous a remis lui-même) ?')) ibanOk([Number(x.dataset.tdiban)], 'liste reste à faire'); }));
   $('#tdibanall')?.addEventListener('click', () => { if (confirm(`Confirmer les ${ibanIds.length} IBAN ? Faites-le seulement si ces RIB vous ont été remis par les salariés eux-mêmes (dossiers d'embauche). Un IBAN modifié plus tard devra de nouveau être confirmé.`)) ibanOk(ibanIds, 'confirmation groupée (RIB des dossiers)'); });
-  $('#iaon')?.addEventListener('change', async (ev) => {
-    if (ev.target.checked && !confirm('Activer la lecture des scans par l\'IA ? Les documents concernés (RIB, attestations, bulletins…) seront envoyés à Anthropic, sans le nom du salarié. Pensez à renvoyer la note d\'information RGPD aux salariés.')) { ev.target.checked = false; return; }
-    await api('PUT', '/api/lecture-ia', { enabled: ev.target.checked }); todoPanel(box, emps, sites);
+  $('#iaon')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: true }); toast('Lecture par l\'IA activée'); todoPanel(box, emps, sites); });
+  $('#iaoff')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: false }); toast('Lecture par l\'IA désactivée'); todoPanel(box, emps, sites); });
+  $('#iatest')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; $('#iatestres').textContent = 'Test en cours…';
+    const t = await api('POST', '/api/lecture-ia/test', {}).catch((err) => ({ ok: false, message: err.message }));
+    ev.target.disabled = false;
+    $('#iatestres').innerHTML = `<span class="pill ${t.ok ? 'ok' : 'bad'}">${t.ok ? 'OK' : 'échec'}</span> ${esc(t.message)}`;
   });
   $('#iago')?.addEventListener('click', async (ev) => {
     const btn = ev.target, start = ia.pending; btn.disabled = true;

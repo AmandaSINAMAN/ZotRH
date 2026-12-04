@@ -1171,6 +1171,32 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     return out;
   }
 
+  /** Erreur du service d'IA expliquée simplement (global = inutile d'essayer les documents suivants). */
+  const explain = (err) => {
+    const st = err?.status, msg = String(err?.error?.error?.message || err?.message || '').slice(0, 200);
+    if (st === 401) return { global: true, text: 'La clé de l\'intelligence artificielle est refusée par Anthropic (clé invalide ou supprimée). Vérifiez ANTHROPIC_API_KEY sur le serveur.' };
+    if (st === 403) return { global: true, text: 'Cette clé n\'a pas le droit d\'utiliser ce service (droits du compte Anthropic).' };
+    if (st === 404) return { global: true, text: 'Le modèle d\'IA n\'est pas disponible pour cette clé.' };
+    if (st === 402 || /credit|billing|balance/i.test(msg)) return { global: true, text: 'Le compte Anthropic n\'a plus de crédit : rechargez-le sur console.anthropic.com (Billing).' };
+    if (st === 429) return { global: true, text: 'Le compte Anthropic a atteint sa limite de demandes par minute. Attendez une minute et relancez ; la limite augmente avec l\'usage du compte.' };
+    if (st === 529 || st === 503) return { global: true, text: 'Le service d\'IA est surchargé en ce moment : relancez dans quelques minutes.' };
+    if (st === 413) return { global: false, doc: true, text: 'Document trop lourd pour être lu.' };
+    if (st === 400) return { global: false, doc: true, text: `Document refusé par l'IA : ${msg}` };
+    if (!st) return { global: true, text: `Le serveur n'arrive pas à joindre le service d'IA (${msg || 'connexion impossible'}).` };
+    return { global: false, text: `Erreur ${st} : ${msg}` };
+  };
+  /** Test de connexion : une toute petite demande, sans aucune donnée de l'entreprise. */
+  app.post('/api/lecture-ia/test', auth, role('admin'), async (req, res) => {
+    const ai = getAi();
+    if (!ai) return res.json({ ok: false, message: 'L\'intelligence artificielle n\'est pas configurée sur ce serveur : la clé ANTHROPIC_API_KEY est absente de /etc/zotrh/zotrh.env.' });
+    try {
+      await ai.messages.create({ model: AI_MODEL, max_tokens: 200, output_config: { effort: 'low' }, messages: [{ role: 'user', content: 'Réponds simplement : OK' }] });
+      res.json({ ok: true, message: 'Connexion réussie : l\'intelligence artificielle répond.' });
+    } catch (err) {
+      console.error('Test IA :', err?.status || '', err?.message);
+      res.json({ ok: false, message: explain(err).text, status: err?.status || null });
+    }
+  });
   app.get('/api/lecture-ia', auth, role('admin'), (req, res) => {
     const c = q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', req.user.company_id);
     res.json({ enabled: Boolean(c?.ai_doc_reading), available: Boolean(getAi()), pending: c?.ai_doc_reading ? aiCandidates(req.user.company_id).length : null });
@@ -1191,19 +1217,6 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       const batch = list.slice(0, 8);
       const today = new Date().toISOString().slice(0, 10);
       const filled = []; let read = 0, errors = 0, stop = null; const reasons = new Map();
-      const explain = (err) => {
-        const st = err?.status, msg = String(err?.error?.error?.message || err?.message || '').slice(0, 200);
-        if (st === 401) return { global: true, text: 'La clé de l\'intelligence artificielle est refusée par Anthropic (clé invalide ou supprimée). Vérifiez ANTHROPIC_API_KEY sur le serveur.' };
-        if (st === 403) return { global: true, text: 'Cette clé n\'a pas le droit d\'utiliser ce service (droits du compte Anthropic).' };
-        if (st === 404) return { global: true, text: 'Le modèle d\'IA n\'est pas disponible pour cette clé.' };
-        if (st === 402 || /credit|billing|balance/i.test(msg)) return { global: true, text: 'Le compte Anthropic n\'a plus de crédit : rechargez-le sur console.anthropic.com (Billing).' };
-        if (st === 429) return { global: true, text: 'Le compte Anthropic a atteint sa limite de demandes par minute. Attendez une minute et relancez ; la limite augmente avec l\'usage du compte.' };
-        if (st === 529 || st === 503) return { global: true, text: 'Le service d\'IA est surchargé en ce moment : relancez dans quelques minutes.' };
-        if (st === 413) return { global: false, doc: true, text: 'Document trop lourd pour être lu.' };
-        if (st === 400) return { global: false, doc: true, text: `Document refusé par l'IA : ${msg}` };
-        if (!st) return { global: true, text: `Le serveur n'arrive pas à joindre le service d'IA (${msg || 'connexion impossible'}).` };
-        return { global: false, text: `Erreur ${st} : ${msg}` };
-      };
       const one = async (d) => {
         let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { errors++; reasons.set('fichier', 'Fichier introuvable dans le coffre-fort.'); q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, 'erreur'); return; }
         let x;

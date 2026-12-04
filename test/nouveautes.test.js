@@ -499,6 +499,8 @@ test('lecture des scans par l\'IA : une erreur (clé refusée) est expliquée et
   assert.equal(r.read, 0); assert.match(r.stop, /clé/);
   assert.equal(calls, 1, 'arrêt dès la première erreur générale');
   assert.equal((await (await a('GET', '/api/lecture-ia')).json()).pending, 1);
+  const tst = await (await a('POST', '/api/lecture-ia/test', {})).json();
+  assert.equal(tst.ok, false); assert.match(tst.message, /clé/);
 });
 
 test('RIB : le salarié demande le changement depuis son espace, le service RH valide après vérification', async (t) => {
