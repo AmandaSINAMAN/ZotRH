@@ -4364,7 +4364,8 @@ async function bulkImportPanel(box, onDone) {
       ${c.others?.length ? `<div class="alert info">Vos autres structures ont aussi des documents : ${c.others.map((o) => `${esc(o.name)} (${o.n})`).join(', ')}. La suppression ne concerne que la structure affichée : changez de structure en haut du menu pour les traiter.</div>` : ''}
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="importes" checked style="width:auto"> Les documents importés seulement (${c.imported})</label>
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="tous" style="width:auto"> Tous les documents du coffre-fort (${c.all - c.signed}), y compris ceux importés avant le journal des imports</label>
-      <p class="muted">Les fiches salariés, le Suivi RH saisi à la main et les paramètres ne sont pas touchés. Le journal des imports est remis à zéro. Cette suppression est définitive.</p>
+      <label class="row" style="gap:6px"><input type="checkbox" id="brfiches" checked style="width:auto"> Vider aussi les salaires remplis automatiquement à partir des documents (ceux saisis à la main ou venus de l'import Excel sont gardés)</label>
+      <p class="muted">Les fiches salariés (hors option ci-dessus), le Suivi RH saisi à la main et les paramètres ne sont pas touchés. Le journal des imports est remis à zéro. Cette suppression est définitive.</p>
       <div class="row"><input id="brconf" placeholder="Tapez SUPPRIMER" style="max-width:220px" autocomplete="off"><button type="button" class="danger" id="brgo" disabled>Supprimer les documents</button></div>`;
     const conf = rb.querySelector('#brconf'), go = rb.querySelector('#brgo');
     conf.addEventListener('input', () => { go.disabled = conf.value.trim().toUpperCase() !== 'SUPPRIMER'; });
@@ -4372,8 +4373,8 @@ async function bulkImportPanel(box, onDone) {
       const scope = rb.querySelector('[name="brscope"]:checked').value;
       go.disabled = true;
       try {
-        const r = await api('POST', '/api/import/documents/supprimer', { scope, confirm: conf.value });
-        toast(`${r.deleted} document(s) supprimé(s).${r.remaining ? ` Il reste ${r.remaining} document(s)${r.kept_signed ? `, dont ${r.kept_signed} signé(s) (preuves)` : ''}${scope === 'importes' ? ' : choisissez « Tous les documents » pour les retirer aussi' : ''}.` : ' Le coffre-fort est vide : vous pouvez relancer l\'import.'}`);
+        const r = await api('POST', '/api/import/documents/supprimer', { scope, confirm: conf.value, fiches: rb.querySelector('#brfiches').checked });
+        toast(`${r.deleted} document(s) supprimé(s).${r.salaries_cleared ? ` ${r.salaries_cleared} salaire(s) lu(s) automatiquement vidé(s).` : ''}${r.remaining ? ` Il reste ${r.remaining} document(s)${r.kept_signed ? `, dont ${r.kept_signed} signé(s) (preuves)` : ''}${scope === 'importes' ? ' : choisissez « Tous les documents » pour les retirer aussi' : ''}.` : ' Le coffre-fort est vide : vous pouvez relancer l\'import.'}`);
         results.length = 0; render(); reset(); journal();
       } catch (e) { toast(e.message); go.disabled = false; }
     });

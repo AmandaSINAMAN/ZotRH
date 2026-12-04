@@ -663,11 +663,18 @@ function register(app, ctx) {
         q.run('DELETE FROM documents WHERE id = ?', d.id);
       }
       if (req.body?.journal !== false && !empId) q.run('DELETE FROM import_log WHERE company_id = ?', c);
+      for (const d of docs) q.run('DELETE FROM doc_ai_reads WHERE document_id = ?', d.id);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     for (const d of docs) { try { fs.rmSync(vaultPath(d.storage_key), { force: true }); } catch { /* fichier déjà absent */ } }
-    audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept });
-    res.json({ deleted: docs.length, kept_signed: kept, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
+    // Option : salaires remplis automatiquement à partir des documents (lecture ou IA) vidés aussi, pour repartir de zéro
+    let cleared = 0;
+    if (req.body?.fiches) {
+      cleared = Number(q.run(`UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE company_id = ? AND base_salary_src IS NOT NULL
+        AND json_extract(base_salary_src, '$.how') IN ('lecture', 'ia')${empId ? ' AND id = ?' : ''}`, c, ...(empId ? [empId] : [])).changes);
+    }
+    audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept, salaries_cleared: cleared });
+    res.json({ deleted: docs.length, kept_signed: kept, salaries_cleared: cleared, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
 
   // ---------- Vérification du classement des bulletins (d'après leur contenu) ----------

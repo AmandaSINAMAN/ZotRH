@@ -128,8 +128,14 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   assert.equal(after.imported, 0); assert.equal(after.all, before.all - before.imported);
   assert.equal((await call('GET', '/api/import/journal')).data.rows.length, 0);
   assert.ok(!(await call('GET', `/api/suivi/${K.id}`)).data.records.some((x) => x.category === 'sst'), 'SST repris du document retiré');
-  // « Tous les documents » : vide le coffre-fort (un document déposé à la main compris)
-  await call('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: 'SUPPRIMER' });
+  // « Tous les documents » + option fiches : salaire lu automatiquement vidé, salaire saisi à la main gardé
+  db.prepare("UPDATE employees SET base_salary_cents = 199900, base_salary_src = ? WHERE id = ?").run(JSON.stringify({ how: 'lecture' }), K.id);
+  const manual = db.prepare('SELECT id FROM employees WHERE id != ? LIMIT 1').get(K.id);
+  if (manual) db.prepare('UPDATE employees SET base_salary_cents = 210000, base_salary_src = NULL WHERE id = ?').run(manual.id);
+  const all = (await call('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: 'SUPPRIMER', fiches: true })).data;
+  assert.equal(all.salaries_cleared, 1);
+  assert.equal(db.prepare('SELECT base_salary_cents AS v FROM employees WHERE id = ?').get(K.id).v, null);
+  if (manual) assert.equal(db.prepare('SELECT base_salary_cents AS v FROM employees WHERE id = ?').get(manual.id).v, 210000);
   assert.equal((await call('GET', '/api/import/documents')).data.all, 0);
   // Réimport possible (plus de doublon)
   assert.equal((await up(slip, 'scan_0012.pdf', 'Dossiers/HOARAU Léa/Paie/scan_0012.pdf')).data.stored, true);
