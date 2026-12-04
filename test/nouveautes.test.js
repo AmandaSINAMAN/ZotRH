@@ -273,3 +273,21 @@ test('badgeage : rappels au salarié, journée en cours, congé sur un jour plan
   now = new Date('2027-03-02T04:30:00Z');
   assert.equal((await tick()).length, 0);
 });
+
+test('matériel : le salarié demande sa fiche de remise et la signe dans son coffre-fort', async (t) => {
+  const client = setup(t); const a = client(), s = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const e = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  await a('POST', `/api/employees/${e.id}/account`, { email: 'lea@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await s('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
+  assert.equal((await s('POST', '/api/me/materiel/fiche')).status, 400);
+  assert.equal((await a('PUT', '/api/materiel-tableau', { employee_id: e.id, item: 'telephone', state: 'oui' })).status, 200);
+  const r = await s('POST', '/api/me/materiel/fiche');
+  assert.equal(r.status, 201);
+  const { document_id: id } = await r.json();
+  // Deuxième demande : la même fiche, pas un doublon
+  assert.deepEqual(await (await s('POST', '/api/me/materiel/fiche')).json(), { document_id: id, existing: true });
+  const docs = await (await s('GET', '/api/documents')).json();
+  const d = (docs.documents || docs).find((x) => x.id === id);
+  assert.equal(d.action, 'sign'); assert.equal(d.folder, 'Matériel');
+});

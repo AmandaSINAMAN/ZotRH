@@ -1659,6 +1659,11 @@ async function viewVault(v) {
   v.querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
   v.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', async () => { await previewDoc(`/api/documents/${b.dataset.view}/file`, b.dataset.t); if (b.textContent === 'Lire') setTimeout(() => viewVault(v), 600); }));
+  // Document à ouvrir tout de suite (ex. fiche de remise du matériel demandée par le salarié)
+  if (DOC_FOCUS) {
+    const b = v.querySelector(`[data-view="${DOC_FOCUS}"]`); DOC_FOCUS = null;
+    if (b) { for (let p = b.parentElement; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true; b.closest('.doc')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); b.click(); }
+  }
   if (!admin) return;
   v.querySelectorAll('[data-vt]').forEach((b) => b.addEventListener('click', () => {
     VAULT_TAB = b.dataset.vt;
@@ -2641,6 +2646,7 @@ async function viewMateriel(v) {
   }));
 }
 
+var DOC_FOCUS = null; // eslint-disable-line no-var -- document du coffre-fort à ouvrir au prochain affichage
 /** Bloc « Mon matériel » du salarié : ce qui lui est remis, confirmation de réception, fiche à télécharger. */
 async function myMaterielCard(box, reload) {
   const list = await api('GET', '/api/me/materiel').catch(() => []);
@@ -2649,12 +2655,21 @@ async function myMaterielCard(box, reload) {
   box.innerHTML = `<h2>Mon matériel professionnel</h2>
     ${held.map((m) => `<div class="doc"><div><strong>${esc(m.title)}</strong>${m.ref ? ` <small class="muted">n° ${esc(m.ref)}</small>` : ''}
         ${m.status === 'a_restituer' ? '<span class="pill bad">à restituer</span>' : ''}${m.ack_at ? `<span class="pill ok">reçu, confirmé le ${fr(m.ack_at.slice(0, 10))}</span>` : '<span class="pill warn">réception à confirmer</span>'}
-        <small class="muted">Remis le ${fr(m.date)}${m.condition ? ` · état : ${esc(m.condition)}` : ''}</small></div>
+        <small class="muted">${[m.date ? `Remis le ${fr(m.date)}` : '', m.condition ? `état : ${esc(m.condition)}` : ''].filter(Boolean).join(' · ')}</small></div>
       ${m.ack_at ? '' : `<button type="button" data-mack="${m.id}">J'ai bien reçu ce matériel</button>`}</div>`).join('') || '<p class="muted small">Aucun matériel en votre possession.</p>'}
     ${list.length > held.length ? `<details class="small"><summary>Matériel restitué (${list.length - held.length})</summary>${list.filter((m) => !held.includes(m)).map((m) => `<div>${esc(m.title)} — rendu le ${fr(m.returned_at)}</div>`).join('')}</details>` : ''}
-    ${held.length ? '<button type="button" class="ghost small" id="mfme">Télécharger ma fiche de remise (PDF)</button>' : ''}`;
+    ${held.length ? `<div class="row" style="margin-top:8px"><button type="button" class="small" id="mfsign">Signer ma fiche de remise</button><button type="button" class="ghost small" id="mfme">Télécharger (PDF)</button></div>
+      <p class="small muted">La fiche liste tout votre matériel. Elle s'ouvre pour lecture, puis le bouton « Signer » apparaît à côté d'elle, dans le dossier Matériel de votre coffre-fort.</p>` : ''}`;
   box.querySelectorAll('[data-mack]').forEach((b) => b.addEventListener('click', async () => { await api('POST', `/api/me/materiel/${b.dataset.mack}/ack`); toast('Merci, réception confirmée'); reload(); }));
   box.querySelector('#mfme')?.addEventListener('click', () => download(`/api/materiel/fiche/${ME.employee.id}.pdf`, 'remise-materiel.pdf').catch((e) => toast(e.message)));
+  box.querySelector('#mfsign')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('POST', '/api/me/materiel/fiche');
+      toast(r.existing ? 'Votre fiche vous attend : lisez-la, puis cliquez sur « Signer »' : 'Fiche ajoutée à votre coffre-fort : lisez-la, puis cliquez sur « Signer »');
+      DOC_FOCUS = r.document_id; if (location.hash === '#/coffre') reload(); else location.hash = '#/coffre';
+    } catch (e) { toast(e.message); ev.target.disabled = false; }
+  });
 }
 
 // ---------------- Congés ----------------

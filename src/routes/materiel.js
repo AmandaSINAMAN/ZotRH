@@ -246,8 +246,31 @@ function register(app, ctx) {
   // ---------- Côté salarié : mon matériel et accusé de réception ----------
   app.get('/api/me/materiel', auth, (req, res) => {
     if (!req.user.employee_id) return res.json([]);
+    try { dedupe(req.user.company_id); } catch { /* données atypiques */ }
     res.json(q.all("SELECT * FROM employee_records WHERE employee_id = ? AND kind = 'equipment' ORDER BY (status IN ('restitue','perdu','hs')), date DESC", req.user.employee_id)
       .map(out).map(({ details, ...x }) => x)); // les remarques internes du service RH restent internes
+  });
+
+  // Le salarié demande lui-même sa fiche de remise à signer : elle arrive dans son coffre-fort (dossier Matériel)
+  app.post('/api/me/materiel/fiche', auth, async (req, res, next) => {
+    try {
+      if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.user.employee_id, req.user.company_id);
+      const items = q.all("SELECT * FROM employee_records WHERE employee_id = ? AND kind = 'equipment' AND (status IS NULL OR status IN ('remis','a_restituer')) ORDER BY date, id", e.id);
+      if (!items.length) throw bad('Aucun matériel en votre possession');
+      // Fiche déjà envoyée et pas encore signée, pour exactement ce matériel : on la réutilise
+      const open = q.get(`SELECT d.id FROM documents d WHERE d.employee_id = ? AND d.kind = 'materiel' AND d.action = 'sign' AND d.action_done_at IS NULL
+        AND d.id IN (SELECT remise_doc_id FROM employee_records WHERE employee_id = ? AND kind = 'equipment') ORDER BY d.id DESC LIMIT 1`, e.id, e.id);
+      const covered = open && items.every((i) => i.remise_doc_id === open.id || i.ack_at);
+      if (covered) return res.json({ document_id: open.id, existing: true });
+      const date = today();
+      const buf = await renderBon('remise', req.user.company_id, e, items, date);
+      const docId = storeDocument(req, e.id, 'materiel', date.slice(0, 7), `Fiche de remise du matériel (${items.length} objet${items.length > 1 ? 's' : ''})`, buf, { notify: false });
+      q.run("UPDATE documents SET action = 'sign', folder = 'Matériel' WHERE id = ?", docId);
+      q.run(`UPDATE employee_records SET remise_doc_id = ? WHERE id IN (${items.map(() => '?').join(',')})`, docId, ...items.map((i) => i.id));
+      audit(req, 'materiel.fiche_demandee', { employee_id: e.id, items: items.length, document_id: docId });
+      res.status(201).json({ document_id: docId, items: items.length });
+    } catch (err) { next(err); }
   });
 
   app.post('/api/me/materiel/:id/ack', auth, (req, res) => {
@@ -347,10 +370,28 @@ function register(app, ctx) {
     }
     return n;
   }
-  for (const c of q.all('SELECT id FROM companies')) { try { tidyImported(c.id); } catch { /* données atypiques : laissées telles quelles */ } }
+  /**
+   * Doublons (ex. après la fusion de deux fiches du même salarié) : même objet, sans numéro de série, remis le même jour
+   * ou sans date, chez le même salarié. On garde celui dont la réception est confirmée (ou le plus ancien).
+   */
+  function dedupe(companyId) {
+    const rows = q.all(`SELECT id, employee_id, title, category, ref, date, ack_at, remise_doc_id FROM employee_records
+      WHERE company_id = ? AND kind = 'equipment' AND (status IS NULL OR status IN ('remis','a_restituer')) AND (ref IS NULL OR ref = '') ORDER BY (ack_at IS NULL), id`, companyId);
+    const seen = new Map(); let n = 0;
+    for (const r of rows) {
+      const k = `${r.employee_id}|${String(r.title).trim().toLowerCase()}|${r.category || ''}`;
+      const keep = seen.get(k);
+      if (!keep) { seen.set(k, r); continue; }
+      if (keep.date && r.date && keep.date !== r.date) continue;
+      if (!keep.date && r.date) q.run('UPDATE employee_records SET date = ? WHERE id = ?', r.date, keep.id);
+      q.run('DELETE FROM employee_records WHERE id = ?', r.id); n++;
+    }
+    return n;
+  }
+  for (const c of q.all('SELECT id FROM companies')) { try { tidyImported(c.id); dedupe(c.id); } catch { /* données atypiques : laissées telles quelles */ } }
 
   app.get('/api/materiel-tableau', auth, role('admin'), (req, res) => {
-    tidyImported(req.user.company_id);
+    tidyImported(req.user.company_id); dedupe(req.user.company_id);
     const ITEMS = itemsFor(req.user.company_id);
     const emps = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.contract_type, s.name AS site FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.last_name, e.first_name`, req.user.company_id);
