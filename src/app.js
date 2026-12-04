@@ -1756,7 +1756,7 @@ function createApp(db, opts = {}) {
   });
 
   const DOC_KINDS = {
-    bulletin: 'Bulletin de paie', contrat: 'Contrat de travail', avenant: 'Avenant', medecine: 'Médecine du travail (attestation de suivi)',
+    bulletin: 'Bulletin de paie', contrat: 'Contrat de travail', avenant: 'Avenant', dpae: 'DPAE (déclaration préalable à l\'embauche)', medecine: 'Médecine du travail (attestation de suivi)',
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
     fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
     entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',

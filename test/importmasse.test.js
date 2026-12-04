@@ -50,6 +50,19 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   assert.ok(r.filled.some((f) => /formation SST du 12\/03\/2025/.test(f)), JSON.stringify(r));
   r = (await up(await pdf(['Attestation de suivi individuel', 'Visite du 15/04/2025']), 'visite medicale.pdf', 'Dossiers/Payet Kévin/visite medicale.pdf')).data;
   assert.ok(r.filled.some((f) => /visite médicale du 15\/04\/2025/.test(f)));
+  // DPAE au nom anonyme : le contenu cite la médecine du travail, mais c'est bien une DPAE (pas de date de visite inventée)
+  const dpaeTxt = ['URSSAF - Accusé de réception', 'Déclaration préalable à l\'embauche', 'Service de médecine du travail informé', 'Embauche du 08/01/2024'];
+  r = (await up(await pdf(dpaeTxt), 'scan_0099.pdf', 'Dossiers/HOARAU Léa/scan_0099.pdf')).data;
+  assert.equal(r.kind, 'dpae', JSON.stringify(r));
+  assert.ok(!(r.filled || []).some((f) => /visite médicale/.test(f)));
+  // DPAE déjà rangée à tort en « médecine du travail », avec une date de visite lue dedans : reclassée, date effacée
+  const bad = await pdf(dpaeTxt);
+  await call('POST', `/api/documents/upload?employee_id=${L.id}&kind=medecine&title=DPAE%20-%20exemple`, bad, 'application/pdf');
+  await call('PUT', `/api/employees/${L.id}`, { medical_visit_date: '2024-01-08' });
+  const rep = (await call('POST', '/api/documents/verification')).data;
+  assert.ok(rep.fixed.dpae >= 1, JSON.stringify(rep.fixed));
+  assert.deepEqual(rep.medical_to_check, ['Léa HOARAU']);
+  assert.equal((await call('GET', '/api/employees')).data.find((x) => x.id === L.id).medical_visit_date, null);
   // Photo rattachée par le nom du fichier ; fichier non reconnu puis rangé à la main ; format refusé
   const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 1, 2, 3]);
   r = (await up(jpg, 'piece identite PAYET Kevin.jpg', 'piece identite PAYET Kevin.jpg')).data;

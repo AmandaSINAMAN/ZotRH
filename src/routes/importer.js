@@ -305,10 +305,19 @@ function register(app, ctx) {
 
   // ---------- Documents en lot : un PDF par appel, rapproché d'après son nom ----------
   const KIND_WORDS = [
-    ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
+    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
     ['fin_contrat', /certificat de travail|solde|france travail|pole emploi|attestation employeur/], ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
+  ];
+  // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
+  // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
+  const TEXT_WORDS = [
+    ['dpae', /declaration prealable a l.?embauche|\bdpae\b/], ['bulletin', /bulletin de (paie|salaire)/], ['avenant', /avenant (n.? ?\d+ )?au contrat/],
+    ['contrat', /contrat de travail a duree|contrat d.apprentissage|contrat de professionnalisation/],
+    ['fin_contrat', /certificat de travail|solde de tout compte|attestation (d.)?employeur destinee a france travail/],
+    ['medecine', /attestation de suivi (individuel )?(de l.etat de sante)?|avis d.aptitude|avis d.inaptitude|fiche d.aptitude/],
+    ['mutuelle', /dispense d.adhesion|demande de dispense/], ['droit_image', /droit a l.image/],
   ];
   /** Dates « jj/mm/aaaa » trouvées dans un texte, de la plus récente à la plus ancienne (sans date future). */
   const datesIn = (text, todayStr) => [...String(text).matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)]
@@ -529,7 +538,7 @@ function register(app, ctx) {
       if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
-      const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || KIND_WORDS.find(([, re]) => re.test(key(text.slice(0, 1500))))?.[0] || 'autre';
+      const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || TEXT_WORDS.find(([, re]) => re.test(key(text.slice(0, 3000))))?.[0] || 'autre';
       // Mois : pour un bulletin, la période écrite sur le bulletin fait foi ; sinon nom du fichier, puis dossiers
       let period = (kind === 'bulletin' && text ? findPeriod(text) : null) || periodInName(clean) || periodInName(dirs.slice(depth + 1).join(' '));
       if (!period && kind === 'bulletin' && text) period = periodInText(text);
@@ -750,6 +759,43 @@ function register(app, ctx) {
     }
     return n;
   }
+  /** DPAE classées par erreur (souvent en « médecine du travail », car l'accusé URSSAF cite le service de santé au travail) : reclassées.
+   *  Si la date de visite médicale de la fiche avait été lue dans cette DPAE, elle est effacée pour être ressaisie. */
+  async function fixDpae(companyId) {
+    const out = { reclassed: 0, medical_cleared: [] };
+    for (const d of q.all("SELECT id, employee_id, kind, title, original_name, mime, storage_key FROM documents WHERE company_id = ? AND kind IN ('medecine', 'autre', 'attestation', 'contrat')", companyId)) {
+      let isDpae = /\bdpae\b|declaration prealable/.test(key(`${d.title} ${d.original_name || ''}`)), text = '';
+      if ((d.mime || 'application/pdf') === 'application/pdf' && (isDpae || d.kind === 'medecine' || d.kind === 'autre')) {
+        try { text = key(await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf')); } catch { /* illisible */ }
+        if (!isDpae && /declaration prealable a l.?embauche/.test(text.slice(0, 3000))) isDpae = true;
+      }
+      if (!isDpae) continue;
+      q.run("UPDATE documents SET kind = 'dpae' WHERE id = ?", d.id); out.reclassed++;
+      if (d.kind !== 'medecine') continue;
+      const e = q.get('SELECT id, first_name, last_name, medical_visit_date FROM employees WHERE id = ?', d.employee_id);
+      const other = q.get("SELECT 1 FROM documents WHERE employee_id = ? AND kind = 'medecine'", d.employee_id);
+      const dates = [...text.matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)].map((m) => `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
+      if (e?.medical_visit_date && !other && dates.includes(e.medical_visit_date)) {
+        q.run('UPDATE employees SET medical_visit_date = NULL WHERE id = ?', e.id);
+        out.medical_cleared.push(empName(e));
+      }
+    }
+    return out;
+  }
+  // Au démarrage : correction en arrière-plan, notée dans le compte rendu de vérification du coffre-fort
+  setTimeout(async () => {
+    try {
+      for (const c of q.all('SELECT id FROM companies')) {
+        const r = await fixDpae(c.id);
+        if (!r.reclassed) continue;
+        const row = q.get('SELECT report FROM repair_reports WHERE company_id = ?', c.id);
+        const rep = row ? JSON.parse(row.report) : { at: new Date().toISOString(), checked: 0, fixed: { moved_from_hidden: 0, bulletins: 0, renamed: 0, refiled: 0 }, left: { homonyms: [], duplicates: [], missing: [], hidden: [], lost: [], never: [], no_month: [], no_matricule: [] } };
+        rep.fixed.dpae = (rep.fixed.dpae || 0) + r.reclassed;
+        rep.medical_to_check = [...new Set([...(rep.medical_to_check || []), ...r.medical_cleared])];
+        q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET report = excluded.report', c.id, rep.at, JSON.stringify(rep));
+      }
+    } catch { /* base fermée */ }
+  }, 6000).unref();
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;
@@ -757,6 +803,7 @@ function register(app, ctx) {
     const chk = await checkBulletins(req, true);
     const ren = await renameBulletins(companyId);
     const refiled = refileBulletins(companyId);
+    const dpae = await fixDpae(companyId);
     const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id
       WHERE d.company_id = ? AND COALESCE(e.hors_effectif, 0) = 1 AND e.active = 0 GROUP BY e.id`, companyId)
       .map((x) => ({ employee: empName(x), n: x.n }));
@@ -777,7 +824,8 @@ function register(app, ctx) {
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled },
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed },
+      medical_to_check: dpae.medical_cleared,
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee })),
         duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
@@ -786,7 +834,7 @@ function register(app, ctx) {
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = moved + chk.fixed + ren.renamed + refiled;
+    const total = moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
