@@ -1401,10 +1401,10 @@ async function purgeVault(employeeId, label) {
     return true;
   } catch (e) { toast(e.message); return false; }
 }
-async function previewDoc(url, title = 'Document') {
+async function previewDoc(url, title = 'Document', opts = {}) {
   const box = document.createElement('div'); box.className = 'overlay viewer';
   box.innerHTML = `<div class="card dialog viewer-d"><div class="row" style="justify-content:space-between"><strong>${esc(title)}</strong>
-    <span class="row"><button type="button" class="ghost small" id="pvdl">Télécharger</button><button type="button" class="ghost small" id="pvx">Fermer</button></span></div><div class="viewer-body"><p class="muted small">Chargement…</p></div></div>`;
+    <span class="row">${opts.action ? `<button type="button" class="small" id="pvact">${esc(opts.action.label)}</button>` : ''}<button type="button" class="ghost small" id="pvdl">Télécharger</button><button type="button" class="ghost small" id="pvx">Fermer</button></span></div><div class="viewer-body"><p class="muted small">Chargement…</p></div></div>`;
   document.body.appendChild(box);
   let objUrl = null, name = title;
   const close = () => { box.remove(); if (objUrl) URL.revokeObjectURL(objUrl); };
@@ -1420,6 +1420,7 @@ async function previewDoc(url, title = 'Document') {
     else if (/^image\//.test(blob.type)) body.innerHTML = `<img src="${objUrl}" alt="${esc(title)}">`;
     else body.innerHTML = '<p class="small">Ce type de fichier (Word, Excel…) ne s\'affiche pas dans le navigateur : téléchargez-le pour l\'ouvrir.</p>';
   } catch (e) { box.querySelector('.viewer-body').innerHTML = `<p class="small">${esc(e.message)}</p>`; }
+  box.querySelector('#pvact')?.addEventListener('click', () => { close(); opts.action.fn(); });
   box.querySelector('#pvdl').addEventListener('click', () => { if (!objUrl) return; const a = document.createElement('a'); a.href = objUrl; a.download = name; a.click(); });
   return true;
 }
@@ -1435,7 +1436,7 @@ const monthLabel = (p) => (p ? new Date(p + '-01T00:00:00Z').toLocaleDateString(
 let KINDS = {};
 let VAULT_FOLDERS = [];
 // Dossier d'un document : celui choisi par le RH, sinon un rangement automatique selon le type
-const DEFAULT_FOLDER = { bulletin: 'Bulletins de paie', dpae: 'Embauche', contrat: 'Contrats et avenants', avenant: 'Contrats et avenants', fin_contrat: 'Contrats et avenants',
+const DEFAULT_FOLDER = { rib: 'Coordonnées bancaires', bulletin: 'Bulletins de paie', dpae: 'Embauche', contrat: 'Contrats et avenants', avenant: 'Contrats et avenants', fin_contrat: 'Contrats et avenants',
   medecine: 'Santé au travail', reglement: 'Règlement et chartes', formation: 'Formation', diplome: 'Formation', attestation: 'Attestations', mutuelle: 'Mutuelle',
   entretien: 'Entretiens', courrier: 'Courriers RH', fiche_poste: 'Poste', cv: 'Poste', droit_image: 'Autorisations', materiel: 'Matériel', autre: 'Autres documents' };
 const folderOf = (d) => d.folder || (d.kind === 'bulletin' && d.period ? `Bulletins de paie/${d.period.slice(0, 4)}` : DEFAULT_FOLDER[d.kind] || 'Autres documents');
@@ -1691,7 +1692,14 @@ async function viewVault(v) {
   v.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => actionDialog(v, Number(b.dataset.act), b.dataset.kind, mine)));
   v.querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
   v.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => download(`/api/documents/${b.dataset.dl}/file`, 'document.pdf').then(() => viewVault(v)).catch((e) => toast(e.message))));
-  v.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', async () => { await previewDoc(`/api/documents/${b.dataset.view}/file`, b.dataset.t); if (b.textContent === 'Lire') setTimeout(() => viewVault(v), 600); }));
+  v.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', async () => {
+    // Document à signer ou à accuser réception : le bouton est dans l'aperçu, une fois le document ouvert
+    const d = mine.find((x) => x.id === Number(b.dataset.view));
+    const act = d && d.action && !d.action_done_at
+      ? { label: d.action === 'sign' ? 'Signer' : "J'accuse réception", fn: () => actionDialog(v, d.id, d.action, mine.map((x) => (x.id === d.id ? { ...x, first_viewed_at: x.first_viewed_at || new Date().toISOString() } : x))) } : null;
+    await previewDoc(`/api/documents/${b.dataset.view}/file`, b.dataset.t, { action: act });
+    if (b.textContent === 'Lire' && !act) setTimeout(() => viewVault(v), 600);
+  }));
   // Document à ouvrir tout de suite (ex. fiche de remise du matériel demandée par le salarié)
   if (DOC_FOCUS) {
     const b = v.querySelector(`[data-view="${DOC_FOCUS}"]`); DOC_FOCUS = null;
@@ -4690,7 +4698,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
-      <button type="button" class="ghost" id="persodocbtn" title="Lit les fiches d'embauche, CV et contrats déjà rangés dans le coffre-fort">Coordonnées perso depuis les documents</button>
+      <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="card"><div class="table-wrap"><table id="emptab">
@@ -4728,14 +4736,14 @@ async function viewEmployees(v) {
   $('#persodocbtn')?.addEventListener('click', async (ev) => {
     const b = ev.currentTarget; b.disabled = true; const t = b.textContent; b.textContent = 'Lecture des documents…';
     try {
-      const r = await api('POST', '/api/employees/perso-depuis-documents', {});
+      const r = await api('POST', '/api/employees/completer-depuis-documents', {});
       const box = document.createElement('div'); box.className = 'overlay';
-      box.innerHTML = `<div class="card dialog"><h2>Coordonnées personnelles</h2>
+      box.innerHTML = `<div class="card dialog"><h2>Fiches complétées depuis les documents</h2>
         ${r.moved.length ? `<p class="small"><span class="pill ok">corrigé</span> Adresse professionnelle retirée des coordonnées perso et remise en « pro » : ${r.moved.map(esc).join(', ')}.</p>` : ''}
         ${r.filled.length ? `<p class="small"><strong>${r.filled.length} fiche(s) complétée(s)</strong> à partir des documents (seules les cases vides sont remplies) :</p>
           <ul class="small">${r.filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(', ')} <span class="muted">(lu dans « ${esc(f.source)} »)</span></li>`).join('')}</ul>
           <p class="small muted">Vérifiez-les dans la fiche de chaque salarié : une lecture automatique peut se tromper. Chaque salarié peut aussi corriger les siennes dans « Mes coordonnées ».</p>`
-        : '<p class="small">Aucune nouvelle information trouvée. Seuls les documents avec du texte sont lisibles (pas les scans en image) : fiche de renseignements ou d\'embauche, CV, contrat (« demeurant au… »).</p>'}
+        : '<p class="small">Aucune nouvelle information trouvée. Seuls les documents avec du texte sont lisibles (pas les scans en image) : bulletins, contrats, RIB, attestations de visite médicale ou de mutuelle, fiche d\'embauche, CV.</p>'}
         <div class="row"><button type="button" data-x>Fermer</button></div></div>`;
       document.body.appendChild(box);
       box.querySelector('[data-x]').onclick = () => { box.remove(); router(); };

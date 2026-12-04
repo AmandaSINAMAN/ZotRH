@@ -1770,7 +1770,7 @@ function createApp(db, opts = {}) {
     reglement: 'Règlement intérieur / chartes', attestation: 'Attestation', formation: 'Formation', autre: 'Autre document',
     fiche_poste: 'Fiche de poste', cv: 'CV', diplome: 'Diplôme / certification', droit_image: "Autorisation de droit à l'image",
     entretien: 'Entretien professionnel / annuel', courrier: 'Courrier RH (rappel, avertissement…)', fin_contrat: 'Documents de fin de contrat', mutuelle: 'Mutuelle (adhésion ou dispense)',
-    modele: "Document de l'entreprise (note de service, charte…)", arret: 'Arrêt de travail', frais: 'Justificatif de note de frais', materiel: 'Matériel (remise / restitution)',
+    modele: "Document de l'entreprise (note de service, charte…)", rib: 'RIB (coordonnées bancaires)', arret: 'Arrêt de travail', frais: 'Justificatif de note de frais', materiel: 'Matériel (remise / restitution)',
   };
   const DOC_COLS = `d.id, d.employee_id, d.kind, d.period, d.title, d.size_bytes, d.uploaded_at, d.first_viewed_at,
     d.action, d.action_done_at, d.sha256, d.folder, d.reminded_at, COALESCE(d.hr_only, 0) AS hr_only`;

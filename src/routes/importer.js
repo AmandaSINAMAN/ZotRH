@@ -53,6 +53,8 @@ function toDate(v) {
 const { splitFull: splitName, capFirst } = require('../lib/noms');
 const { decryptBuffer, encryptBuffer, token, encrypt, decrypt } = require('../lib/secret');
 const DocEnt = require('./docentreprise');
+const { grossFrom, ibanFrom } = require('../lib/fichefill');
+const { maskIban } = require('../lib/iban');
 const { extractPerso, companyDomains, isCompanyDomain, domainOf } = require('../lib/persoextract');
 
 // Mois d'un bulletin de paie, lu dans le nom du fichier ou du dossier, puis dans le texte du bulletin
@@ -307,7 +309,7 @@ function register(app, ctx) {
 
   // ---------- Documents en lot : un PDF par appel, rapproché d'après son nom ----------
   const KIND_WORDS = [
-    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
+    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
     ['fin_contrat', /certificat de travail|solde|france travail|pole emploi|attestation employeur/], ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
@@ -315,7 +317,7 @@ function register(app, ctx) {
   // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
   // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
   const TEXT_WORDS = [
-    ['dpae', /declaration prealable a l.?embauche|\bdpae\b/], ['bulletin', /bulletin de (paie|salaire)/], ['avenant', /avenant (n.? ?\d+ )?au contrat/],
+    ['dpae', /declaration prealable a l.?embauche|\bdpae\b/], ['rib', /releve d.?identite bancaire/], ['bulletin', /bulletin de (paie|salaire)/], ['avenant', /avenant (n.? ?\d+ )?au contrat/],
     ['contrat', /contrat de travail a duree|contrat d.apprentissage|contrat de professionnalisation/],
     ['fin_contrat', /certificat de travail|solde de tout compte|attestation (d.)?employeur destinee a france travail/],
     ['medecine', /attestation de suivi (individuel )?(de l.etat de sante)?|avis d.aptitude|avis d.inaptitude|fiche d.aptitude/],
@@ -333,7 +335,7 @@ function register(app, ctx) {
     const t = `${low} ${key(text)}`;
     const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
     if (kind === 'medecine' && !emp.medical_visit_date) {
-      const minDate = `${Number(emp.start_date.slice(0, 4)) - 1}${emp.start_date.slice(4)}`; // pas avant l'année qui précède l'embauche
+      const minDate = emp.start_date ? `${Number(emp.start_date.slice(0, 4)) - 1}${emp.start_date.slice(4)}` : '1990-01-01'; // pas avant l'année qui précède l'embauche
       const d = datesIn(`${low.replace(/\s/g, '/')} ${text}`, today).find((x) => x >= minDate);
       if (d) { q.run('UPDATE employees SET medical_visit_date = ? WHERE id = ?', d, emp.id); filled.push(`visite médicale du ${d.split('-').reverse().join('/')} (lue dans le document, à vérifier)`); }
       else filled.push('visite médicale faite (document) : date à compléter dans la fiche');
@@ -341,6 +343,9 @@ function register(app, ctx) {
     if (kind === 'mutuelle' && emp.mutuelle === 'a_traiter') {
       if (/dispens|refus/.test(t)) { q.run("UPDATE employees SET mutuelle = 'dispense', mutuelle_proof = 1 WHERE id = ?", emp.id); filled.push('mutuelle : dispense, justificatif reçu'); }
       else if (/adhesion|affiliation|bulletin/.test(t)) { q.run("UPDATE employees SET mutuelle = 'adherent' WHERE id = ?", emp.id); filled.push('mutuelle : adhérent(e)'); }
+    }
+    if (kind === 'mutuelle' && emp.mutuelle === 'dispense' && !emp.mutuelle_proof && /dispens|attestation|justificatif|conjoint|ayant.?droit|complementaire sante solidaire|\bcss\b|\bcmu\b|autre contrat|deja couvert/.test(t)) {
+      q.run('UPDATE employees SET mutuelle_proof = 1 WHERE id = ?', emp.id); filled.push('mutuelle : justificatif de dispense reçu');
     }
     if (kind === 'droit_image' && !emp.image_rights) {
       const v = /refus|n autorise pas|naccepte pas/.test(t) ? 'refus' : 'ok';
@@ -578,6 +583,7 @@ function register(app, ctx) {
       const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
       q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
+      if (text) filled.push(...fillFiche(q.get('SELECT * FROM employees WHERE id = ?', emp.id), kind, text, low));
       // Coordonnées personnelles vides : complétées depuis une fiche d'embauche, un CV ou un contrat
       if (text && PERSO_SRC.test(`${low} ${kind}`.replace('fiche_poste', ''))) {
         try {
@@ -879,6 +885,64 @@ function register(app, ctx) {
   });
   // Au démarrage : pour chaque entreprise, en arrière-plan
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await persoFromDocs(c.id); } catch { /* base fermée */ } }, 9000).unref();
+
+  // ---------- Fiche salarié complétée depuis les documents : brut de base, IBAN ----------
+  const companyIbans = (companyId) => { try { const c = q.get('SELECT iban_enc FROM companies WHERE id = ?', companyId); return c?.iban_enc ? [decrypt(c.iban_enc)] : []; } catch { return []; } };
+  /** Remplit le brut de base et l'IBAN s'ils sont vides. L'IBAN lu est marqué « à confirmer » avant tout virement. */
+  function fillFiche(emp, kind, text, low = '') {
+    const out = [];
+    if (!emp || !text) return out;
+    if (emp.base_salary_cents == null && ['bulletin', 'contrat', 'avenant'].includes(kind)) {
+      const g = grossFrom(text, kind);
+      if (g) { q.run('UPDATE employees SET base_salary_cents = ? WHERE id = ?', Math.round(g * 100), emp.id); emp.base_salary_cents = Math.round(g * 100); out.push(`salaire de base ${g.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € brut (lu dans le document, à vérifier)`); }
+    }
+    if (!emp.iban_enc && (kind === 'rib' || /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(low))) {
+      const iban = ibanFrom(text, companyIbans(emp.company_id));
+      if (iban) {
+        q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = NULL WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
+        out.push(`IBAN ${maskIban(iban)} (lu sur le RIB, à confirmer avec le salarié avant le premier virement)`);
+      }
+    }
+    return out;
+  }
+  /**
+   * Toutes les fiches de l'entreprise complétées à partir des documents déjà rangés : visite médicale, mutuelle,
+   * droit à l'image, brut de base (bulletin le plus récent, sinon avenant, sinon contrat), IBAN (RIB), coordonnées perso.
+   * Rien n'est remplacé : seules les cases vides sont remplies.
+   */
+  async function ficheFromDocs(companyId) {
+    const filled = [];
+    const add = (e, fields, source) => { if (fields.length) filled.push({ employee: empName(e), employee_id: e.id, fields, source }); };
+    const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key, period, uploaded_at FROM documents WHERE company_id = ?
+      ORDER BY CASE kind WHEN 'bulletin' THEN 0 WHEN 'avenant' THEN 1 WHEN 'contrat' THEN 2 ELSE 3 END, COALESCE(period, '') DESC, uploaded_at DESC`, companyId);
+    for (const e of q.all('SELECT * FROM employees WHERE company_id = ?', companyId)) {
+      const mine = docs.filter((d) => d.employee_id === e.id);
+      const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
+      const need = () => { const x = q.get('SELECT * FROM employees WHERE id = ?', e.id); return { x, med: !x.medical_visit_date, mut: x.mutuelle === 'a_traiter' || (x.mutuelle === 'dispense' && !x.mutuelle_proof), img: !x.image_rights, gross: x.base_salary_cents == null, iban: !x.iban_enc }; };
+      for (const d of mine) {
+        const n = need(), k = kindOf(d);
+        const useful = (k === 'medecine' && n.med) || (k === 'mutuelle' && n.mut) || (k === 'droit_image' && n.img) || (['bulletin', 'contrat', 'avenant'].includes(k) && n.gross) || (k === 'rib' && n.iban);
+        if (!useful || (d.mime && d.mime !== 'application/pdf')) continue;
+        let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { continue; }
+        const low = key(`${d.title} ${d.original_name || ''}`);
+        const f = [];
+        if (['medecine', 'mutuelle', 'droit_image'].includes(k)) f.push(...(await fillFromDocument(n.x, k, buf, low)).filter((x) => !/date à compléter/.test(x)));
+        if (['bulletin', 'contrat', 'avenant', 'rib'].includes(k)) { const text = await textOf(buf, 'application/pdf'); f.push(...fillFiche(n.x, k, text, low)); }
+        add(e, f, d.title);
+      }
+    }
+    const perso = await persoFromDocs(companyId);
+    for (const p of perso.filled) filled.push({ employee: p.employee, employee_id: p.employee_id, fields: p.fields.map((x) => `coordonnées perso : ${x}`), source: p.source });
+    return { filled, moved: perso.moved };
+  }
+  app.post('/api/employees/completer-depuis-documents', auth, role('admin'), async (req, res, next) => {
+    try {
+      const r = await ficheFromDocs(req.user.company_id);
+      audit(req, 'employees.fiche_documents', { filled: r.filled.length });
+      res.json(r);
+    } catch (err) { next(err); }
+  });
+  setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await ficheFromDocs(c.id); } catch { /* base fermée */ } }, 15000).unref();
 
   // ---------- Affichage obligatoire complété depuis les documents importés ----------
   const AFF = require('../lib/affichage');

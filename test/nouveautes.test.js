@@ -344,3 +344,33 @@ test('fichiers en double : détection et retrait des copies identiques (jamais u
   const after = await (await a('GET', '/api/documents/doublons')).json();
   assert.equal(after.same.length, 0); assert.equal(after.checked, 5);
 });
+
+test('fiches complétées depuis les documents : brut, IBAN (à confirmer), visite médicale, justificatif de mutuelle', async (t) => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const pdfOf = async (lines) => { const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const p = d.addPage([595, 842]);
+    lines.forEach((l, i) => p.drawText(l, { x: 40, y: 800 - i * 18, size: 10, font: f })); return Buffer.from(await d.save()); };
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  const kev = await (await a('POST', '/api/employees', { first_name: 'Kévin', last_name: 'Payet', start_date: '2021-02-01', mutuelle: 'dispense' })).json();
+  const up = async (emp, kind, title, buf) => a('POST', `/api/documents/upload?employee_id=${emp}&kind=${kind}&title=${encodeURIComponent(title)}`, null, buf);
+  await up(lea.id, 'bulletin', 'Paie mars 2026', await pdfOf(['BULLETIN DE PAIE', 'Periode : mars 2026', 'Salaire de base 151,67 13,8460 2 100,00', 'Prime 50,00']));
+  await up(lea.id, 'medecine', 'Attestation de suivi', await pdfOf(['ATTESTATION DE SUIVI', 'Visite d information et de prevention du 12/01/2026']));
+  await up(kev.id, 'contrat', 'Contrat CDI', await pdfOf(['CONTRAT DE TRAVAIL', 'Le salarie percevra une remuneration brute mensuelle de 1 850,00 euros.']));
+  await up(kev.id, 'mutuelle', 'Dispense mutuelle', await pdfOf(['DEMANDE DE DISPENSE', 'Je suis deja couvert par la mutuelle de mon conjoint (attestation jointe).']));
+  // RIB importé en lot : lu à l'import
+  const rib = await pdfOf(['RELEVE D IDENTITE BANCAIRE', 'Titulaire : Lea Hoarau', 'IBAN FR76 3000 6000 0112 3456 7890 189', 'BIC AGRIFRPP']);
+  const imp = await (await a('POST', `/api/import/fichier?filename=${encodeURIComponent('RIB Léa Hoarau.pdf')}&path=RIB.pdf&batch=t`, null, rib)).json();
+  assert.equal(imp.kind, 'rib');
+  assert.ok(imp.filled.some((f) => /IBAN FR76/.test(f)));
+  const r = await (await a('POST', '/api/employees/completer-depuis-documents', {})).json();
+  const of = (id) => r.filled.filter((f) => f.employee_id === id).flatMap((f) => f.fields).join(' | ');
+  assert.match(of(lea.id), /salaire de base 2.100,00/); assert.match(of(lea.id), /visite médicale du 12\/01\/2026/);
+  assert.match(of(kev.id), /salaire de base 1.850,00/); assert.match(of(kev.id), /justificatif de dispense/);
+  const emps = await (await a('GET', '/api/employees')).json();
+  const L = emps.find((e) => e.id === lea.id), K = emps.find((e) => e.id === kev.id);
+  assert.equal(L.base_salary_cents, 210000); assert.equal(L.medical_visit_date, '2026-01-12'); assert.equal(L.has_iban, true);
+  assert.equal(K.base_salary_cents, 185000); assert.equal(K.mutuelle_proof, 1);
+  // Rien n'est remplacé au second passage
+  assert.equal((await (await a('POST', '/api/employees/completer-depuis-documents', {})).json()).filled.length, 0);
+});
