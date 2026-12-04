@@ -867,6 +867,79 @@ function register(app, ctx) {
   // Au démarrage : pour chaque entreprise, en arrière-plan
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await persoFromDocs(c.id); } catch { /* base fermée */ } }, 9000).unref();
 
+  // ---------- Affichage obligatoire complété depuis les documents importés ----------
+  const AFF = require('../lib/affichage');
+  const { extractAffichage } = require('../lib/affichageextract');
+  const AFF_MIME = { pdf: 'application/pdf', docx: TYPES.docx };
+  /**
+   * Remplit les rubriques vides de l'affichage (jamais ce qui est déjà saisi) : réglages de l'entreprise, contacts utiles,
+   * puis documents de l'entreprise, affichages déposés, documents de médecine du travail, DPAE, bulletins et contrats récents.
+   */
+  async function affichageFromDocs(companyId) {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    if (!c) return { filled: [] };
+    let info = {}; try { info = JSON.parse(c.affichage_info || '{}') || {}; } catch { info = {}; }
+    const filled = [];
+    const fields = Object.fromEntries(AFF.ITEMS.filter((it) => it.kind === 'info').map((it) => [it.key, it.fields.map(([k, l]) => [k, l])]));
+    const label = (item) => AFF.ITEMS.find((it) => it.key === item).label;
+    const set = (item, field, value, source) => {
+      if (!value || !fields[item]?.some(([k]) => k === field)) return;
+      info[item] = info[item] || {};
+      if (info[item][field]) return;
+      info[item][field] = String(value).slice(0, 600);
+      filled.push({ item, item_label: label(item), field, field_label: fields[item].find(([k]) => k === field)[1], value: info[item][field], source });
+    };
+    const missing = () => Object.entries(fields).some(([item, fs]) => item !== 'secours' && item !== 'defenseur' && fs.some(([k]) => !info[item]?.[k]));
+    // Contacts utiles de l'entreprise (catégorie médecine du travail)
+    try {
+      const cfg = c.contacts_info ? JSON.parse(decrypt(c.contacts_info)) : {};
+      const med = (cfg.own || []).find((x) => x.cat === 'medecine');
+      if (med) { set('medecine', 'nom', med.name, 'Contacts utiles'); set('medecine', 'telephone', med.phone, 'Contacts utiles'); }
+    } catch { /* contacts illisibles */ }
+    // Documents : les plus sûrs d'abord
+    const docs = [];
+    try {
+      for (const d of q.all('SELECT title, folder, ext, storage_key FROM company_docs WHERE company_id = ? ORDER BY uploaded_at DESC LIMIT 60', companyId)) {
+        if (AFF_MIME[d.ext]) docs.push({ kind: 'entreprise', title: `${d.title} (Documents de l'entreprise)`, mime: AFF_MIME[d.ext], storage_key: d.storage_key, folder: d.folder });
+      }
+    } catch { /* table pas encore créée */ }
+    for (const f of q.all("SELECT title, mime, storage_key FROM company_files WHERE company_id = ? AND category = 'affichage' AND archived_at IS NULL ORDER BY uploaded_at DESC LIMIT 30", companyId)) docs.push({ kind: 'affichage', title: `${f.title} (Affichage)`, mime: f.mime, storage_key: f.storage_key });
+    const empDocs = (kinds, n) => q.all(`SELECT d.title, d.mime, d.storage_key, d.kind, e.first_name, e.last_name FROM documents d LEFT JOIN employees e ON e.id = d.employee_id
+      WHERE d.company_id = ? AND d.kind IN (${kinds.map(() => '?').join(',')}) ORDER BY d.uploaded_at DESC LIMIT ${n}`, companyId, ...kinds);
+    for (const d of empDocs(['medecine'], 12)) docs.push({ kind: 'medecine', title: `${d.title}${d.last_name ? ` (${d.first_name} ${d.last_name})` : ''}`, mime: d.mime, storage_key: d.storage_key });
+    for (const d of empDocs(['dpae'], 4)) docs.push({ kind: 'dpae', title: `${d.title}${d.last_name ? ` (${d.first_name} ${d.last_name})` : ''}`, mime: d.mime, storage_key: d.storage_key });
+    for (const d of empDocs(['bulletin'], 3)) docs.push({ kind: 'bulletin', title: `${d.title}${d.last_name ? ` (${d.first_name} ${d.last_name})` : ''}`, mime: d.mime, storage_key: d.storage_key });
+    for (const d of empDocs(['contrat', 'avenant'], 5)) docs.push({ kind: 'contrat', title: `${d.title}${d.last_name ? ` (${d.first_name} ${d.last_name})` : ''}`, mime: d.mime, storage_key: d.storage_key });
+    for (const d of docs) {
+      if (!missing()) break;
+      let text = '';
+      try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf'); } catch { continue; }
+      if (!text) continue;
+      const got = extractAffichage(text, { kind: d.kind });
+      for (const [item, vals] of Object.entries(got)) for (const [field, v] of Object.entries(vals)) set(item, field, v, d.title);
+    }
+    // Réglages : service de santé au travail (DPAE) et convention de l'entreprise
+    if (c.health_service) set('medecine', 'nom', c.health_service, "Réglages de l'entreprise");
+    if (c.idcc) set('convention', 'intitule', c.idcc === '1516' ? 'Convention collective nationale des organismes de formation (IDCC 1516)' : `IDCC ${c.idcc}`, "Réglages de l'entreprise");
+    // Où consulter la convention : le dossier des documents de l'entreprise, s'il contient quelque chose
+    try {
+      const n = q.get("SELECT COUNT(*) AS n FROM company_docs WHERE company_id = ? AND folder = 'Obligations légales/Convention collective et accords'", companyId).n;
+      if (n) set('convention', 'consultation', "Dans ZotRH : Documents de l'entreprise › Obligations légales › Convention collective et accords. Texte officiel sur legifrance.gouv.fr.", "Documents de l'entreprise");
+    } catch { /* table pas encore créée */ }
+    if (filled.length) q.run('UPDATE companies SET affichage_info = ? WHERE id = ?', JSON.stringify(info), companyId);
+    const still = Object.entries(fields).filter(([item]) => item !== 'secours' && item !== 'defenseur')
+      .flatMap(([item, fs]) => fs.filter(([k]) => !info[item]?.[k]).map(([, l]) => `${label(item)} : ${l}`));
+    return { filled, missing: still };
+  }
+  app.post('/api/affichage/auto-remplir', auth, role('admin'), async (req, res, next) => {
+    try {
+      const r = await affichageFromDocs(req.user.company_id);
+      audit(req, 'affichage.auto', { filled: r.filled.length });
+      res.json(r);
+    } catch (err) { next(err); }
+  });
+  setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await affichageFromDocs(c.id); } catch { /* base fermée */ } }, 12000).unref();
+
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;

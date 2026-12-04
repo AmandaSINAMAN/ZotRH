@@ -194,3 +194,39 @@ test('adresse pro rangée par erreur dans les coordonnées perso : remise en pro
   assert.equal((await a('PUT', `/api/employees/${andy.id}/perso`, { email: 'andy@acmeplus.re' })).status, 400);
   assert.equal((await a('PUT', `/api/employees/${andy.id}/perso`, { email: 'andy974@gmail.com' })).status, 200);
 });
+
+test('affichage obligatoire : complété depuis les documents importés, sans rien remplacer', async (t) => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const pdfOf = async (lines) => { const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const p = d.addPage([595, 842]);
+    lines.forEach((l, i) => p.drawText(l, { x: 40, y: 800 - i * 18, size: 10, font: f })); return Buffer.from(await d.save()); };
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@acme.re', password: 'Zt-essai-2026!' });
+  const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
+  // Déjà saisi : ne doit pas être remplacé
+  await a('PUT', '/api/affichage/info', { inspection: { telephone: '0262 00 00 01' } });
+  const reglement = await pdfOf(['REGLEMENT INTERIEUR', 'Horaires collectifs : du lundi au vendredi de 8 h 00 a 12 h 00 et de 13 h 00 a 16 h 00.',
+    'Le repos hebdomadaire est le dimanche.', 'La periode de prise des conges payes va du 1er mai au 31 octobre.',
+    "L'ordre des departs est fixe par l'employeur selon la situation de famille et l'anciennete.",
+    'Inspection du travail : DEETS, 112 rue de la Republique, 97488 Saint-Denis Cedex, Tel. 0262 94 07 07.', 'Inspectrice competente : Mme Payet.',
+    'Convention collective nationale des organismes de formation (IDCC 1516).']);
+  assert.equal((await a('POST', `/api/docs-entreprise?folder=${encodeURIComponent('Obligations légales/Règlement intérieur')}&name=reglement.pdf`, null, reglement)).status, 201);
+  const att = await pdfOf(['ATTESTATION DE SUIVI', 'SANTE TRAVAIL EXEMPLE service de prevention et de sante au travail', '5 avenue de la Victoire 97400 Saint-Denis Tel : 0262 30 30 30']);
+  await a('POST', `/api/documents/upload?employee_id=${lea.id}&kind=medecine&title=Attestation%20de%20suivi`, null, att);
+  const r = await (await a('POST', '/api/affichage/auto-remplir')).json();
+  const got = Object.fromEntries(r.filled.map((f) => [`${f.item}.${f.field}`, f.value]));
+  assert.equal(got['conges.periode'], 'Du 1er mai au 31 octobre');
+  assert.match(got['horaires.horaires'], /lundi au vendredi de 8 h 00/);
+  assert.match(got['horaires.horaires'], /dimanche/);
+  assert.match(got['conges.ordre'], /anciennete/);
+  assert.equal(got['inspection.adresse'], '112 rue de la Republique, 97488 Saint-Denis Cedex');
+  assert.equal(got['inspection.nom'], 'Mme Payet');
+  assert.equal(got['inspection.telephone'], undefined);
+  assert.match(got['convention.intitule'], /IDCC 1516/);
+  assert.equal(got['medecine.adresse'], '5 avenue de la Victoire, 97400 Saint-Denis');
+  assert.equal(got['medecine.telephone'], '0262 30 30 30');
+  assert.ok(r.missing.some((m) => /Référent/.test(m)));
+  const aff = await (await a('GET', '/api/affichage')).json();
+  assert.equal(aff.items.find((x) => x.key === 'inspection').values.telephone, '0262 00 00 01');
+  // Deuxième passage : rien de nouveau
+  assert.equal((await (await a('POST', '/api/affichage/auto-remplir')).json()).filled.length, 0);
+});

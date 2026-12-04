@@ -6710,7 +6710,7 @@ const CATALOGUE = {
   '#/materiel': { d: ['Inventaire du matériel prêté : téléphone, ordinateur, clés, tenue', 'Accusé de remise signé par le salarié', 'Restitution suivie au départ'], g: ['Vous savez qui a quoi', 'Le matériel revient au départ du salarié', 'Une preuve en cas de désaccord'] },
   '#/planning': { d: ['Planning par site, semaine type ou semaine par semaine', 'Import depuis Excel et demandes des salariés à valider', 'Partage automatique avec chaque salarié'], g: ['Un planning fait une fois, réutilisé chaque semaine', 'Chacun connaît ses horaires sans relance', 'Les absences apparaissent directement'] },
   '#/temps-salaries': { d: ['Badgeages de toute l\'équipe, oublis signalés', 'Heures supplémentaires, majorations et compteurs de récupération', 'Comparaison prévu / réalisé'], g: ['Des heures justes pour la paie', 'Vous voyez tout de suite les écarts', 'Moins de discussions sur les heures faites'] },
-  '#/equipe': { d: ['Annonces, événements avec inscription, discussions', 'Affichage obligatoire en ligne', 'Actualités et annuaire'], g: ['Une communication interne simple et suivie', 'Les obligations d\'affichage sont tenues', 'Une équipe mieux informée, même sur le terrain'] },
+  '#/equipe': { d: ['Annonces, événements avec inscription, discussions', 'Affichage obligatoire en ligne, complété automatiquement depuis vos documents', 'Actualités et annuaire'], g: ['Une communication interne simple et suivie', 'Les obligations d\'affichage sont tenues', 'Une équipe mieux informée, même sur le terrain'] },
   '#/organigramme': { d: ['Import d\'un organigramme existant', 'Modification simple : services, responsables, couleurs', 'Partage avec toute l\'équipe'], g: ['Un organigramme toujours à jour', 'Plus de document à refaire à chaque arrivée', 'Une organisation lisible par tous'] },
   '#/variables': { d: ['Validation des absences et arrêts de travail du mois', 'Primes, heures supplémentaires et éléments variables rassemblés', 'Export prêt pour la paie ou pour votre gestionnaire'], g: ['La préparation de la paie prend moins de temps', 'Aucune absence oubliée sur le bulletin', 'Une transmission propre à votre cabinet'] },
   '#/paie': { d: ['Calcul des bulletins avec les règles de La Réunion (LODEOM, jours fériés locaux)', 'Livre de paie, récapitulatif des cotisations, écritures comptables', 'DSN mensuelle et signalements de fin de contrat', 'Choix du modèle de bulletin (classique, moderne, sobre, compact), couleur et options, avec aperçu'], g: ['Des bulletins vérifiés avant d\'être distribués', 'Les déclarations préparées au même endroit', 'Moins de ressaisies, donc moins d\'erreurs'] },
@@ -7393,7 +7393,8 @@ async function viewAffichage(v) {
     <div class="card"><h2>Contacts et informations utiles</h2>
       ${admin ? `<form id="aff-info">${infos.map((x) => `<fieldset class="affset"><legend>${esc(x.label)} ${pill(x.status)}</legend>${meta(x)}
           <div class="grid">${x.fields.map(([k, l]) => `<label>${esc(l)}<input data-ik="${x.key}" data-if="${k}" value="${esc(x.values[k] || '')}" maxlength="600"></label>`).join('')}</div></fieldset>`).join('')}
-        <button type="submit">Enregistrer</button></form>`
+        <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="aff-auto">Compléter depuis les documents importés</button></div>
+        <p class="small muted">ZotRH lit vos documents (règlement intérieur, documents de l'entreprise, attestations de la médecine du travail, DPAE, bulletins, contrats) et remplit seulement les cases vides. Vérifiez ensuite et corrigez si besoin.</p></form>`
       : infos.map((x) => `<div class="affinfo"><strong>${esc(x.label)}</strong>${x.fields.map(([k, l]) => x.values[k] ? `<div>${x.fields.length > 1 ? `<span class="muted">${esc(l)} : </span>` : ''}${esc(x.values[k])}</div>` : '').join('')}</div>`).join('') || '<p class="muted">Rien pour le moment.</p>'}</div>
     ${!admin && !docs.length ? '' : `<div class="card"><h2>Documents à porter à la connaissance des salariés</h2>
       ${docs.map((x) => (admin || x.docs.length) ? `<div class="affdoc"><div class="row" style="justify-content:space-between"><strong>${esc(x.label)}</strong>${admin ? pill(x.status) : ''}</div>${meta(x)}
@@ -7442,6 +7443,19 @@ async function viewAffichage(v) {
     const body = {};
     v.querySelectorAll('[data-ik]').forEach((x) => { (body[x.dataset.ik] ||= {})[x.dataset.if] = x.value; });
     try { await api('PUT', '/api/affichage/info', body); toast('Informations enregistrées'); viewAffichage(v); } catch (e) { toast(e.message); }
+  });
+  $('#aff-auto')?.addEventListener('click', async (ev) => {
+    const btn = ev.target; btn.disabled = true; btn.textContent = 'Lecture des documents…';
+    try {
+      const r = await api('POST', '/api/affichage/auto-remplir');
+      const box = document.createElement('div'); box.className = 'overlay';
+      box.innerHTML = `<div class="card dialog"><h2>Affichage complété depuis vos documents</h2>
+        ${r.filled.length ? `<p class="small">${r.filled.length} information(s) ajoutée(s). Vérifiez-les avant d'imprimer le panneau.</p>${r.filled.map((x) => `<div class="absent" style="display:block"><strong>${esc(x.item_label)} : ${esc(x.field_label)}</strong><div>${esc(x.value)}</div><small class="muted">Lu dans : ${esc(x.source)}</small></div>`).join('')}`
+          : '<p class="small">Aucune nouvelle information trouvée dans les documents importés.</p>'}
+        ${r.missing.length ? `<p class="small" style="margin-top:12px"><strong>À saisir vous-même</strong> (introuvable dans les documents) :</p><ul class="small">${r.missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
+        <button type="button" id="cx">Fermer</button></div>`;
+      document.body.appendChild(box); box.querySelector('#cx').addEventListener('click', () => { box.remove(); viewAffichage(v); });
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Compléter depuis les documents importés'; }
   });
   $('#aff-up').addEventListener('submit', (ev) => {
     ev.preventDefault();
