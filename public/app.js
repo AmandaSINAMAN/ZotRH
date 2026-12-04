@@ -4814,7 +4814,7 @@ async function todoPanel(box, emps, sites) {
     ev.target.disabled = true; $('#iatestres').textContent = 'Test en cours…';
     const t = await api('POST', '/api/lecture-ia/test', {}).catch((err) => ({ ok: false, message: err.message }));
     ev.target.disabled = false;
-    $('#iatestres').innerHTML = `<span class="pill ${t.ok ? 'ok' : 'bad'}">${t.ok ? 'OK' : 'échec'}</span> ${esc(t.message)}`;
+    $('#iatestres').innerHTML = `<span class="pill ${t.ok ? 'ok' : 'bad'}">${t.ok ? 'OK' : 'échec'}</span> ${esc(t.message)}${t.hints?.length ? `<ul style="margin:4px 0 0">${t.hints.map((h) => `<li>Piste : ${esc(h)}</li>`).join('')}</ul>` : ''}${t.key?.cleaned ? '<br><small class="muted">Des guillemets ou des espaces entouraient la clé : ZotRH les retire désormais tout seul.</small>' : ''}`;
   });
   $('#iago')?.addEventListener('click', async (ev) => {
     const btn = ev.target, start = ia.pending; btn.disabled = true;

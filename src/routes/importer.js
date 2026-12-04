@@ -1065,8 +1065,9 @@ function register(app, ctx) {
   let aiClient = null;
   const getAi = () => {
     if (ctx.anthropic) return ctx.anthropic;
-    if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) return null;
-    if (!aiClient) { const A = require('@anthropic-ai/sdk'); aiClient = new (A.default || A)(); }
+    const o = require('../lib/aikey').aiClientOptions();
+    if (!o) return null;
+    if (!aiClient) { const A = require('@anthropic-ai/sdk'); aiClient = new (A.default || A)(o); }
     return aiClient;
   };
   const AI_SCHEMA = {
@@ -1194,7 +1195,15 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       res.json({ ok: true, message: 'Connexion réussie : l\'intelligence artificielle répond.' });
     } catch (err) {
       console.error('Test IA :', err?.status || '', err?.message);
-      res.json({ ok: false, message: explain(err).text, status: err?.status || null });
+      const d = require('../lib/aikey').aiKeyDiagnostic();
+      const hints = [];
+      if (err?.status === 401) {
+        if (!d.starts_ok) hints.push('la clé enregistrée ne commence pas par « sk-ant- » : ce n\'est pas une clé d\'API Anthropic complète');
+        if (d.length && (d.length < 90 || d.length > 130)) hints.push(`la clé fait ${d.length} caractères, une clé complète en fait un peu plus de 100 : elle a sans doute été coupée au collage`);
+        if (d.auth_token_too) hints.push('une variable ANTHROPIC_AUTH_TOKEN existe aussi dans le fichier : supprimez cette ligne');
+        if (!hints.length) hints.push('la clé a le bon format : elle a sans doute été désactivée ou supprimée dans console.anthropic.com, ou le compte n\'a pas de crédit ; créez-en une nouvelle');
+      }
+      res.json({ ok: false, message: explain(err).text, status: err?.status || null, hints, key: { length: d.length, starts_ok: d.starts_ok, cleaned: d.cleaned } });
     }
   });
   app.get('/api/lecture-ia', auth, role('admin'), (req, res) => {

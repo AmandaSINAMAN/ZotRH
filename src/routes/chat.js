@@ -40,8 +40,9 @@ function register(app, ctx) {
   let client = null;
   const getClient = () => {
     if (anthropic) return anthropic; // client injecté (tests)
-    if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) return null;
-    if (!client) { const A = require('@anthropic-ai/sdk'); client = new (A.default || A)(); }
+    const o = require('../lib/aikey').aiClientOptions();
+    if (!o) return null;
+    if (!client) { const A = require('@anthropic-ai/sdk'); client = new (A.default || A)(o); }
     return client;
   };
 
