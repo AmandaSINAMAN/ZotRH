@@ -4818,14 +4818,14 @@ async function todoPanel(box, emps, sites) {
   });
   $('#iago')?.addEventListener('click', async (ev) => {
     const btn = ev.target, start = ia.pending; btn.disabled = true;
-    let read = 0, errors = 0, filled = [], stop = null, reasons = [], remaining = start;
+    let read = 0, errors = 0, filled = [], stop = null, reasons = [], remaining = start, hints = [];
     // Passages successifs de quelques documents, jusqu'au bout ou jusqu'à une erreur générale
     for (;;) {
       btn.textContent = `Lecture en cours… ${start - remaining} / ${start} (ne fermez pas la page)`;
       let x;
       try { x = await api('POST', '/api/lecture-ia/lancer', {}); } catch (err) { stop = err.message || 'Lecture impossible'; break; }
       read += x.read; errors += x.errors; filled = filled.concat(x.filled); reasons = [...new Set(reasons.concat(x.reasons || []))];
-      if (x.stop) { stop = x.stop; break; }
+      if (x.stop) { stop = x.stop; hints = x.hints || []; break; }
       if (!x.remaining || x.remaining >= remaining) { remaining = x.remaining; break; }
       remaining = x.remaining;
     }
@@ -4833,7 +4833,7 @@ async function todoPanel(box, emps, sites) {
     await todoPanel(box, emps, sites);
     const res = $('#iares');
     const list = filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(' ; ')} <small class="muted">(${esc(f.source)})</small></li>`).join('');
-    if (res) res.innerHTML = `<div class="small" style="margin-top:8px">${stop ? `<div class="alert" style="display:block"><strong>Lecture arrêtée :</strong> ${esc(stop)}</div>` : ''}
+    if (res) res.innerHTML = `<div class="small" style="margin-top:8px">${stop ? `<div class="alert" style="display:block"><strong>Lecture arrêtée :</strong> ${esc(stop)}${hints.length ? `<ul style="margin:4px 0 0">${hints.map((h) => `<li>Piste : ${esc(h)}</li>`).join('')}</ul>` : ''}</div>` : ''}
       <strong>Résultat : ${read} document(s) lu(s)${errors ? `, ${errors} erreur(s)` : ''}.</strong>
       ${reasons.length && !stop ? `<ul>${reasons.map((r) => `<li class="muted">${esc(r)}</li>`).join('')}</ul>` : ''}
       ${list ? `<ul>${list}</ul>` : read ? '<p class="muted">Aucune nouvelle information trouvée dans ces documents.</p>' : ''}

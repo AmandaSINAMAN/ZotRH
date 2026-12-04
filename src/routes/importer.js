@@ -1186,6 +1186,21 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     if (!st) return { global: true, text: `Le serveur n'arrive pas à joindre le service d'IA (${msg || 'connexion impossible'}).` };
     return { global: false, text: `Erreur ${st} : ${msg}` };
   };
+  /** Pistes sur la clé d'API quand Anthropic la refuse (jamais la clé elle-même). */
+  const keyHints = (err) => {
+    const d = require('../lib/aikey').aiKeyDiagnostic();
+    const hints = [];
+    if (err?.status === 401) {
+      if (d.masked_copy) hints.push('la clé collée est la version masquée affichée dans la liste de console.anthropic.com (avec « … ») : elle ne fonctionne pas. Créez une nouvelle clé et copiez-la au moment où elle s\'affiche en entier, avec le bouton Copier');
+      else if (!d.starts_ok) hints.push(`la valeur enregistrée (${d.length} caractères) ne contient pas de clé « sk-ant-… » : ce qui a été collé n'est pas une clé d'API Anthropic. Créez une clé dans console.anthropic.com › Settings › API Keys et copiez-la avec le bouton Copier`);
+      else if (d.length < 90) hints.push(`la clé ne fait que ${d.length} caractères, une clé complète en fait un peu plus de 100 : elle a été coupée au collage`);
+      else if (d.length > 130) hints.push(`la clé fait ${d.length} caractères, une clé complète en fait un peu plus de 100 : du texte en trop a été collé avec`);
+      if (d.extracted) hints.push('du texte entourait la clé dans le fichier : ZotRH a gardé seulement le morceau « sk-ant-… »');
+      if (d.auth_token_too) hints.push('une variable ANTHROPIC_AUTH_TOKEN existe aussi dans le fichier : supprimez cette ligne');
+      if (!hints.length) hints.push('la clé a le bon format : elle a sans doute été désactivée ou supprimée dans console.anthropic.com, ou le compte n\'a pas de crédit ; créez-en une nouvelle');
+    }
+    return hints;
+  };
   /** Test de connexion : une toute petite demande, sans aucune donnée de l'entreprise. */
   app.post('/api/lecture-ia/test', auth, role('admin'), async (req, res) => {
     const ai = getAi();
@@ -1196,16 +1211,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     } catch (err) {
       console.error('Test IA :', err?.status || '', err?.message);
       const d = require('../lib/aikey').aiKeyDiagnostic();
-      const hints = [];
-      if (err?.status === 401) {
-        if (d.masked_copy) hints.push('la clé collée est la version masquée affichée dans la liste de console.anthropic.com (avec « … ») : elle ne fonctionne pas. Créez une nouvelle clé et copiez-la au moment où elle s\'affiche en entier, avec le bouton Copier');
-        else if (!d.starts_ok) hints.push(`la valeur enregistrée (${d.length} caractères) ne contient pas de clé « sk-ant-… » : ce qui a été collé n'est pas une clé d'API Anthropic. Créez une clé dans console.anthropic.com › Settings › API Keys et copiez-la avec le bouton Copier`);
-        else if (d.length < 90) hints.push(`la clé ne fait que ${d.length} caractères, une clé complète en fait un peu plus de 100 : elle a été coupée au collage`);
-        else if (d.length > 130) hints.push(`la clé fait ${d.length} caractères, une clé complète en fait un peu plus de 100 : du texte en trop a été collé avec`);
-        if (d.extracted) hints.push('du texte entourait la clé dans le fichier : ZotRH a gardé seulement le morceau « sk-ant-… »');
-        if (d.auth_token_too) hints.push('une variable ANTHROPIC_AUTH_TOKEN existe aussi dans le fichier : supprimez cette ligne');
-        if (!hints.length) hints.push('la clé a le bon format : elle a sans doute été désactivée ou supprimée dans console.anthropic.com, ou le compte n\'a pas de crédit ; créez-en une nouvelle');
-      }
+      const hints = keyHints(err);
       res.json({ ok: false, message: explain(err).text, status: err?.status || null, hints, key: { length: d.length, starts_ok: d.starts_ok, cleaned: d.cleaned, extracted: d.extracted } });
     }
   });
@@ -1228,12 +1234,12 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       const list = aiCandidates(companyId);
       const batch = list.slice(0, 8);
       const today = new Date().toISOString().slice(0, 10);
-      const filled = []; let read = 0, errors = 0, stop = null; const reasons = new Map();
+      const filled = []; let read = 0, errors = 0, stop = null, lastErr = null; const reasons = new Map();
       const one = async (d) => {
         let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { errors++; reasons.set('fichier', 'Fichier introuvable dans le coffre-fort.'); q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, 'erreur'); return; }
         let x;
         try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) {
-          errors++; const e = explain(err); reasons.set(e.text, e.text);
+          errors++; lastErr = err; const e = explain(err); reasons.set(e.text, e.text);
           console.error('Lecture IA :', err?.status || '', err?.message);
           if (e.global) stop = e.text;
           if (e.doc) q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, companyId, 'erreur'); // ne bloque pas les suivants
@@ -1248,7 +1254,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       // Un document après l'autre (les scans sont lourds : respect de la limite par minute du compte) ; arrêt dès une erreur générale
       for (const d of batch) { if (stop) break; await one(d); }
       audit(req, 'lecture_ia.lancee', { read, filled: filled.length, errors });
-      res.json({ read, errors, filled, stop, reasons: [...reasons.values()].slice(0, 5), remaining: Math.max(0, aiCandidates(companyId).length) });
+      res.json({ read, errors, filled, stop, hints: stop && lastErr ? keyHints(lastErr) : [], reasons: [...reasons.values()].slice(0, 5), remaining: Math.max(0, aiCandidates(companyId).length) });
     } catch (err) { next(err); }
   });
 
