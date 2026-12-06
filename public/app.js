@@ -4818,22 +4818,33 @@ async function salaryPanel(box) {
   const r = await api('GET', '/api/salaires/controle');
   const eur = (c) => (c == null ? '—' : `${num(c / 100)} €`);
   const FLAG = { identique: ['warn', 'même montant que d\'autres'], document_commun: ['bad', 'lu dans un document commun'], different: ['bad', 'différent du bulletin'], automatique: ['', 'lu automatiquement'],
-    apprenti: ['bad', 'trop élevé pour un apprenti'], trop_eleve: ['bad', 'montant très élevé'], excel: ['', 'venu de l\'import Excel'], origine_inconnue: ['', 'origine inconnue, sans bulletin pour comparer'] };
-  const auto = r.rows.filter((x) => x.src).map((x) => x.employee_id);
+    apprenti: ['bad', 'trop élevé pour un apprenti'], trop_eleve: ['bad', 'montant très élevé'], excel: ['', 'venu de l\'import Excel'], origine_inconnue: ['', 'origine inconnue, sans bulletin pour comparer'],
+    grille: ['ok', 'grille légale apprenti, mise à jour automatique'], sous_minimum: ['bad', 'sous le minimum légal de l\'apprenti'] };
+  const auto = r.rows.filter((x) => x.src && x.src.how !== 'grille_apprenti').map((x) => x.employee_id);
+  const grilleIds = r.rows.filter((x) => x.apprenti?.cents && x.src?.how !== 'grille_apprenti' && (x.current_cents == null || x.flags.includes('sous_minimum'))).map((x) => x.employee_id);
+  const netIds = r.rows.filter((x) => x.net_suivi_cents && x.current_cents == null && !x.apprenti?.cents).map((x) => x.employee_id);
+  const pctTxt = (a) => `${a.pct} % du SMIC${a.pct_end !== a.pct ? ` puis ${a.pct_end} % en cours de mois` : ''}, ${a.age} ans, ${a.annee}<sup>${a.annee === 1 ? 're' : 'e'}</sup> année`;
+  const apprTxt = (a) => (!a ? '' : a.missing ? `<small class="warn-t" style="display:block">Apprenti : ${esc(a.missing)} à renseigner dans la fiche pour calculer le minimum légal</small>`
+    : `<small class="muted" style="display:block">Minimum légal ce mois : <strong>${eur(a.cents)}</strong> (${pctTxt(a)}${a.weekly_hours !== 35 ? `, ${num(a.weekly_hours)} h/sem.` : ''})${a.next ? ` · passe à ${a.next.pct} % le ${fr(a.next.date)} (${a.next.reason === 'age' ? 'anniversaire' : 'nouvelle année du contrat'})` : ''}</small>`);
   const sus = r.suspect_ids || [];
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Contrôler les salaires de base</h2><button type="button" class="ghost small" id="salclose">Fermer</button></div>
     <p class="small muted">Pour chaque salarié en poste : le salaire de la fiche, et celui lu sur son dernier bulletin (seulement si la ligne « Salaire de base » est complète : heures × taux = montant). ${r.suspects ? `<strong>${r.suspects} salaire(s) à regarder en priorité.</strong>` : ''}</p>
     ${sus.length ? `<p><button type="button" id="salsus">Vider les ${sus.length} salaire(s) signalé(s) en rouge ou orange</button> <small class="muted">puis saisissez le bon montant (bulletin ou contrat sous les yeux)</small></p>` : ''}
     <p><button type="button" class="ghost danger" id="salall">Vider tous les salaires (repartir de zéro)</button> <small class="muted">le brut et le net estimé seront vides jusqu'à ce que vous saisissiez le bon salaire de base</small></p>
+    ${grilleIds.length ? `<p><button type="button" id="salgrall">Appliquer la grille légale aux ${grilleIds.length} apprenti(s) sans salaire ou sous le minimum</button> <small class="muted">calcul selon l'âge et l'année du contrat, mis à jour automatiquement chaque mois</small></p>` : ''}
+    ${netIds.length ? `<p><button type="button" class="ghost" id="salnetall">Calculer le brut depuis le net du suivi pour ${netIds.length} salarié(s) sans salaire</button> <small class="muted">estimation à vérifier avec un bulletin</small></p>` : ''}
     ${auto.length ? `<p><button type="button" class="ghost" id="salclear">Vider les ${auto.length} salaire(s) remplis automatiquement</button> <small class="muted">vous les saisirez ensuite à la main, ou avec « Prendre le bulletin »</small></p>` : ''}
-    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
-    ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}</td>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th class="num">Net du suivi</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
+    ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}${x.src?.how === 'net_suivi' ? `<small class="muted" style="display:block">calculé depuis le net du suivi (${num(x.src.net)} €)</small>` : ''}${apprTxt(x.apprenti)}</td>
       <td class="num">${eur(x.current_cents)}</td>
       <td class="num">${x.read ? `${x.read.value_cents != null ? eur(x.read.value_cents) : '<span class="muted">illisible</span>'}<small style="display:block"><a href="#" data-salv="${x.read.doc.id}" data-t="${esc(x.read.doc.title)}">${esc(x.read.doc.title)}</a></small>` : '<span class="muted">aucun bulletin</span>'}</td>
+      <td class="num">${x.net_suivi_cents ? eur(x.net_suivi_cents) : x.net_suivi_text ? `<small class="muted">${esc(x.net_suivi_text)}</small>` : '—'}</td>
       <td>${x.flags.map((f) => `<span class="pill ${FLAG[f][0]}">${FLAG[f][1]}${f === 'identique' ? ` (${x.same_count})` : ''}</span>`).join(' ') || '<span class="pill ok">cohérent</span>'}</td>
       <td><form class="row salf" data-id="${x.employee_id}" style="gap:4px;flex-wrap:nowrap"><input name="v" inputmode="decimal" placeholder="montant" style="width:110px" value="${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? num(x.read.value_cents / 100) : ''}"><button class="small">Enregistrer</button>
         ${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? `<button type="button" class="ghost small" data-saluse="${x.employee_id}" data-v="${x.read.value_cents / 100}">Prendre le bulletin</button>` : ''}
-        ${x.src ? `<button type="button" class="ghost small" data-salok="${x.employee_id}">C'est juste</button>` : ''}
+        ${x.apprenti?.cents && x.src?.how !== 'grille_apprenti' ? `<button type="button" class="ghost small" data-salgr="${x.employee_id}">Grille légale</button>` : ''}
+        ${x.net_suivi_cents && !x.apprenti?.cents && x.src?.how !== 'net_suivi' ? `<button type="button" class="ghost small" data-salnet="${x.employee_id}">Depuis le net</button>` : ''}
+        ${x.src && x.src.how !== 'grille_apprenti' ? `<button type="button" class="ghost small" data-salok="${x.employee_id}">C'est juste</button>` : ''}
         ${x.current_cents != null ? `<button type="button" class="ghost small" data-salnull="${x.employee_id}">Vider</button>` : ''}</form></td></tr>`).join('')}
     </tbody></table></div><p class="small muted">Le net estimé de la page Salariés est recalculé à partir du salaire de la fiche : il sera juste dès que le brut le sera. Sans taux de prélèvement à la source dans la fiche, « avant impôt » et net sont égaux.</p></div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -4845,6 +4856,17 @@ async function salaryPanel(box) {
   box.querySelectorAll('[data-salv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.salv}/file`, a.dataset.t); }));
   box.querySelectorAll('.salf').forEach((f) => f.addEventListener('submit', (ev) => { ev.preventDefault(); const v = f.v.value.trim(); if (!v) return toast('Indiquez un montant'); act({ action: 'set', employee_id: Number(f.dataset.id), value: v }); }));
   box.querySelectorAll('[data-saluse]').forEach((b) => b.addEventListener('click', () => act({ action: 'set', employee_id: Number(b.dataset.saluse), value: b.dataset.v })));
+  const fromNet = async (ids) => {
+    try {
+      const x = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids });
+      toast(`${x.done.length} brut(s) calculé(s) depuis le net${x.skipped.length ? `, ${x.skipped.length} ignoré(s)` : ''} : à vérifier avec un bulletin`);
+      await router(); if ($('#impbox')) salaryPanel($('#impbox'));
+    } catch (e) { toast(e.message); }
+  };
+  $('#salgrall')?.addEventListener('click', () => act({ action: 'grille_apprenti', employee_ids: grilleIds }).catch((e) => toast(e.message)));
+  $('#salnetall')?.addEventListener('click', () => fromNet(netIds));
+  box.querySelectorAll('[data-salgr]').forEach((b) => b.addEventListener('click', () => act({ action: 'grille_apprenti', employee_id: Number(b.dataset.salgr) }).catch((e) => toast(e.message))));
+  box.querySelectorAll('[data-salnet]').forEach((b) => b.addEventListener('click', () => fromNet([Number(b.dataset.salnet)])));
   box.querySelectorAll('[data-salok]').forEach((b) => b.addEventListener('click', () => act({ action: 'confirm', employee_id: Number(b.dataset.salok) })));
   box.querySelectorAll('[data-salnull]').forEach((b) => b.addEventListener('click', () => { if (confirm('Vider le salaire de base de cette fiche ?')) act({ action: 'clear', employee_id: Number(b.dataset.salnull) }); }));
 }
@@ -4954,7 +4976,7 @@ async function viewEmployees(v) {
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
-        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${e.base_salary_src ? '<small style="display:block"><span class="pill warn" title="Lu dans un document : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>' : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
+        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${e.base_salary_src ? (/grille_apprenti/.test(e.base_salary_src) ? '<small style="display:block"><span class="pill ok" title="Minimum légal de l\'apprenti, recalculé chaque mois selon son âge et l\'année du contrat">grille légale</span></small>' : '<small style="display:block"><span class="pill warn" title="Rempli automatiquement : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>') : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
@@ -5235,6 +5257,7 @@ function employeeForm(e, sites, emps = []) {
     </div></fieldset>
     <fieldset class="efs conf"><legend>Rémunération et banque <small>confidentiel : administrateur uniquement</small></legend><div class="grid">
       <label>Salaire de base brut mensuel (€) — gratification pour un stagiaire<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
+      <label>Date de naissance <small class="muted">(apprentis : salaire minimum calculé selon l'âge)</small><input type="date" name="birth_date" value="${esc(x.birth_date || '')}"></label>
       <label>Taux de prélèvement à la source (%)<input type="number" step="0.1" min="0" max="43" name="pas_rate" value="${x.pas_rate ?? ''}" data-allow-empty="1" placeholder="vide = taux neutre"></label>
       <label>IBAN ${e?.has_iban ? `(actuel : ${esc(e.iban_masked)})` : ''}<input name="iban" placeholder="${e?.has_iban ? 'Laisser vide pour conserver' : 'FR76…'}" autocomplete="off"></label>
       <label>BIC<input name="bic" value="${esc(x.bic)}"></label>
@@ -5252,7 +5275,7 @@ function employeeForm(e, sites, emps = []) {
     <div class="row small"><label><input type="checkbox" name="mutuelle_proof" ${x.mutuelle_proof ? 'checked' : ''} style="width:auto"> Justificatif de dispense reçu</label><label><input type="checkbox" name="sst_trained" ${x.sst_trained ? 'checked' : ''} style="width:auto"> Formé SST</label></div></fieldset>
     ${e ? `<fieldset class="efs"><legend>Statut</legend><div class="row small"><label><input type="checkbox" name="active" ${x.active ? 'checked' : ''} style="width:auto"> En poste</label><label title="Par exemple la fiche créée pour un administrateur qui n'est pas salarié de la structure"><input type="checkbox" name="hors_effectif" ${x.hors_effectif ? 'checked' : ''} style="width:auto"> Hors effectif (masqué de l'organigramme, de l'annuaire et du planning)</label></div></fieldset>` : ''}
     <p class="small muted">Les informations personnelles (n° de sécurité sociale, date de naissance, adresse, contacts personnels) sont dans « Identité pour la DSN » et le dossier de Suivi RH : chiffrées et réservées au service RH, jamais visibles des collègues.</p>
-    <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
+    <div id="eferr"></div><div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="cancel">Fermer</button></div>
   </form>
   ${e && ME.user.role === 'admin' ? '<div id="persobox" class="efs conf" style="margin-top:12px"></div><div id="dsnid"></div>' : ''}
   ${e ? `<p class="small muted">${e.has_account ? 'Espace salarié créé.' : e.invited ? 'Invitation envoyée, en attente.' : 'Pas encore d\'espace salarié : invitez la personne quand votre espace sera prêt, avec le bouton « Accès des salariés ».'}</p>` : ''}</div>`;
@@ -5262,7 +5285,13 @@ function employeeForm(e, sites, emps = []) {
     if (d.site_id === '') d.site_id = null; else if (d.site_id) d.site_id = Number(d.site_id);
     if (d.manager_id === '') d.manager_id = null; else if (d.manager_id) d.manager_id = Number(d.manager_id);
     if (d.base_salary !== undefined) d.base_salary = String(d.base_salary).replace(/\s/g, '').replace(',', '.');
-    await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d);
+    if (d.matricule !== undefined) d.matricule = String(d.matricule).trim();
+    const err = $('#eferr'); err.innerHTML = '';
+    try { await api(e ? 'PUT' : 'POST', e ? `/api/employees/${e.id}` : '/api/employees', d); } catch (x) {
+      // Message visible à côté du bouton : un champ plus haut dans la fiche peut bloquer l'enregistrement
+      err.innerHTML = `<div class="alert bad">Pas enregistré : ${esc(x.message)}. Corrigez ce champ puis cliquez à nouveau sur « Enregistrer ».</div>`;
+      throw x;
+    }
     toast('Salarié enregistré'); router();
   });
   if ($('#dsnid')) dsnIdentity($('#dsnid'), e);
@@ -5488,7 +5517,8 @@ async function viewPrepaPaie(v, period) {
         <td class="num">${rcc ? `${num(r.rcc_credit_hours)} h` : `${num(r.overtime_25)} / ${num(r.overtime_50)}`}${r.complementary ? `<small class="muted" style="display:block">compl. ${num(r.complementary)} h</small>` : ''}${r.holiday_hours ? '<small class="warn-t" style="display:block">férié travaillé</small>' : ''}</td>
         <td class="small">${abs(r)}</td>
         <td class="small">${r.items.map((i) => `<span class="pp-item ${i.after_sent ? 'new' : ''}" title="${esc(i.comment || '')}">${i.kind === 'commentaire' ? `${ICO.chat} commentaire` : esc(i.label)} ${fmt(i)}</span>`).join('') || '<span class="muted">—</span>'}</td>
-        <td class="small">${r.blockers.map((b) => `<span class="pill ${b.level}">${esc(b.text)}</span>`).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
+        <td class="small">${r.blockers.map((b) => (b.fix === 'matricule' ? `<span class="ppmat" data-ppm="${r.employee_id}"><button type="button" class="pill ${b.level}" style="border:0;cursor:pointer" title="Cliquez pour saisir le matricule ici">${esc(b.text)} : saisir</button></span>`
+          : b.fix ? `<a class="pill ${b.level}" style="text-decoration:none" href="${b.fix === 'conges' ? '#/conges' : '#/temps-salaries'}" title="Ouvrir l'écran pour corriger">${esc(b.text)} ›</a>` : `<span class="pill ${b.level}">${esc(b.text)}</span>`)).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
       <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Primes, frais, frais kilométriques, avantages en nature, titres-restaurant et acomptes ajoutés ici sont repris dans les bulletins (réglez la valeur du titre-restaurant et le tarif au km dans les paramètres de paie). Une absence se saisit dans Congés et absences ; les heures particulières sont à reporter dans le détail du bulletin.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
     <div class="card"><details><summary><strong>Aide : comprendre les primes et éléments variables</strong> <small class="muted">ce qui est soumis, ce qui ne l'est pas, comment c'est calculé</small></summary>
@@ -5506,6 +5536,14 @@ async function viewPrepaPaie(v, period) {
     const r = d.rows.find((x) => x.employee_id === Number(c.dataset.ppc));
     if (c.checked && r.blockers.some((b) => b.level === 'bad') && !confirm(`${r.name} a encore des points bloquants. Cocher quand même comme vérifié ?`)) { c.checked = false; return; }
     await api('PUT', `/api/varsuivi/${period}/check`, { employee_id: r.employee_id, checked: c.checked }); re();
+  }));
+  v.querySelectorAll('[data-ppm]').forEach((w) => w.querySelector('button').addEventListener('click', () => {
+    w.innerHTML = '<form class="row" style="gap:4px;flex-wrap:nowrap"><input name="m" placeholder="ex. 000035" style="width:100px" autocomplete="off"><button class="small">OK</button></form>';
+    const f = w.querySelector('form'); f.m.focus();
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try { await api('PUT', `/api/employees/${w.dataset.ppm}/matricule`, { matricule: f.m.value }); toast('Matricule enregistré'); re(); } catch (x) { toast(x.message); }
+    });
   }));
   $('#ppall').addEventListener('click', async () => {
     const todo = d.rows.filter((r) => !r.checked && !r.blockers.some((b) => b.level === 'bad'));

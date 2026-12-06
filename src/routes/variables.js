@@ -58,13 +58,13 @@ function register(app, ctx) {
     const rows = v.rows.map((r) => {
       const e = emps[r.employee_id];
       const blockers = [];
-      if (r.anomalies) blockers.push({ level: 'bad', text: `${r.anomalies} anomalie(s) de badgeage` });
+      if (r.anomalies) blockers.push({ level: 'bad', text: `${r.anomalies} anomalie(s) de badgeage`, fix: 'temps' });
       const toJustify = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND status = 'to_justify' AND date BETWEEN ? AND ?", r.employee_id, v.start, v.end).n;
-      if (toJustify) blockers.push({ level: 'bad', text: `${toJustify} écart(s) à justifier` });
+      if (toJustify) blockers.push({ level: 'bad', text: `${toJustify} écart(s) à justifier`, fix: 'temps' });
       const pendingLeaves = q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE employee_id = ? AND status = 'pending' AND end_date >= ? AND start_date <= ?", r.employee_id, v.start, v.end).n;
-      if (pendingLeaves) blockers.push({ level: 'bad', text: `${pendingLeaves} absence(s) non validée(s)` });
+      if (pendingLeaves) blockers.push({ level: 'bad', text: `${pendingLeaves} absence(s) non validée(s)`, fix: 'conges' });
       if (r.out_of_zone) blockers.push({ level: 'warn', text: `${r.out_of_zone} badgeage(s) hors zone` });
-      if (!e.matricule) blockers.push({ level: 'warn', text: 'matricule de paie manquant' });
+      if (!e.matricule) blockers.push({ level: 'warn', text: 'matricule de paie manquant', fix: 'matricule' });
       const p = prev[r.employee_id];
       const delta = p ? Math.round((r.hours_worked - p.hours_worked) * 100) / 100 : null;
       return { ...r, matricule: e.matricule, checked: checks.has(r.employee_id), blockers, prev_hours: p ? p.hours_worked : null, delta_hours: delta,

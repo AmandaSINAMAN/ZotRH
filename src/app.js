@@ -573,7 +573,7 @@ function createApp(db, opts = {}) {
     const { iban_enc, dsn_identity_enc, registre_enc, perso_enc, ...rest } = e; // eslint-disable-line no-unused-vars
     const out = { ...rest, iban_masked: maskIban(decrypt(iban_enc)), has_iban: Boolean(iban_enc) };
     // Salaire et taux d'imposition : réservés à l'administrateur RH (pas aux responsables)
-    if (!withBank) { delete out.bic; delete out.base_salary_cents; delete out.base_salary_src; delete out.pas_rate; delete out.cp_ref_gross_cents; }
+    if (!withBank) { delete out.birth_date; delete out.bic; delete out.base_salary_cents; delete out.base_salary_src; delete out.pas_rate; delete out.cp_ref_gross_cents; }
     return out;
   }
 
@@ -593,11 +593,14 @@ function createApp(db, opts = {}) {
     for (const f of EMP_FIELDS) if (b[f] !== undefined) e[f] = b[f] === '' ? null : b[f];
     if (!e.first_name || !e.last_name) throw bad('Nom et prénom obligatoires');
     if (!isDate(e.start_date)) throw bad("Date d'entrée invalide");
+    if (b.birth_date && (!isDate(b.birth_date) || b.birth_date < '1930-01-01')) throw bad('Date de naissance invalide');
     if (e.end_date && !isDate(e.end_date)) throw bad('Date de fin invalide');
-    if (e.medical_visit_date && !isDate(e.medical_visit_date)) throw bad('Date de visite médicale invalide');
+    if (e.medical_visit_date && !isDate(e.medical_visit_date) && !same('medical_visit_date')) throw bad('Date de visite médicale invalide');
     if (!['CDI', 'CDD', 'APPRENTISSAGE', 'STAGE'].includes(e.contract_type || 'CDI')) throw bad('Type de contrat inconnu');
-    if (e.contract_type !== 'CDI' && !e.end_date) throw bad('Date de fin obligatoire pour ce type de contrat');
-    if (e.bic && !isValidBic(e.bic)) throw bad('BIC invalide');
+    // Une valeur déjà en fiche (souvent venue d'un import) et non modifiée ne bloque pas l'enregistrement du reste
+    const same = (f) => current.id && (e[f] ?? null) === (current[f] ?? null);
+    if (e.contract_type !== 'CDI' && !e.end_date && !(same('contract_type') && same('end_date'))) throw bad('Date de fin obligatoire pour ce type de contrat (CDD, apprentissage, stage)');
+    if (e.bic && !isValidBic(e.bic) && !same('bic')) throw bad('BIC invalide');
     const wh = Number(e.weekly_hours ?? 35);
     if (!(wh > 0 && wh <= 48)) throw bad('Durée hebdomadaire invalide');
     e.weekly_hours = wh;
@@ -610,7 +613,8 @@ function createApp(db, opts = {}) {
     if (e.cp_ref_start && !/^\d{4}-\d{2}-01$/.test(e.cp_ref_start)) throw bad('Début de la période de référence : 1er jour du mois');
     if (e.cp_ref_days != null && e.cp_ref_days !== '' && !(Number(e.cp_ref_days) >= 0 && Number(e.cp_ref_days) <= 60)) throw bad('Jours de congés acquis invalides');
     if (e.contact_visibility && !['all', 'app', 'none'].includes(e.contact_visibility)) throw bad('Visibilité des coordonnées inconnue');
-    if (e.email_pro && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.email_pro)) throw bad('E-mail professionnel invalide');
+    if (e.email_pro && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.email_pro) && !same('email_pro')) throw bad('E-mail professionnel invalide');
+    if (e.matricule != null) e.matricule = String(e.matricule).trim().slice(0, 20) || null;
     if (b.iban !== undefined) {
       if (b.iban && !isValidIban(b.iban)) throw bad('IBAN invalide');
       e.iban_enc = b.iban ? encrypt(normalizeIban(b.iban)) : null;
@@ -678,6 +682,12 @@ function createApp(db, opts = {}) {
     res.json({ ok: true });
   });
 
+  /** Date de naissance (calcul du salaire minimum des apprentis, âge) : vide = inchangée. */
+  const setBirth = (id, v) => {
+    if (v === undefined || v === null || v === '') return;
+    if (!isDate(v) || v > new Date().toISOString().slice(0, 10) || v < '1930-01-01') throw bad('Date de naissance invalide');
+    q.run('UPDATE employees SET birth_date = ? WHERE id = ?', v, id);
+  };
   app.post('/api/employees', auth, role('admin'), (req, res) => {
     const e = validateEmployee(req.body || {}, { contract_type: 'CDI', weekly_hours: 35, mutuelle: 'a_traiter' });
     if (e.site_id && !q.get('SELECT 1 FROM sites WHERE id=? AND company_id=?', e.site_id, req.user.company_id)) throw bad('Site inconnu');
@@ -692,9 +702,22 @@ function createApp(db, opts = {}) {
     e.sst_trained ? 1 : 0, Number(e.leave_balance_days || 0), e.matricule || null, e.ebulletin_optout ? 1 : 0,
     checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, 'all',
     e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate), e.classification || null, e.base_salary_cents ?? null);
+    setBirth(Number(r.lastInsertRowid), req.body.birth_date);
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     if (e.iban_enc) ibanChanged(req, Number(r.lastInsertRowid), null, decrypt(e.iban_enc));
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
+  });
+
+  // Matricule de paie saisi directement depuis une liste (préparation de la paie), sans ouvrir la fiche
+  app.put('/api/employees/:id/matricule', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    const m = String(req.body?.matricule ?? '').trim().slice(0, 20);
+    if (!m) throw bad('Indiquez le matricule');
+    const other = q.get('SELECT first_name, last_name FROM employees WHERE company_id = ? AND id != ? AND matricule = ?', req.user.company_id, e.id, m);
+    if (other) throw bad(`Ce matricule est déjà celui de ${other.first_name} ${other.last_name}`);
+    q.run('UPDATE employees SET matricule = ? WHERE id = ?', m, e.id);
+    audit(req, 'employee.matricule', { id: e.id });
+    res.json({ ok: true, matricule: m });
   });
 
   app.put('/api/employees/:id', auth, role('admin'), (req, res) => {
@@ -712,6 +735,7 @@ function createApp(db, opts = {}) {
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
     if ((e.base_salary_cents ?? null) !== (cur.base_salary_cents ?? null)) q.run('UPDATE employees SET base_salary_src = NULL WHERE id = ?', cur.id); // saisi à la main
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
+    setBirth(cur.id, req.body.birth_date);
     q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,
       e.cp_ref_days === '' || e.cp_ref_days == null ? null : Number(e.cp_ref_days), cur.id);
     audit(req, 'employee.update', { id: cur.id });

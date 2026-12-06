@@ -1014,7 +1014,19 @@ function register(app, ctx) {
   // ---------- Contrôle des salaires de base ----------
   // Compare le salaire de la fiche au bulletin le plus récent du salarié (lecture stricte : base × taux = montant),
   // signale un salaire identique chez plusieurs salariés et un salaire lu dans un document commun à plusieurs salariés.
+  const Apprenti = require('../lib/apprenti');
+  const todayRe = () => new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+  const smicAt = async (date) => { try { return (await require('../lib/payroll').keyParameters(date.split('-').reverse().join('/'))).smic_hourly; } catch { return null; } };
+  /** Minimum légal d'un apprenti pour le mois en cours (null si date de naissance ou d'embauche inconnue). */
+  async function apprentiMin(e, smic) {
+    if (e.contract_type !== 'APPRENTISSAGE' || !smic) return null;
+    const g = Apprenti.forPeriod(e, todayRe().slice(0, 7), smic, Apprenti.contractOf(q, e.id));
+    return g || { missing: !e.birth_date ? 'date de naissance' : 'date de début du contrat' };
+  }
+  /** Net lu dans le suivi importé (texte libre : « 1 450 € », « 1450,32 ») converti en centimes. */
+  const netOf = (t) => { const m = String(t || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/); const v = m ? Number(m[1].replace(',', '.')) : NaN; return v >= 100 && v <= 20000 ? Math.round(v * 100) : null; };
   async function salaryCheck(companyId) {
+    const smic = await smicAt(todayRe());
     const emps = q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 ORDER BY last_name, first_name", companyId);
     const same = new Map(); for (const e of emps) if (e.base_salary_cents != null) same.set(e.base_salary_cents, (same.get(e.base_salary_cents) || 0) + 1);
     const rows = [];
@@ -1036,13 +1048,17 @@ function register(app, ctx) {
       if (srcShared) flags.push('document_commun');
       if (e.base_salary_cents != null && read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) > 100) flags.push('different');
       if (e.base_salary_cents != null && e.contract_type === 'APPRENTISSAGE' && e.base_salary_cents > 240000) flags.push('apprenti');
+      const appr = await apprentiMin(e, smic);
+      if (appr?.cents && e.base_salary_cents != null && e.base_salary_cents < appr.cents - 100) flags.push('sous_minimum');
       if (e.base_salary_cents != null && e.base_salary_cents > 1200000) flags.push('trop_eleve');
-      if (src?.how === 'excel') flags.push('excel');
+      if (src?.how === 'grille_apprenti') flags.push('grille');
+      else if (src?.how === 'excel') flags.push('excel');
       else if (src) flags.push('automatique');
       else if (e.base_salary_cents != null && !(read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) <= 100)) flags.push('origine_inconnue');
-      rows.push({ employee_id: e.id, employee: empName(e), current_cents: e.base_salary_cents, src, read, flags, same_count: e.base_salary_cents != null ? same.get(e.base_salary_cents) : 0 });
+      rows.push({ employee_id: e.id, employee: empName(e), current_cents: e.base_salary_cents, src, read, flags, same_count: e.base_salary_cents != null ? same.get(e.base_salary_cents) : 0,
+        apprenti: appr, net_suivi_cents: netOf(e.net_reference), net_suivi_text: e.net_reference || null });
     }
-    const SUSPECT = ['identique', 'document_commun', 'different', 'apprenti', 'trop_eleve'];
+    const SUSPECT = ['identique', 'document_commun', 'different', 'apprenti', 'trop_eleve', 'sous_minimum'];
     return { rows, suspects: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).length, suspect_ids: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).map((r) => r.employee_id) };
   }
   app.get('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
@@ -1063,6 +1079,13 @@ function register(app, ctx) {
         const e = ownEmployee(req, id);
         if (b.action === 'confirm') q.run('UPDATE employees SET base_salary_src = NULL WHERE id = ?', e.id);
         else if (b.action === 'clear') q.run('UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE id = ?', e.id);
+        else if (b.action === 'grille_apprenti') {
+          // Salaire = minimum légal, recalculé automatiquement chaque mois (âge, année du contrat, SMIC)
+          if (e.contract_type !== 'APPRENTISSAGE') throw bad(`${empName(e)} n'a pas de contrat d'apprentissage dans sa fiche`);
+          const g = await apprentiMin(e, await smicAt(todayRe()));
+          if (!g?.cents) throw bad(`${empName(e)} : ${g?.missing || 'SMIC indisponible'} à renseigner dans la fiche`);
+          q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', g.cents, JSON.stringify({ how: 'grille_apprenti' }), e.id);
+        }
         else if (b.action === 'set') {
           const v = Number(String(b.value).replace(/\s/g, '').replace(',', '.'));
           if (!(v >= 0 && v <= 100000)) throw bad('Montant invalide');

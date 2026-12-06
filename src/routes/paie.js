@@ -5,6 +5,7 @@ const Logo = require('../lib/logo');
 
 const express = require('express');
 const { computePayslip, keyParameters } = require('../lib/payroll');
+const Apprenti = require('../lib/apprenti');
 const Eff = require('../lib/effectif');
 const { renderBulletin, MODELS, styleOf } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
@@ -124,6 +125,11 @@ function register(app, ctx) {
     const headcount = headcountOf(c.id, Number(String(period).slice(0, 4)));
     const site = vmSite(c, e);
     const employee = { ...e, pas_rate: vars.pas_rate ?? e.pas_rate, vm_rate: site?.vm_rate ?? null, vm_insee: site?.commune_insee ?? null };
+    // Apprenti payé à la grille légale : salaire du mois recalculé (âge, année d'exécution, SMIC en vigueur)
+    if (Apprenti.isGrille(e)) {
+      const g = Apprenti.forPeriod(e, period, (await keyParameters(`01/${period.slice(5)}/${period.slice(0, 4)}`)).smic_hourly, Apprenti.contractOf(q, e.id));
+      if (g) employee.base_salary_cents = g.cents;
+    }
     const slip = await computePayslip({ period, company: { ...c, headcount }, employee, vars });
     // 11 salariés ou plus : le versement mobilité est dû ; taux non renseigné = oubli probable
     // Salaire de base face au minimum conventionnel (grille de l'entreprise) et au SMIC, ramené au temps plein
@@ -244,6 +250,41 @@ function register(app, ctx) {
   // Rémunération de chaque salarié pour la liste « Salariés » : brut du contrat, net estimé d'un mois complet
   // (moteur officiel, sans heures sup ni absence), et dernier bulletin calculé dans ZotRH.
   const netCache = new Map();
+  /** Met à jour le salaire de la fiche d'un apprenti « grille légale » pour le mois indiqué. */
+  async function syncGrille(e, period) {
+    try {
+      const g = Apprenti.forPeriod(e, period, (await keyParameters(`01/${period.slice(5)}/${period.slice(0, 4)}`)).smic_hourly, Apprenti.contractOf(q, e.id));
+      if (g && g.cents !== e.base_salary_cents) { q.run('UPDATE employees SET base_salary_cents = ? WHERE id = ?', g.cents, e.id); e.base_salary_cents = g.cents; }
+    } catch { /* barème indisponible : on garde le montant enregistré */ }
+  }
+  // Brut retrouvé à partir du net noté dans le suivi importé (net avant impôt, mois complet) : estimation à vérifier
+  app.post('/api/salaires/depuis-net', auth, role('admin'), async (req, res, next) => {
+    try {
+      const c = company(req.user.company_id);
+      const period = R.localDate(clock()).slice(0, 7);
+      const ids = (Array.isArray(req.body?.employee_ids) ? req.body.employee_ids : [req.body?.employee_id]).map(Number).filter(Boolean);
+      const done = [], skipped = [];
+      for (const id of ids) {
+        const e = ownEmployee(req, id);
+        const m = String(e.net_reference || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/);
+        const net = m ? Number(m[1].replace(',', '.')) : NaN;
+        if (!(net >= 100 && net <= 20000)) { skipped.push({ employee_id: e.id, reason: 'pas de net lisible dans le suivi' }); continue; }
+        if (e.contract_type === 'STAGE') { skipped.push({ employee_id: e.id, reason: 'stagiaire : la gratification n\'a pas de cotisations, saisissez-la' }); continue; }
+        let lo = net, hi = net * 1.6, brut = null;
+        for (let i = 0; i < 22 && hi - lo > 0.005; i++) {
+          const mid = (lo + hi) / 2;
+          const slip = await compute(c, { ...e, base_salary_cents: Math.round(mid * 100), base_salary_src: null }, period, {});
+          if (slip.totals.net_before_tax < net) lo = mid; else hi = mid;
+          brut = hi;
+        }
+        const cents = Math.round(brut * 100);
+        q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', cents, JSON.stringify({ how: 'net_suivi', net }), e.id);
+        done.push({ employee_id: e.id, net, brut: cents / 100 });
+      }
+      audit(req, 'salaires.depuis_net', { n: done.length });
+      res.json({ done, skipped });
+    } catch (err) { next(err); }
+  });
   app.get('/api/remunerations', auth, role('admin'), async (req, res, next) => {
     try {
       const c = company(req.user.company_id);
@@ -251,6 +292,7 @@ function register(app, ctx) {
       const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
       const out = [];
       for (const e of emps) {
+        if (Apprenti.isGrille(e)) await syncGrille(e, period);
         const last = q.get('SELECT period, data, net_paid_cents FROM payslips WHERE employee_id = ? ORDER BY period DESC LIMIT 1', e.id);
         let estimate = null;
         if (e.base_salary_cents) {
