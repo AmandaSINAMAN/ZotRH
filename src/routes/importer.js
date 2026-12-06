@@ -525,6 +525,21 @@ function register(app, ctx) {
     res.json({ ok: true });
   });
 
+  // Vieux document inutile : rangé dans les documents de l'entreprise, dossier « Archives/Inutilisé » (administrateurs seulement)
+  app.post('/api/documents/:id/archiver', auth, role('admin'), (req, res) => {
+    const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!d) throw new HttpError(404, 'Document introuvable');
+    if (d.action === 'sign' && d.action_done_at) throw bad('Un document signé est une preuve : il reste dans le dossier du salarié');
+    const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    const ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || ({ 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' }[d.mime] || 'pdf');
+    const r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, 'Archives/Inutilisé', `${d.title}.${ext}`, buf, req.user.id);
+    if (!r.stored && !r.duplicate) throw bad(r.reason || 'Archivage impossible');
+    fs.rmSync(vaultPath(d.storage_key), { force: true });
+    q.run('DELETE FROM documents WHERE id = ?', d.id);
+    audit(req, 'document.archive', { id: d.id, employee_id: d.employee_id });
+    res.json({ ok: true, folder: 'Archives/Inutilisé' });
+  });
+
   /** Une seule personne dont le prénom et le nom se suivent dans le texte (« Léa PAYET » ou « PAYET Léa ») : c'est elle. */
   function nameInText(emps, text) {
     const t = ` ${norm(String(text || '').slice(0, 12000))} `;

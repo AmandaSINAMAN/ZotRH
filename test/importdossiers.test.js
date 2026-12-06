@@ -87,6 +87,10 @@ test('import : nom écrit dans le document → rangé ; titre avec prénom seul 
   const sus = (await call('GET', '/api/employees/fiches-suspectes')).data[0];
   const d1 = sus.documents.find((d) => /Exemplo/.test(d.title)), d2 = sus.documents.find((d) => /Paul/.test(d.title));
   assert.equal(d1.suggest_id, B.id); assert.equal(d2.suggest_id, undefined);
+  // Vieux document inutile : archivé dans les documents de l'entreprise (administrateurs seulement)
+  assert.equal((await call('POST', `/api/documents/${d2.id}/archiver`)).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE id = ?').get(d2.id).n, 0);
+  assert.equal(db.prepare("SELECT folder FROM company_docs WHERE title = 'Arret Paul'").get().folder, 'Archives/Inutilisé');
 
   // Gérant : passage lecture seule → administrateur de la société → lecture seule, sans le retirer
   const inv = (await call('POST', '/api/group/access', { first_name: 'Gé', last_name: 'Rant', email: 'g@d.re', role: 'gerant', password: 'Gerant-essai-2026!' })).data;

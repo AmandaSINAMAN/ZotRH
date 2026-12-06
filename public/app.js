@@ -4797,7 +4797,9 @@ async function bogusPanel(box) {
     ${list.map((e) => `<div style="margin-top:8px"><div class="row"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
       <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Redistribuer les documents et supprimer la fiche' : 'Supprimer la fiche'}</button></div>
       ${e.documents.length ? `<details ${e.docs <= 15 ? 'open' : ''} style="margin-top:6px"><summary class="small">Voir les documents</summary>${e.documents.map((d) => `<div class="row small" style="gap:6px;margin:4px 0;flex-wrap:wrap">
-        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${d.suggest_id ? opts.replace(`value="${d.suggest_id}"`, `value="${d.suggest_id}" selected`) : opts}</select>${d.suggest_id ? `<span class="pill info" title="Proposé d'après le titre (${esc(d.suggest_how)}) : vérifiez avant de déplacer">suggéré</span>` : ''}<button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button></div>`).join('')}
+        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${d.suggest_id ? opts.replace(`value="${d.suggest_id}"`, `value="${d.suggest_id}" selected`) : opts}</select>${d.suggest_id ? `<span class="pill info" title="Proposé d'après le titre (${esc(d.suggest_how)}) : vérifiez avant de déplacer">suggéré</span>` : ''}<button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button>
+        <button type="button" class="ghost small" data-bogarc="${d.id}" data-f="${e.id}" title="Vieux document : rangé dans Documents de l'entreprise › Archives › Inutilisé (administrateurs seulement)">Archiver</button>
+        <button type="button" class="ghost small danger-t" data-bogdel="${d.id}" data-f="${e.id}" data-t="${esc(d.title)}">Supprimer</button></div>`).join('')}
         ${e.documents.some((d) => d.suggest_id) ? `<button type="button" class="small" data-bogall="${e.id}" style="margin-top:6px">Déplacer les ${e.documents.filter((d) => d.suggest_id).length} document(s) suggérés</button>` : ''}</details>` : ''}</div>`).join('')}
     <div id="bogres"></div></div>`;
   const redo = async (id) => {
@@ -4834,6 +4836,17 @@ async function bogusPanel(box) {
     toast(`${n} document(s) déplacé(s)`);
     const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === b.dataset.bogall);
     if (left && !left.docs) await redo(b.dataset.bogall).catch(() => {});
+    await router();
+  }));
+  // Archiver ou supprimer un vieux document ; la fausse fiche disparaît quand elle est vide
+  const after = async (f) => { const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === f); if (left && !left.docs) await redo(f).catch(() => {}); };
+  box.querySelectorAll('[data-bogarc]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/api/documents/${b.dataset.bogarc}/archiver`); toast('Rangé dans Documents de l\'entreprise › Archives › Inutilisé'); await after(b.dataset.f); } catch (x) { toast(x.message); }
+    await router();
+  }));
+  box.querySelectorAll('[data-bogdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Supprimer définitivement « ${b.dataset.t} » ? Il ne pourra pas être récupéré.`)) return;
+    try { await api('DELETE', `/api/documents/${b.dataset.bogdel}`); toast('Document supprimé'); await after(b.dataset.f); } catch (x) { toast(x.message); }
     await router();
   }));
   box.querySelectorAll('[data-bogmv]').forEach((b) => b.addEventListener('click', async () => {
