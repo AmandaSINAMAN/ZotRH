@@ -408,14 +408,15 @@ function register(app, ctx) {
     return 'application/octet-stream';
   }
   // Mots des dossiers de classement (jamais un nom de personne)
-  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations elements element variables variable arret arrets maladie maladies certificat certificats conge conges absence absences note notes frais fiche fiches poste postes reglement interieur signe signes accident travail medecine nord sud est ouest centre siege agence antenne site sites equipe equipes service services pole poles direction comptabilite factures facture courrier courriers'.split(' '));
+  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations elements element variables variable arret arrets maladie maladies certificat certificats conge conges absence absences note notes frais fiche fiches poste postes reglement interieur signe signes accident travail medecine nord sud est ouest centre siege agence antenne site sites equipe equipes service services pole poles direction comptabilite factures facture courrier courriers recrutement recrutements candidature candidatures candidat candidats embauche embauches entreprise societe association administration gerance gerant juridique'.split(' '));
   /** Dossier qui ne nomme qu'un type de document, un site ou l'entreprise (« Eléments variables », « DISCIPLINA SUD ») : jamais une personne. */
   const genericDir = (d, companyKey) => { const w = key(d).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return !w.length || w.every((x) => GENERIC.has(x) || x === companyKey || x.length < 2); };
   /** Dossier du chemin qui ressemble à « Prénom NOM » : 2 à 4 mots, sans chiffre, pas un dossier de classement. */
-  function personDir(dirs) {
+  function personDir(dirs, coKey = '') {
     for (let i = dirs.length - 1; i >= 0; i--) {
       const raw = dirs[i].replace(/[_.]+/g, ' ').trim(), words = key(raw).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean);
-      if (words.length < 2 || words.length > 4 || /\d/.test(raw) || words.some((w) => GENERIC.has(w)) || words.some((w) => w.length < 2)) continue;
+      // Le nom de l'entreprise dans le dossier (« AB RECRUTEMENT DISCIPLINA ») : dossier de l'entreprise, pas une personne
+      if (words.length < 2 || words.length > 4 || /\d/.test(raw) || words.some((w) => GENERIC.has(w) || (coKey && w === coKey)) || words.some((w) => w.length < 2)) continue;
       return { depth: i, name: raw, ...splitName(raw) };
     }
     return null;
@@ -532,7 +533,7 @@ function register(app, ctx) {
       // Document de l'entreprise (livret d'accueil, charte, règlement, plan de formation, DSN…) : rangé dans « Documents de l'entreprise »
       if (!found) {
         // Prudence : un document signé ou rangé dans le dossier d'une personne reste personnel (jamais exposé à tous)
-        const personal = !opts.company_folder && (personDir(dirs) || /\bsigne|\bnom du salarie|\bpour (m|mme|monsieur|madame)\b/.test(key(filename)));
+        const personal = !opts.company_folder && (personDir(dirs, coKey) || /\bsigne|\bnom du salarie|\bpour (m|mme|monsieur|madame)\b/.test(key(filename)));
         const companyFolder = opts.company_folder || (personal ? null : DocEnt.folderFor(filename, dirs.join('/'), mime === 'application/pdf' ? await textOf(buf, mime) : ''));
         if (companyFolder) {
           let r;
@@ -543,7 +544,7 @@ function register(app, ctx) {
       }
       if (!found) {
         // Dossier qui ressemble à une personne (« Quentin HIVANOHE ») : proposé pour créer la fiche (stagiaire, ancien salarié…)
-        const g = personDir(dirs);
+        const g = personDir(dirs, coKey);
         return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
       }
       let emp = found.emp;

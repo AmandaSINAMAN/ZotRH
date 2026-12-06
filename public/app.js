@@ -4299,6 +4299,7 @@ async function bulkImportPanel(box, onDone) {
             <label>Début (facultatif si parti)<input type="date" name="start_date" data-allow-empty="1"></label><label>Fin / départ (facultatif)<input type="date" name="end_date" data-allow-empty="1"></label>
             <div><button type="submit" class="small">Créer la fiche et ranger</button></div></form>
           <div class="row small" style="margin-top:6px">ou rattacher à <select data-gemp="${gi}" style="width:auto"><option value="">— fiche existante —</option>${empList.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('')}</select><button type="button" class="ghost small" data-ggo="${gi}">Ranger ses ${g.files.length} fichiers</button></div>
+          <div class="row small" style="margin-top:6px">ou ce n'est pas une personne : <button type="button" class="ghost small" data-gent="${gi}">Ranger dans les documents de l'entreprise › « ${esc(g.name)} »</button> <span class="muted">visible par les administrateurs seulement</span></div>
           ${g.files.some((r) => !r.file) ? '<p class="small muted">Fichiers lus dans un ZIP : après avoir créé la fiche, importez de nouveau le ZIP, ils seront reconnus automatiquement.</p>' : ''}</div>`).join('')}` : ''}
       ${ko.length ? `<h3>À rattacher</h3>${ko.map((r) => `<div class="absent"><span>${esc(r.path || r.filename)}<small class="muted" style="display:block">${esc(r.reason || '')}</small></span>
         ${r.zipped && !r.file ? '<small class="muted">dans un ZIP : renommez le dossier comme la fiche du salarié, ou importez le fichier seul</small>' : ''}${r.file && !/Format/.test(r.reason || '') ? `<span class="row"><select data-bemp="${r.i}" style="width:auto"><option value="">— Salarié ou dossier de l'entreprise —</option><optgroup label="Salariés">${opts}</optgroup>${entFolders.length ? `<optgroup label="Documents de l'entreprise">${entFolders.map((f) => `<option value="ent:${esc(f.path)}">${esc(f.path.replace(/\//g, ' › '))} (${f.visibility === 'all' ? 'tous les salariés' : f.visibility === 'staff' ? 'responsables' : 'administrateurs'})</option>`).join('')}</optgroup>` : ''}</select><button type="button" class="small" data-bgo="${r.i}">Ranger</button></span>` : ''}</div>`).join('')}` : ''}
@@ -4323,6 +4324,17 @@ async function bulkImportPanel(box, onDone) {
       const e = await api('POST', '/api/import/fiche', d);
       empList = [...empList, e]; toast(`Fiche de ${e.first_name} ${e.last_name} créée`);
       await rangeGroup(g, e.id);
+    }));
+    box.querySelectorAll('[data-gent]').forEach((b) => b.addEventListener('click', async () => {
+      const g = gl[Number(b.dataset.gent)], files = g.files.filter((r) => r.file);
+      // Le dossier garde son nom ; les sous-dossiers en dessous sont conservés
+      let n = 0;
+      for (const r of files) {
+        const sub = String(r.path || '').split('/').slice(g.depth + 1, -1).join('/');
+        Object.assign(r, await send(r.file, r.path, null, undefined, [g.name, sub].filter(Boolean).join('/')));
+        if (r.stored || r.duplicate) delete r.person; n++; box.querySelector('#bprog').innerHTML = `<p class="small">Rangement : ${n} / ${files.length}</p>`;
+      }
+      box.querySelector('#bprog').innerHTML = ''; render();
     }));
     box.querySelectorAll('[data-ggo]').forEach((b) => b.addEventListener('click', async () => {
       const g = gl[Number(b.dataset.ggo)], emp = box.querySelector(`[data-gemp="${b.dataset.ggo}"]`).value;

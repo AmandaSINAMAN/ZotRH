@@ -37,6 +37,12 @@ test('import : un dossier « Eléments variables » n\'est pas une personne ; fa
   r = (await up(await pdf(['Document']), 'DEMO/SALARIES/DEMO SUD/Bulletins/scan.pdf')).data;
   assert.equal(r.stored, false); assert.equal(r.person, undefined);
 
+  // Dossier qui porte le nom de l'entreprise (« AB RECRUTEMENT DEMO ») : pas une personne ; rangé dans les documents de l'entreprise
+  r = (await up(await pdf(['Fiche candidat']), 'DEMO/SALARIES/AB RECRUTEMENT DEMO/Annonce.pdf')).data;
+  assert.equal(r.person, undefined);
+  r = (await up(await pdf(['Fiche candidat 2']), 'DEMO/SALARIES/AB RECRUTEMENT DEMO/Annonce 2.pdf', `&company_folder=${encodeURIComponent('AB RECRUTEMENT DEMO')}`)).data;
+  assert.equal(r.stored, true); assert.equal(r.company, true); assert.equal(r.visibility, 'admin');
+
   // Fausse fiche : documents déposés dessus par erreur, remis aux bons salariés puis fiche supprimée
   await up(await pdf(['Arret']), 'x/Paul EXEMPLO - Arrêt maladie 07_2024.pdf', `&employee_id=${bog.id}`);
   await up(await pdf(['Arret 2']), 'x/Arret Testa Léa 24 au 25-08.pdf', `&employee_id=${bog.id}`);
