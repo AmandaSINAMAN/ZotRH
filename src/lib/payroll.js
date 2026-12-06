@@ -9,11 +9,16 @@ const CP = require('./conges');
 
 let loaded = null;
 /** Charge le moteur officiel (module ES) une seule fois. */
+let base = null;
+/** Moteur prêt à l'emploi, sans situation (copie du moteur analysé une fois). */
+const fresh = () => base.shallowCopy();
 async function load() {
   if (!loaded) {
     loaded = (async () => {
       const [{ default: Engine }, { default: rules }] = await Promise.all([import('publicodes'), import('modele-social')]);
       const pkg = require('modele-social/package.json');
+      // Les règles officielles sont analysées une seule fois ; chaque calcul part d'une copie légère (bien plus rapide)
+      base = new Engine(rules, { logger: quiet });
       return { Engine, rules, version: pkg.version };
     })();
   }
@@ -54,7 +59,7 @@ const LINES = [
 async function computePayslip({ period, company, employee, vars = {} }) {
   if (employee.contract_type === 'STAGE') return computeStage({ period, company, employee, vars });
   const { Engine, rules, version } = await load();
-  const e = new Engine(rules, { logger: quiet });
+  const e = fresh();
   const warnings = [];
   const [y, m] = period.split('-');
   const weekly = Number(employee.weekly_hours || 35);
@@ -159,7 +164,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const mStart0 = `${y}-${m}-01`, mEnd0 = new Date(Date.UTC(Number(y), Number(m), 0)).toISOString().slice(0, 10);
   const from0 = employee.start_date > mStart0 ? employee.start_date : mStart0, to0 = employee.end_date && employee.end_date < mEnd0 ? employee.end_date : mEnd0;
   const contractRatio = Math.max(0, Math.min(1, (Math.round((Date.parse(to0) - Date.parse(from0)) / 86400000) + 1) / Number(mEnd0.slice(8))));
-  const SMIC_H = (() => { const g = new Engine(rules, { logger: quiet }); g.setSituation({ date: `01/${m}/${y}` }); return g.evaluate('SMIC . horaire').nodeValue || 0; })();
+  const SMIC_H = (() => { const g = fresh(); g.setSituation({ date: `01/${m}/${y}` }); return g.evaluate('SMIC . horaire').nodeValue || 0; })();
   const contract = { CDI: "'CDI'", CDD: "'CDD'", APPRENTISSAGE: "'apprentissage'", STAGE: "'stage'" }[employee.contract_type] || "'CDI'";
   const otHours = Number(vars.overtime_25 || 0) + Number(vars.overtime_50 || 0);
   const situation = {
@@ -281,7 +286,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const pasBase = employee.contract_type === 'APPRENTISSAGE' ? Math.max(0, r2(netTaxable - v('SMIC'))) : netTaxable;
   const pasRate = employee.pas_rate != null && employee.pas_rate !== '' ? Number(employee.pas_rate) : null;
   const neutral = () => { // grille officielle du taux neutre « Guadeloupe, Réunion, Martinique » sur la base du prélèvement
-    const g = new Engine(rules, { logger: quiet });
+    const g = fresh();
     g.setSituation({ date: situation.date, 'établissement . commune . département': "'La Réunion'", 'impôt . méthode de calcul': "'taux neutre'", 'impôt . revenu imposable': euro(pasBase) });
     try { return r2(g.evaluate("impôt . taux neutre d'impôt sur le revenu . barème Guadeloupe Réunion Martinique").nodeValue || 0); } catch { return 0; }
   };
@@ -365,7 +370,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
 async function computeStage({ period, company, employee, vars }) {
   const { Engine, rules, version } = await load();
   const [y, m] = period.split('-');
-  const e = new Engine(rules, { logger: quiet });
+  const e = fresh();
   e.setSituation({ date: `01/${m}/${y}` });
   const v = (n) => { try { return r2(e.evaluate(n).nodeValue || 0); } catch { return 0; } };
   const warnings = [];
@@ -425,7 +430,7 @@ async function computeStage({ period, company, employee, vars }) {
 /** Valeurs réglementaires clés du moteur à une date donnée (pour la veille). */
 async function keyParameters(dateStr) {
   const { Engine, rules, version } = await load();
-  const e = new Engine(rules, { logger: quiet });
+  const e = fresh();
   e.setSituation({ date: dateStr });
   const v = (n) => { try { return r2(e.evaluate(n).nodeValue); } catch { return null; } };
   return { version, date: dateStr, smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), hourly_cap: v('plafond sécurité sociale . horaire') };
