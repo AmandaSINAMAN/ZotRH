@@ -4787,21 +4787,36 @@ async function dupPanel(box, reload) {
 }
 /** Prénom et nom inversés (tableaux « NOM PRÉNOM » tout en majuscules) : correction en une fois. */
 /** Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») : documents remis aux bons salariés. */
+// Choix faits dans la liste (gardés si la liste est réaffichée)
+const BOG_CHOICE = {};
 async function bogusPanel(box) {
   const list = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
   if (!list.length) { box.innerHTML = ''; return; }
   const emps = (await api('GET', '/api/employees').catch(() => [])).filter((e) => !list.some((b) => b.id === e.id));
-  const opts = `<option value="">— salarié —</option>${emps.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('')}`;
+  const empOpts = emps.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('');
+  const sel = (d) => {
+    const v = BOG_CHOICE[d.id] ?? (d.suggest_id ? String(d.suggest_id) : '');
+    return `<option value="">— à trier —</option><option value="arc">Archiver (inutilisé)</option><option value="del">Supprimer</option>${empOpts}`.replace(`value="${v}"`, `value="${v}" selected`);
+  };
   box.innerHTML = `<div class="alert medium" style="display:block;margin-bottom:12px"><strong>${list.length} fiche(s) qui ne sont pas des personnes</strong>
-    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le bon salarié (nom dans le titre, sinon nom ou matricule écrit dans le document), puis supprime la fiche. Les documents où aucun nom n'est trouvé sont listés : ouvrez-les et choisissez le salarié.</p>
+    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). Pour chaque document, choisissez le salarié, « Archiver » ou « Supprimer », puis cliquez <strong>une seule fois</strong> sur « Appliquer mes choix » en bas. Les salariés marqués « suggéré » sont proposés d'après le titre : vérifiez-les.</p>
     ${list.map((e) => `<div style="margin-top:8px"><div class="row"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
-      <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Redistribuer les documents et supprimer la fiche' : 'Supprimer la fiche'}</button></div>
-      ${e.documents.length ? `<details ${e.docs <= 15 ? 'open' : ''} style="margin-top:6px"><summary class="small">Voir les documents</summary>${e.documents.map((d) => `<div class="row small" style="gap:6px;margin:4px 0;flex-wrap:wrap">
-        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${d.suggest_id ? opts.replace(`value="${d.suggest_id}"`, `value="${d.suggest_id}" selected`) : opts}</select>${d.suggest_id ? `<span class="pill info" title="Proposé d'après le titre (${esc(d.suggest_how)}) : vérifiez avant de déplacer">suggéré</span>` : ''}<button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button>
-        <button type="button" class="ghost small" data-bogarc="${d.id}" data-f="${e.id}" title="Vieux document : rangé dans Documents de l'entreprise › Archives › Inutilisé (administrateurs seulement)">Archiver</button>
-        <button type="button" class="ghost small danger-t" data-bogdel="${d.id}" data-f="${e.id}" data-t="${esc(d.title)}">Supprimer</button></div>`).join('')}
-        ${e.documents.some((d) => d.suggest_id) ? `<button type="button" class="small" data-bogall="${e.id}" style="margin-top:6px">Déplacer les ${e.documents.filter((d) => d.suggest_id).length} document(s) suggérés</button>` : ''}</details>` : ''}</div>`).join('')}
+      <button type="button" class="small ghost" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Relancer le rangement automatique' : 'Supprimer la fiche'}</button></div>
+      ${e.documents.length ? `<details open style="margin-top:6px"><summary class="small">Documents (${e.documents.length})</summary>${e.documents.map((d) => `<div class="row small bogrow" data-row="${d.id}" style="gap:6px;margin:4px 0;flex-wrap:wrap">
+        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" data-f="${e.id}" style="width:auto">${sel(d)}</select>${d.suggest_id ? `<span class="pill info" title="Proposé d'après le titre (${esc(d.suggest_how)}) : vérifiez">suggéré</span>` : ''}</div>`).join('')}</details>` : ''}</div>`).join('')}
+    <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap"><button type="button" id="bogapply">Appliquer mes choix</button><span class="small muted" id="bogcount"></span></div>
     <div id="bogres"></div></div>`;
+  const count = () => {
+    const n = { emp: 0, arc: 0, del: 0 };
+    box.querySelectorAll('[data-bogsel]').forEach((s) => { if (s.value === 'arc') n.arc++; else if (s.value === 'del') n.del++; else if (s.value) n.emp++; });
+    const tot = n.emp + n.arc + n.del;
+    $('#bogapply').disabled = !tot;
+    $('#bogapply').textContent = tot ? `Appliquer mes choix (${tot})` : 'Appliquer mes choix';
+    $('#bogcount').textContent = tot ? [n.emp && `${n.emp} à déplacer`, n.arc && `${n.arc} à archiver`, n.del && `${n.del} à supprimer`].filter(Boolean).join(' · ') : 'Aucun choix pour le moment';
+    return n;
+  };
+  box.querySelectorAll('[data-bogsel]').forEach((s) => s.addEventListener('change', () => { BOG_CHOICE[s.dataset.bogsel] = s.value; count(); }));
+  count();
   const redo = async (id) => {
     // Traitement par lots : la page relance tant qu'il reste des documents à lire
     const r = { moved: [], left: [], deleted: false };
@@ -4816,50 +4831,39 @@ async function bogusPanel(box) {
     if (!r.deleted && !r.left.length) { const y = await api('POST', `/api/employees/${id}/redistribuer`, { after_id: 0 }); r.deleted = y.deleted; }
     let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
     if (r.deleted) msg += ' Fiche supprimée.';
-    else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu : choisissez le salarié pour chacun ci-dessous.`;
+    else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu : faites vos choix dans la liste.`;
     toast(msg); return r;
   };
   box.querySelectorAll('[data-bogv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.bogv}/file`, a.dataset.t); }));
   box.querySelectorAll('[data-bog]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`Remettre les documents de « ${b.dataset.n} » sur les bons salariés, puis supprimer cette fiche ?`)) return;
+    if (!confirm(`Relancer le rangement automatique des documents de « ${b.dataset.n} » ?`)) return;
     b.disabled = true;
     try { await redo(b.dataset.bog); } catch (x) { toast(x.message); }
-    await router();
+    bogusPanel(box);
   }));
-  // Déplacement groupé : chaque document vers le salarié choisi dans sa liste (suggestion vérifiée ou corrigée)
-  box.querySelectorAll('[data-bogall]').forEach((b) => b.addEventListener('click', async () => {
-    const e = list.find((x) => String(x.id) === b.dataset.bogall);
-    const todo = e.documents.map((d) => ({ d, emp: box.querySelector(`[data-bogsel="${d.id}"]`)?.value })).filter((x) => x.d.suggest_id && x.emp);
-    if (!confirm(`Déplacer ${todo.length} document(s) vers le salarié affiché à côté de chacun ? Vérifiez les suggestions avant.`)) return;
-    b.disabled = true; let n = 0;
-    for (const x of todo) { try { await api('PUT', `/api/documents/${x.d.id}/salarie`, { employee_id: Number(x.emp) }); n++; } catch { /* continue */ } }
-    toast(`${n} document(s) déplacé(s)`);
-    const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === b.dataset.bogall);
-    if (left && !left.docs) await redo(b.dataset.bogall).catch(() => {});
-    await router();
-  }));
-  // Archiver ou supprimer un vieux document ; la fausse fiche disparaît quand elle est vide
-  const after = async (f) => { const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === f); if (left && !left.docs) await redo(f).catch(() => {}); };
-  box.querySelectorAll('[data-bogarc]').forEach((b) => b.addEventListener('click', async () => {
-    try { await api('POST', `/api/documents/${b.dataset.bogarc}/archiver`); toast('Rangé dans Documents de l\'entreprise › Archives › Inutilisé'); await after(b.dataset.f); } catch (x) { toast(x.message); }
-    await router();
-  }));
-  box.querySelectorAll('[data-bogdel]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`Supprimer définitivement « ${b.dataset.t} » ? Il ne pourra pas être récupéré.`)) return;
-    try { await api('DELETE', `/api/documents/${b.dataset.bogdel}`); toast('Document supprimé'); await after(b.dataset.f); } catch (x) { toast(x.message); }
-    await router();
-  }));
-  box.querySelectorAll('[data-bogmv]').forEach((b) => b.addEventListener('click', async () => {
-    const emp = box.querySelector(`[data-bogsel="${b.dataset.bogmv}"]`).value;
-    if (!emp) return toast('Choisissez le salarié');
-    try {
-      await api('PUT', `/api/documents/${b.dataset.bogmv}/salarie`, { employee_id: Number(emp) });
-      toast('Document déplacé');
-      const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === b.dataset.f);
-      if (left && !left.docs) await redo(b.dataset.f); // plus aucun document : fiche supprimée
-    } catch (x) { toast(x.message); }
-    await router();
-  }));
+  // Un seul clic : tous les choix sont appliqués, sans recharger la page entre deux documents
+  $('#bogapply').addEventListener('click', async () => {
+    const todo = [...box.querySelectorAll('[data-bogsel]')].filter((s) => s.value).map((s) => ({ id: s.dataset.bogsel, f: s.dataset.f, v: s.value }));
+    const n = count();
+    if (n.del && !confirm(`${n.del} document(s) seront supprimés définitivement. Continuer ?`)) return;
+    const btn = $('#bogapply'); btn.disabled = true;
+    let ok = 0; const errs = [];
+    for (const [i, x] of todo.entries()) {
+      $('#bogres').innerHTML = `<p class="small">En cours : ${i + 1} / ${todo.length}…</p>`;
+      try {
+        if (x.v === 'arc') await api('POST', `/api/documents/${x.id}/archiver`);
+        else if (x.v === 'del') await api('DELETE', `/api/documents/${x.id}`);
+        else await api('PUT', `/api/documents/${x.id}/salarie`, { employee_id: Number(x.v) });
+        ok++; delete BOG_CHOICE[x.id];
+        box.querySelector(`[data-row="${x.id}"]`)?.remove();
+      } catch (e) { errs.push(e.message); }
+    }
+    // Fausses fiches vidées : supprimées
+    const left = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
+    for (const f of left.filter((x) => !x.docs)) await api('POST', `/api/employees/${f.id}/redistribuer`, { after_id: 0 }).catch(() => {});
+    toast(`${ok} document(s) traités${errs.length ? `, ${errs.length} en erreur (${errs[0]})` : ''}`);
+    bogusPanel(box);
+  });
 }
 async function namesPanel(box) {
   const rows = await api('GET', '/api/employees/noms-a-verifier').catch(() => []);
@@ -8640,7 +8644,7 @@ function enhanceSelect(sel) {
   if (sel.dataset.srch || sel.multiple || sel.dataset.nosearch !== undefined || sel.options.length <= 12 || sel.querySelector('optgroup')) return;
   sel.dataset.srch = '1';
   const inp = document.createElement('input');
-  inp.type = 'search'; inp.className = 'selsearch'; inp.placeholder = 'Taper pour chercher…'; inp.setAttribute('aria-label', 'Chercher dans la liste'); inp.autocomplete = 'off';
+  inp.type = 'search'; inp.className = 'selsearch'; inp.placeholder = 'Chercher…'; inp.setAttribute('aria-label', 'Chercher dans la liste'); inp.autocomplete = 'off';
   sel.parentNode.insertBefore(inp, sel);
   let all = null;
   inp.addEventListener('input', () => {
