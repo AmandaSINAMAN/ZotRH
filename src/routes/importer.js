@@ -1023,14 +1023,18 @@ function register(app, ctx) {
   });
   /** Remet chaque document de la fausse fiche sur le bon salarié : d'après son titre, sinon d'après le nom
    *  (ou le matricule) écrit dans le document. La fiche est supprimée quand elle n'a plus rien. */
-  async function redistribute(companyId, e) {
+  // Par lots (budget de temps) : de gros scans ne font jamais attendre la page au-delà de quelques secondes
+  async function redistribute(companyId, e, { afterId = 0, budgetMs = Infinity } = {}) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', companyId, e.id).filter((x) => !bogus(x));
-    const moved = [], left = [];
-    for (const d of q.all('SELECT id, title, mime, storage_key FROM documents WHERE employee_id = ?', e.id)) {
+    const moved = [], left = [], t0 = Date.now();
+    let next = null;
+    for (const d of q.all('SELECT id, title, mime, storage_key, size_bytes FROM documents WHERE employee_id = ? AND id > ? ORDER BY id', e.id, afterId)) {
+      if (Date.now() - t0 > budgetMs) { next = d.id - 1; break; }
       let m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
-      if (!(m && ['nom et prénom', 'matricule', 'nom'].includes(m.method))) {
+      // Titre : nom et prénom ou matricule seulement (un nom de famille seul peut désigner deux personnes)
+      if (!(m && ['nom et prénom', 'matricule'].includes(m.method))) {
         m = null;
-        try {
+        if (d.size_bytes <= 25 * 1024 * 1024) try {
           const text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf');
           if (text) {
             const p = matchPage(text, emps);
@@ -1042,7 +1046,7 @@ function register(app, ctx) {
       if (m?.emp) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp), method: m.method }); } else left.push({ id: d.id, title: d.title });
     }
     let deleted = false;
-    if (!left.length && !q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id) && !q.get('SELECT 1 FROM documents WHERE employee_id = ?', e.id)) {
+    if (next == null && !q.get('SELECT 1 FROM documents WHERE employee_id = ? AND id <= ?', e.id, afterId) && !left.length && !q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id) && !q.get('SELECT 1 FROM documents WHERE employee_id = ?', e.id)) {
       db.exec('BEGIN');
       try {
         for (const t of q.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'employees'")) {
@@ -1053,13 +1057,13 @@ function register(app, ctx) {
         db.exec('COMMIT'); deleted = true;
       } catch { db.exec('ROLLBACK'); }
     }
-    return { moved, left, deleted };
+    return { moved, left, deleted, next };
   }
   app.post('/api/employees/:id/redistribuer', auth, role('admin'), async (req, res, next) => {
     try {
       const e = ownEmployee(req, req.params.id);
       if (!bogus(e)) throw bad('Cette fiche porte un vrai nom : utilisez plutôt « Fusionner »');
-      const r = await redistribute(req.user.company_id, e);
+      const r = await redistribute(req.user.company_id, e, { afterId: Number(req.body?.after_id) || 0, budgetMs: 15000 });
       audit(req, 'documents.redistribues', { from: e.id, moved: r.moved.length, left: r.left.length, deleted: r.deleted });
       res.json(r);
     } catch (err) { next(err); }

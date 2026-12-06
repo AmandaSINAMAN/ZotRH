@@ -4796,7 +4796,17 @@ async function bogusPanel(box) {
         <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${opts}</select><button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button></div>`).join('')}</details>` : ''}</div>`).join('')}
     <div id="bogres"></div></div>`;
   const redo = async (id) => {
-    const r = await api('POST', `/api/employees/${id}/redistribuer`);
+    // Traitement par lots : la page relance tant qu'il reste des documents à lire
+    const r = { moved: [], left: [], deleted: false };
+    let after = 0;
+    for (let k = 0; k < 200; k++) {
+      const x = await api('POST', `/api/employees/${id}/redistribuer`, { after_id: after });
+      r.moved.push(...x.moved); r.left.push(...x.left); r.deleted = x.deleted;
+      const res = $('#bogres'); if (res) res.innerHTML = `<p class="small">Lecture en cours : ${r.moved.length + r.left.length} document(s) traités…</p>`;
+      if (x.next == null) break;
+      after = x.next;
+    }
+    if (!r.deleted && !r.left.length) { const y = await api('POST', `/api/employees/${id}/redistribuer`, { after_id: 0 }); r.deleted = y.deleted; }
     let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
     if (r.deleted) msg += ' Fiche supprimée.';
     else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu : choisissez le salarié pour chacun ci-dessous.`;
@@ -4904,7 +4914,7 @@ async function salaryPanel(box) {
     ${netIds.length ? `<p><button type="button" class="ghost" id="salnetall">Calculer le brut depuis le net du suivi pour ${netIds.length} salarié(s) sans salaire</button> <small class="muted">estimation à vérifier avec un bulletin</small></p>` : ''}
     ${auto.length ? `<p><button type="button" class="ghost" id="salclear">Vider les ${auto.length} salaire(s) remplis automatiquement</button> <small class="muted">vous les saisirez ensuite à la main, ou avec « Prendre le bulletin »</small></p>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th class="num">Net du suivi</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
-    ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}${x.src?.how === 'net_suivi' ? `<small class="muted" style="display:block">calculé depuis le net du suivi (${num(x.src.net)} €)</small>` : ''}${apprTxt(x.apprenti)}</td>
+    ${r.rows.map((x) => `<tr><td style="max-width:280px;white-space:normal"><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}${x.src?.how === 'net_suivi' ? `<small class="muted" style="display:block">calculé depuis le net du suivi (${num(x.src.net)} €)</small>` : ''}${apprTxt(x.apprenti)}</td>
       <td class="num">${eur(x.current_cents)}</td>
       <td class="num">${x.read ? `${x.read.value_cents != null ? eur(x.read.value_cents) : '<span class="muted">illisible</span>'}<small style="display:block"><a href="#" data-salv="${x.read.doc.id}" data-t="${esc(x.read.doc.title)}">${esc(x.read.doc.title)}</a></small>` : '<span class="muted">aucun bulletin</span>'}</td>
       <td class="num">${x.net_suivi_cents ? `${eur(x.net_suivi_cents)}${x.net_suivi_same >= 3 ? `<small class="warn-t" style="display:block">identique chez ${x.net_suivi_same} salariés : douteux</small>` : ''}` : x.net_suivi_text ? `<small class="muted">${esc(x.net_suivi_text)}</small>` : '—'}</td>

@@ -18,6 +18,9 @@ const server = app.listen(port, host, () => console.log(`ZotRH en écoute sur ht
 // Après chaque démarrage (donc chaque mise à jour) : vérification complète des documents, en arrière-plan
 setTimeout(() => { app.locals.repairAll?.().catch(() => {}); }, 8000).unref();
 
+// Une erreur imprévue dans une tâche de fond (lecture d'un PDF abîmé…) est notée sans arrêter le serveur
+process.on('unhandledRejection', (err) => console.error('[erreur non gérée]', err?.message || err));
+
 // Arrêt propre (mise à jour, redémarrage du serveur) : on finit les requêtes en cours puis on ferme la base.
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {
