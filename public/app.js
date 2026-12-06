@@ -3631,21 +3631,100 @@ async function viewDocsEntreprise(v) {
         <label>Fichier<input type="file" name="file" accept=".pdf,.doc,.docx,.odt,.xls,.xlsx,.ods,.pptx,image/jpeg,image/png" required></label>
         <div><button type="submit">Ajouter</button></div></form>
       <p class="small muted">PDF, Word, LibreOffice, Excel, PowerPoint ou photo, 20 Mo maximum.</p></div>` : `<p class="muted">Documents de l'entreprise mis à votre disposition par le service RH${ME.user.role === 'manager' ? ' (y compris ceux réservés aux responsables)' : ''}.</p>`}
-    <div class="card"><div class="row" style="justify-content:space-between"><h2>Dossiers</h2>${admin ? '<button type="button" class="ghost small" id="dnewf">Nouveau dossier</button>' : ''}</div>
-      ${d.folders.length ? d.folders.map((f) => `<section class="dfold" style="margin-left:${depth(f.path) * 18}px">
-        <div class="dfold-h"><span>${ICO.folder} <strong>${esc(leaf(f.path))}</strong> <small class="muted">${f.count || ''}</small></span>
-          ${admin ? `<span class="row"><select class="dvis" data-vis="${esc(f.path)}" aria-label="Qui peut voir ce dossier">${Object.entries(LV).map(([k, [, l]]) => `<option value="${k}" ${f.visibility === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${f.preset || f.count ? '' : `<button type="button" class="linkbtn" data-fdel="${esc(f.path)}" title="Supprimer ce dossier vide">✕</button>`}</span>` : ''}</div>
+    <div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 style="margin:0">Dossiers</h2>
+        <span class="row" style="gap:6px"><button type="button" class="ghost small" id="dopenall">Tout ouvrir</button><button type="button" class="ghost small" id="dcloseall">Tout fermer</button>${admin ? '<button type="button" class="ghost small" id="dnewf">Nouveau dossier</button>' : ''}</span></div>
+      <div class="dsearch"><input type="search" id="dq" placeholder="Rechercher un document (nom, type…)" autocomplete="off">
+        <select id="dqf" aria-label="Dans le dossier"><option value="">Dans tous les dossiers</option>${opts}</select>
+        <select id="dqt" aria-label="Type de fichier"><option value="">Tous les types</option><option value="pdf">PDF</option><option value="word">Word / LibreOffice</option><option value="excel">Excel / tableur</option><option value="img">Photo</option><option value="ppt">PowerPoint</option></select>
+        <label class="row small" style="gap:6px;margin:0"><input type="checkbox" id="dqe" style="width:auto;margin:0"> expirés ou bientôt</label></div>
+      <div class="dlayout"><aside class="dtoc" aria-label="Sommaire des dossiers"><div class="small muted" style="font-weight:600;letter-spacing:.04em;margin-bottom:6px">SOMMAIRE</div><div id="dtoc"></div></aside>
+        <div id="dtree">${d.folders.length ? '' : '<p class="muted">Aucun document pour le moment.</p>'}</div></div></div>`;
+  // Arborescence : chaque dossier contient ses documents et ses sous-dossiers ; fermés par défaut, état mémorisé
+  const KEY = 'zotrh-dfold-open';
+  let openSet = new Set(); try { openSet = new Set(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch { /* stockage indisponible */ }
+  const saveOpen = () => { try { localStorage.setItem(KEY, JSON.stringify([...openSet])); } catch { /* */ } };
+  const byPath = new Map(d.folders.map((f) => [f.path, f]));
+  for (const x of d.docs) if (!byPath.has(x.folder)) byPath.set(x.folder, { path: x.folder, visibility: 'admin', count: 0 });
+  for (const p0 of [...byPath.keys()]) { const parts = p0.split('/'); for (let i = 1; i < parts.length; i++) { const pp = parts.slice(0, i).join('/'); if (!byPath.has(pp)) byPath.set(pp, { path: pp, visibility: byPath.get(p0).visibility, count: 0 }); } }
+  const all = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path, 'fr', { numeric: true }));
+  const kids = (p) => all.filter((f) => f.path.startsWith(`${p}/`) && depth(f.path) === depth(p) + 1);
+  const roots = all.filter((f) => !f.path.includes('/'));
+  const total = (p) => d.docs.filter((x) => x.folder === p || x.folder.startsWith(`${p}/`)).length;
+  const isArchive = (p) => /archive/i.test(p);
+  const node = (f) => {
+    const n = total(f.path), lv = LV[f.visibility] || LV.admin;
+    return `<details class="dfold2${isArchive(f.path) ? ' darch' : ''}" data-path="${esc(f.path)}" ${openSet.has(f.path) ? 'open' : ''}>
+      <summary><span class="dchev" aria-hidden="true">›</span>${ICO.folder}<strong>${esc(leaf(f.path))}</strong><span class="dcount">${n}</span><span class="pill ${lv[0]} dlv">${lv[1]}</span></summary>
+      <div class="dbody">
+        ${admin ? `<div class="row small dacc">Qui peut voir ce dossier : <select class="dvis" data-vis="${esc(f.path)}">${Object.entries(LV).map(([k, [, l]]) => `<option value="${k}" ${f.visibility === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${f.preset || n || kids(f.path).length ? '' : `<button type="button" class="linkbtn" data-fdel="${esc(f.path)}" title="Supprimer ce dossier vide">Supprimer le dossier</button>`}</div>` : ''}
         ${admin && f.legal ? `<p class="small ${f.visibility === 'all' ? 'muted' : 'warn-t'}">${f.visibility === 'all' ? '' : 'Attention : '}${esc(f.legal)}</p>` : ''}
-        ${docsIn(f.path).map(docRow).join('')}</section>`).join('') : '<p class="muted">Aucun document pour le moment.</p>'}</div>`;
-  v.querySelectorAll('[data-dview]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/docs-entreprise/${b.dataset.dview}/file`, b.dataset.t)));
-  v.querySelectorAll('[data-ddl]').forEach((b) => b.addEventListener('click', () => download(`/api/docs-entreprise/${b.dataset.ddl}/file`, b.dataset.n).catch((e) => toast(e.message))));
+        ${docsIn(f.path).map(docRow).join('')}
+        ${kids(f.path).map(node).join('')}
+        ${!n && !kids(f.path).length ? '<p class="small muted" style="margin:6px 0">Dossier vide.</p>' : ''}
+      </div></details>`;
+  };
+  const tocNode = (f) => `<li><a href="#" data-toc="${esc(f.path)}" title="${esc(leaf(f.path))}" class="${isArchive(f.path) ? 'muted' : ''}">${esc(leaf(f.path))}</a> <small class="muted">${total(f.path) || ''}</small>${kids(f.path).length ? `<ul>${kids(f.path).map(tocNode).join('')}</ul>` : ''}</li>`;
+  const tree = $('#dtree');
+  const renderTree = () => {
+    if (!all.length) return;
+    tree.innerHTML = roots.map(node).join('');
+    $('#dtoc').innerHTML = `<ul>${roots.map(tocNode).join('')}</ul>`;
+    tree.querySelectorAll('details.dfold2').forEach((el) => el.addEventListener('toggle', () => { if (el.open) openSet.add(el.dataset.path); else openSet.delete(el.dataset.path); saveOpen(); }));
+    bindDocs();
+  };
+  // Recherche : nom du document, dossier (avec ses sous-dossiers), type, validité
+  const kn = (x) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const TYPES = { pdf: ['pdf'], word: ['doc', 'docx', 'odt'], excel: ['xls', 'xlsx', 'ods'], img: ['jpg', 'png'], ppt: ['pptx'] };
+  const soon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const search = () => {
+    const words = kn($('#dq').value).split(/\s+/).filter(Boolean), fold = $('#dqf').value, typ = $('#dqt').value, exp = $('#dqe').checked;
+    if (!words.length && !fold && !typ && !exp) return renderTree();
+    const hits = d.docs.filter((x) => (!fold || x.folder === fold || x.folder.startsWith(`${fold}/`)) && (!typ || TYPES[typ].includes(x.ext))
+      && (!exp || (x.expires_on && x.expires_on <= soon)) && words.every((w) => kn(`${x.title} ${x.folder} ${x.ext}`).includes(w)));
+    tree.innerHTML = `<p class="small muted">${hits.length} document(s) trouvé(s)${hits.length ? '' : ' : essayez un autre mot ou « Dans tous les dossiers »'}.</p>
+      ${hits.map((x) => `<div class="dhit"><a href="#" class="small muted" data-toc="${esc(x.folder)}">${esc(x.folder.replace(/\//g, ' › '))}</a>${docRow(x)}</div>`).join('')}`;
+    bindDocs();
+  };
+  ['#dq', '#dqf', '#dqt', '#dqe'].forEach((id) => $(id).addEventListener(id === '#dq' ? 'input' : 'change', search));
+  // Sommaire : ouvre le dossier (et ses parents) et y descend
+  v.addEventListener('click', (ev) => {
+    const a = ev.target.closest('[data-toc]'); if (!a) return;
+    ev.preventDefault();
+    if (!tree.querySelector('details.dfold2')) { $('#dq').value = ''; $('#dqf').value = ''; $('#dqt').value = ''; $('#dqe').checked = false; renderTree(); }
+    const p = a.dataset.toc, parts = p.split('/');
+    for (let i = 1; i <= parts.length; i++) { const el = tree.querySelector(`details[data-path="${CSS.escape(parts.slice(0, i).join('/'))}"]`); if (el) el.open = true; }
+    tree.querySelector(`details[data-path="${CSS.escape(p)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('#dopenall').addEventListener('click', () => tree.querySelectorAll('details.dfold2').forEach((el) => { if (!isArchive(el.dataset.path)) el.open = true; }));
+  $('#dcloseall').addEventListener('click', () => tree.querySelectorAll('details.dfold2').forEach((el) => { el.open = false; }));
+  function bindDocs() {
+  tree.querySelectorAll('[data-dview]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/docs-entreprise/${b.dataset.dview}/file`, b.dataset.t)));
+  tree.querySelectorAll('[data-ddl]').forEach((b) => b.addEventListener('click', () => download(`/api/docs-entreprise/${b.dataset.ddl}/file`, b.dataset.n).catch((e) => toast(e.message))));
   if (!admin) return;
-  v.querySelectorAll('[data-vis]').forEach((sel) => sel.addEventListener('change', async () => {
+  tree.querySelectorAll('[data-vis]').forEach((sel) => sel.addEventListener('change', async () => {
     try { const r = await api('PUT', '/api/docs-entreprise-dossiers', { path: sel.dataset.vis, visibility: sel.value }); toast(r.warning || 'Accès du dossier modifié'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
   }));
-  v.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
+  tree.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('DELETE', '/api/docs-entreprise-dossiers', { path: b.dataset.fdel }); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
   }));
+  tree.querySelectorAll('[data-ddel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Retirer définitivement ce document ?')) return;
+    try { await api('DELETE', `/api/docs-entreprise/${b.dataset.ddel}`); toast('Document retiré'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  }));
+  tree.querySelectorAll('[data-dren]').forEach((b) => b.addEventListener('click', () => {
+    const row = b.closest('.doc'); if (row.nextElementSibling?.classList.contains('renf')) { row.nextElementSibling.remove(); return; }
+    row.insertAdjacentHTML('afterend', `<form class="renf grid card" style="margin:4px 0 10px;padding:12px">
+      <label>Nom<input name="title" required maxlength="160" value="${esc(b.dataset.t)}"></label>
+      <label>Dossier<select name="folder">${opts}</select></label>
+      <label>Valable jusqu'au<input type="date" name="expires_on" value="${esc(b.dataset.e)}" data-allow-empty="1"></label>
+      <div class="row"><button type="submit" class="small">Enregistrer</button><button type="button" class="ghost small" data-rx>Annuler</button></div></form>`);
+    const f = row.nextElementSibling; f.folder.value = b.dataset.f;
+    f.querySelector('[data-rx]').addEventListener('click', () => f.remove());
+    onSubmit(f, async (x) => { await api('PUT', `/api/docs-entreprise/${b.dataset.dren}`, { ...x, expires_on: x.expires_on || null }); toast('Document modifié'); viewDocsEntreprise(v); });
+  }));
+  }
+  renderTree();
+  if (!admin) return;
   $('#dnewf').addEventListener('click', async () => {
     const p = prompt('Nom du nouveau dossier\n(sous-dossier avec « / », ex. Social et paie/Prud\'hommes)'); if (!p) return;
     const vis = confirm('Ce dossier doit-il être visible par TOUS les salariés ?\n\nOK = tous les salariés · Annuler = administrateurs uniquement (modifiable ensuite)') ? 'all' : 'admin';
@@ -3658,21 +3737,6 @@ async function viewDocsEntreprise(v) {
     if (el.expires_on.value) qs.set('expires_on', el.expires_on.value);
     try { const r = await fetch(`/api/docs-entreprise?${qs}`, { method: 'POST', body: file }); const x = await r.json(); if (!r.ok) throw new Error(x.error); toast('Document ajouté'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
   });
-  v.querySelectorAll('[data-ddel]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Retirer définitivement ce document ?')) return;
-    try { await api('DELETE', `/api/docs-entreprise/${b.dataset.ddel}`); toast('Document retiré'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
-  }));
-  v.querySelectorAll('[data-dren]').forEach((b) => b.addEventListener('click', () => {
-    const row = b.closest('.doc'); if (row.nextElementSibling?.classList.contains('renf')) { row.nextElementSibling.remove(); return; }
-    row.insertAdjacentHTML('afterend', `<form class="renf grid card" style="margin:4px 0 10px;padding:12px">
-      <label>Nom<input name="title" required maxlength="160" value="${esc(b.dataset.t)}"></label>
-      <label>Dossier<select name="folder">${opts}</select></label>
-      <label>Valable jusqu'au<input type="date" name="expires_on" value="${esc(b.dataset.e)}" data-allow-empty="1"></label>
-      <div class="row"><button type="submit" class="small">Enregistrer</button><button type="button" class="ghost small" data-rx>Annuler</button></div></form>`);
-    const f = row.nextElementSibling; f.folder.value = b.dataset.f;
-    f.querySelector('[data-rx]').addEventListener('click', () => f.remove());
-    onSubmit(f, async (x) => { await api('PUT', `/api/docs-entreprise/${b.dataset.dren}`, { ...x, expires_on: x.expires_on || null }); toast('Document modifié'); viewDocsEntreprise(v); });
-  }));
 }
 
 async function viewModeles(v) {
