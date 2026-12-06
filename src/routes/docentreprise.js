@@ -124,6 +124,61 @@ function kindOf(buf, name) {
   return null;
 }
 
+
+// ---------- Versions : plusieurs fichiers du même document (« Règlement intérieur 2022 », « … 2025 », « … v3 ») ----------
+// Même dossier + même nom une fois retirés les dates, numéros de version et mots du type « final », « mise à jour » :
+// le plus récent est « en vigueur », les autres sont d'anciennes versions (visibles des administrateurs seulement).
+const MOIS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
+const MOIS_RE = '(janv(?:ier)?|fevr?(?:ier)?|mars|avr(?:il)?|mai|juin|juil(?:let)?|aout|sept?(?:embre)?|oct(?:obre)?|nov(?:embre)?|dec(?:embre)?)';
+const flat = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[_\-.,;()[\]{}'’"]+/g, ' ').replace(/\s+/g, ' ').trim();
+function docDate(title) {
+  const s = flat(title);
+  let m = s.match(/\b(\d{1,2}) (\d{1,2}) ((?:19|20)\d{2})\b/); if (m && +m[2] <= 12) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = s.match(/\b((?:19|20)\d{2}) (\d{1,2}) (\d{1,2})\b/); if (m && +m[2] <= 12) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/\b(\d{2})(\d{2})((?:19|20)\d{2})\b/); if (m && +m[2] <= 12 && +m[1] <= 31) return `${m[3]}-${m[2]}-${m[1]}`;
+  m = s.match(/\b((?:19|20)\d{2})(\d{2})(\d{2})\b/); if (m && +m[2] <= 12 && +m[3] <= 31) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(new RegExp(`\\b${MOIS_RE} ((?:19|20)\\d{2})\\b`)); if (m) return `${m[2]}-${String(MOIS.findIndex((x) => x.startsWith(m[1].slice(0, 3))) + 1).padStart(2, '0')}`;
+  m = s.match(/\b(\d{1,2}) ((?:19|20)\d{2})\b/); if (m && +m[1] >= 1 && +m[1] <= 12) return `${m[2]}-${m[1].padStart(2, '0')}`;
+  m = s.match(/\b((?:19|20)\d{2}) (\d{1,2})\b/); if (m && +m[2] >= 1 && +m[2] <= 12) return `${m[1]}-${m[2].padStart(2, '0')}`;
+  m = s.match(/\b((?:19|20)\d{2})\b/); if (m) return m[1];
+  return '';
+}
+function docVersion(title) { const m = flat(title).match(/\b(?:v|version|vers|ver|rev|indice)\s?(\d{1,3})\b/); return m ? Number(m[1]) : 0; }
+function familyKey(title) {
+  return flat(title)
+    .replace(/\b(?:v|version|vers|ver|rev|indice)\s?\d{1,3}\b/g, ' ')
+    .replace(/\b\d{1,2} \d{1,2} (?:19|20)\d{2}\b|\b(?:19|20)\d{2} \d{1,2} \d{1,2}\b|\b\d{8}\b/g, ' ')
+    .replace(new RegExp(`\\b${MOIS_RE}\\b`, 'g'), ' ')
+    .replace(/\b(?:19|20)\d{2} \d{1,2}\b|\b\d{1,2} (?:19|20)\d{2}\b/g, ' ')
+    .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+    .replace(/\b(?:final|finale|definitif|definitive|def|maj|mise a jour|mis a jour|a jour|actualise|actualisee|update|updated|nouveau|nouvelle|new|ancien|ancienne|old|copie|copy|bis|ter|signe|signee|scan|valide|validee|vf|projet|draft)\b/g, ' ')
+    .split(' ').filter((w) => w && !['d', 'l', 'de', 'du', 'des', 'la', 'le', 'les', 'en', 'au', 'aux', 'et', 'a'].includes(w)).join(' ');
+}
+/** Marque chaque document : old (ancienne version), versions (nombre de fichiers du même document), doc_date. Tri : plus récent d'abord. */
+// Documents qui s'additionnent (chaque PV, note de service, DSN… compte) : jamais traités comme des versions
+const SERIES_FOLDER = /proc[eè]s.verbaux|notes? de service|dsn|[ée]lections|contr[oô]les|contentieux|archives?|accus[ée]s/i;
+const SERIES_TITLE = /\b(pv|proces verbal|proces verbaux|compte rendu|cr|note de service|note d information|convocation|ordre du jour|dsn|accuse|bordereau|facture|avis|courrier|lettre|mail)\b/;
+function withVersions(docs) {
+  const rank = (d) => [d.doc_date || '', d.doc_version || 0, d.uploaded_at || '', d.id];
+  const cmp = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) { if (x[i] > y[i]) return -1; if (x[i] < y[i]) return 1; } return 0; };
+  const fam = new Map();
+  for (const d of docs) {
+    d.doc_date = docDate(d.title); d.doc_version = docVersion(d.title);
+    const series = SERIES_FOLDER.test(d.folder) || SERIES_TITLE.test(flat(d.title));
+    const k = series ? `id\u0000${d.id}` : `${d.folder}\u0000${familyKey(d.title) || flat(d.title)}`;
+    if (!fam.has(k)) fam.set(k, []);
+    fam.get(k).push(d);
+  }
+  for (const list of fam.values()) {
+    list.sort(cmp);
+    const forced = list.filter((d) => d.version_state === 'current');
+    const cur = forced[0] || list.find((d) => d.version_state !== 'old') || null;
+    for (const d of list) { d.old = d !== cur && (forced.length ? !forced.includes(d) || d.version_state === 'old' : true); d.versions = list.length; }
+    if (cur) cur.old = false;
+  }
+  return docs.sort((a, b) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : (a.old - b.old) || cmp(a, b)));
+}
+
 const cleanPath = (p) => String(p || '').split('/').map((s) => s.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80))
   .filter((s) => s && s !== '.' && s !== '..').slice(0, 6).join('/');
 
@@ -135,6 +190,7 @@ function register(app, ctx) {
       folder TEXT NOT NULL, title TEXT NOT NULL, ext TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
       expires_on TEXT, uploaded_by INTEGER, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE INDEX IF NOT EXISTS idx_company_docs ON company_docs(company_id, folder);`);
+  try { db.exec('ALTER TABLE company_docs ADD COLUMN version_state TEXT'); } catch { /* déjà présente */ }
 
   const level = (req) => (req.user.role === 'admin' ? 2 : req.user.role === 'manager' ? 1 : 0);
   /** Tous les dossiers de l'entreprise avec leur accès effectif (réglage propre, sinon proposé, sinon celui du dossier parent). */
@@ -157,8 +213,10 @@ function register(app, ctx) {
 
   app.get('/api/docs-entreprise', auth, (req, res) => {
     const fl = visibleTo(req), ok = new Set(fl.map((f) => f.path));
-    const docs = q.all('SELECT id, folder, title, ext, size_bytes, expires_on, uploaded_at FROM company_docs WHERE company_id = ? ORDER BY title', req.user.company_id)
-      .filter((d) => ok.has(d.folder));
+    const admin = req.user.role === 'admin';
+    // Les salariés et responsables ne voient que la version en vigueur de chaque document
+    const docs = withVersions(q.all('SELECT id, folder, title, ext, size_bytes, expires_on, uploaded_at, version_state FROM company_docs WHERE company_id = ?', req.user.company_id))
+      .filter((d) => ok.has(d.folder) && (admin || !d.old));
     // Un salarié ne voit que les dossiers qui contiennent quelque chose
     const show = req.user.role === 'admin' ? fl : fl.filter((f) => docs.some((d) => d.folder === f.path || d.folder.startsWith(`${f.path}/`)));
     res.json({ folders: show, docs, levels: LEVELS });
@@ -191,6 +249,10 @@ function register(app, ctx) {
     const d = own(req);
     // Dossier non autorisé : « introuvable », sans révéler que le document existe
     if (!visibleTo(req).some((f) => f.path === d.folder)) throw new HttpError(404, 'Document introuvable');
+    if (req.user.role !== 'admin') {
+      const same = withVersions(q.all('SELECT id, folder, title, uploaded_at, version_state FROM company_docs WHERE company_id = ? AND folder = ?', req.user.company_id, d.folder));
+      if (same.find((x) => x.id === d.id)?.old) throw new HttpError(404, 'Document introuvable');
+    }
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
     if (crypto.createHash('sha256').update(bytes).digest('hex') !== d.sha256) throw new HttpError(500, 'Intégrité du document compromise');
     audit(req, 'docs_entreprise.ouverture', { id: d.id });
@@ -204,7 +266,9 @@ function register(app, ctx) {
     if (!folder) throw bad('Choisissez un dossier');
     const title = b.title === undefined ? d.title : String(b.title).trim().slice(0, 160) || d.title;
     const expires = b.expires_on === undefined ? d.expires_on : (/^\d{4}-\d{2}-\d{2}$/.test(b.expires_on || '') ? b.expires_on : null);
-    q.run('UPDATE company_docs SET folder = ?, title = ?, expires_on = ? WHERE id = ?', folder, title, expires, d.id);
+    const vs = b.version_state === undefined ? d.version_state : (['old', 'current'].includes(b.version_state) ? b.version_state : null);
+    if (vs === 'current') q.run("UPDATE company_docs SET version_state = NULL WHERE company_id = ? AND folder = ? AND version_state = 'current'", d.company_id, folder);
+    q.run('UPDATE company_docs SET folder = ?, title = ?, expires_on = ?, version_state = ? WHERE id = ?', folder, title, expires, vs, d.id);
     audit(req, 'docs_entreprise.modification', { id: d.id, folder });
     res.json({ ok: true });
   });
@@ -245,4 +309,4 @@ function defaultVisibility(folder, q, companyId) {
   return 'admin';
 }
 
-module.exports = { register, DEFAULTS, LEVELS, folderFor, storeFile, defaultVisibility };
+module.exports = { register, DEFAULTS, LEVELS, folderFor, storeFile, defaultVisibility, familyKey, docDate, withVersions };

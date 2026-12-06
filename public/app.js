@@ -3608,15 +3608,19 @@ async function viewDocsEntreprise(v) {
   const d = await api('GET', '/api/docs-entreprise');
   const LV = { all: ['ok', 'Tous les salariés'], staff: ['warn', 'Responsables + admin'], admin: ['bad', 'Administrateurs'] };
   const today = new Date().toISOString().slice(0, 10);
-  const docsIn = (p) => d.docs.filter((x) => x.folder === p);
+  const docsIn = (p) => d.docs.filter((x) => x.folder === p && !x.old);
+  const oldIn = (p) => d.docs.filter((x) => x.folder === p && x.old);
+  const MOISF = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+  const docDateFr = (s) => (s.length === 10 ? fr(s) : s.length === 7 ? `${MOISF[Number(s.slice(5)) - 1]} ${s.slice(0, 4)}` : s);
   const depth = (p) => p.split('/').length - 1;
   const leaf = (p) => p.split('/').pop();
   const docRow = (x) => `<div class="doc"><div><strong>${esc(x.title)}</strong> <span class="pill">${esc(x.ext.toUpperCase())}</span>
       ${x.expires_on ? `<span class="pill ${x.expires_on < today ? 'bad' : 'ok'}">${x.expires_on < today ? 'expiré le' : 'valable jusqu\'au'} ${fr(x.expires_on)}</span>` : ''}
-      <small class="muted">Ajouté le ${fr(x.uploaded_at)} · ${Math.max(1, Math.round(x.size_bytes / 1024))} Ko</small></div>
+      ${x.versions > 1 ? (x.old ? '<span class="pill">ancienne version</span>' : '<span class="pill ok">version en vigueur</span>') : ''}
+      <small class="muted">${x.doc_date ? `Daté de ${docDateFr(x.doc_date)} · ` : ''}Ajouté le ${fr(x.uploaded_at)} · ${Math.max(1, Math.round(x.size_bytes / 1024))} Ko</small></div>
     <div class="vacts">${x.ext === 'pdf' || x.ext === 'jpg' || x.ext === 'png' ? `<button type="button" class="ghost small" data-dview="${x.id}" data-t="${esc(x.title)}">Voir</button>` : ''}
       <button type="button" class="ghost small" data-ddl="${x.id}" data-n="${esc(`${x.title}.${x.ext}`)}">Télécharger</button>
-      ${admin ? kebab(`<button type="button" data-dren="${x.id}" data-t="${esc(x.title)}" data-f="${esc(x.folder)}" data-e="${esc(x.expires_on || '')}">Renommer, déplacer, date de validité</button><button type="button" class="danger-t" data-ddel="${x.id}">Retirer</button>`) : ''}</div></div>`;
+      ${admin ? kebab(`<button type="button" data-dren="${x.id}" data-t="${esc(x.title)}" data-f="${esc(x.folder)}" data-e="${esc(x.expires_on || '')}">Renommer, déplacer, date de validité</button>${x.old ? `<button type="button" data-dvs="${x.id}" data-v="current">Remettre comme version en vigueur</button>` : `<button type="button" data-dvs="${x.id}" data-v="old">Classer comme ancienne version</button>`}<button type="button" class="danger-t" data-ddel="${x.id}">Retirer</button>`) : ''}</div></div>`;
   const opts = d.folders.map((f) => `<option value="${esc(f.path)}">${'  '.repeat(depth(f.path))}${esc(leaf(f.path))}</option>`).join('');
   v.innerHTML = `<h1>Documents de l'entreprise</h1>
     ${admin ? `<details class="card howto"><summary><strong>Mode d'emploi</strong> <span class="muted small">où ranger quoi, et qui voit quoi</span></summary>
@@ -3637,7 +3641,7 @@ async function viewDocsEntreprise(v) {
         <select id="dqf" aria-label="Dans le dossier"><option value="">Dans tous les dossiers</option>${opts}</select>
         <select id="dqt" aria-label="Type de fichier"><option value="">Tous les types</option><option value="pdf">PDF</option><option value="word">Word / LibreOffice</option><option value="excel">Excel / tableur</option><option value="img">Photo</option><option value="ppt">PowerPoint</option></select>
         <label class="row small" style="gap:6px;margin:0"><input type="checkbox" id="dqe" style="width:auto;margin:0"> expirés ou bientôt</label></div>
-      <div class="dlayout"><aside class="dtoc" aria-label="Sommaire des dossiers"><div class="small muted" style="font-weight:600;letter-spacing:.04em;margin-bottom:6px">SOMMAIRE</div><div id="dtoc"></div></aside>
+      <div class="dlayout"><aside class="dtoc" aria-label="Sommaire des dossiers"><div class="ttitle">Sommaire</div><div id="dtoc"></div></aside>
         <div id="dtree">${d.folders.length ? '' : '<p class="muted">Aucun document pour le moment.</p>'}</div></div></div>`;
   // Arborescence : chaque dossier contient ses documents et ses sous-dossiers ; fermés par défaut, état mémorisé
   const KEY = 'zotrh-dfold-open';
@@ -3649,26 +3653,29 @@ async function viewDocsEntreprise(v) {
   const all = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path, 'fr', { numeric: true }));
   const kids = (p) => all.filter((f) => f.path.startsWith(`${p}/`) && depth(f.path) === depth(p) + 1);
   const roots = all.filter((f) => !f.path.includes('/'));
-  const total = (p) => d.docs.filter((x) => x.folder === p || x.folder.startsWith(`${p}/`)).length;
+  const total = (p) => d.docs.filter((x) => !x.old && (x.folder === p || x.folder.startsWith(`${p}/`))).length;
   const isArchive = (p) => /archive/i.test(p);
   const node = (f) => {
     const n = total(f.path), lv = LV[f.visibility] || LV.admin;
-    return `<details class="dfold2${isArchive(f.path) ? ' darch' : ''}" data-path="${esc(f.path)}" ${openSet.has(f.path) ? 'open' : ''}>
+    const olds = oldIn(f.path);
+    return `<details class="dfold2${isArchive(f.path) ? ' darch' : ''}${depth(f.path) ? '' : ' droot'}" data-lv="${esc(f.visibility)}" data-path="${esc(f.path)}" ${openSet.has(f.path) ? 'open' : ''}>
       <summary><span class="dchev" aria-hidden="true">›</span>${ICO.folder}<strong>${esc(leaf(f.path))}</strong><span class="dcount">${n}</span><span class="pill ${lv[0]} dlv">${lv[1]}</span></summary>
       <div class="dbody">
         ${admin ? `<div class="row small dacc">Qui peut voir ce dossier : <select class="dvis" data-vis="${esc(f.path)}">${Object.entries(LV).map(([k, [, l]]) => `<option value="${k}" ${f.visibility === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${f.preset || n || kids(f.path).length ? '' : `<button type="button" class="linkbtn" data-fdel="${esc(f.path)}" title="Supprimer ce dossier vide">Supprimer le dossier</button>`}</div>` : ''}
         ${admin && f.legal ? `<p class="small ${f.visibility === 'all' ? 'muted' : 'warn-t'}">${f.visibility === 'all' ? '' : 'Attention : '}${esc(f.legal)}</p>` : ''}
         ${docsIn(f.path).map(docRow).join('')}
+        ${olds.length ? `<details class="dold"><summary class="small muted">Anciennes versions (${olds.length}) · visibles des administrateurs seulement</summary>${olds.map(docRow).join('')}</details>` : ''}
         ${kids(f.path).map(node).join('')}
-        ${!n && !kids(f.path).length ? '<p class="small muted" style="margin:6px 0">Dossier vide.</p>' : ''}
+        ${!n && !olds.length && !kids(f.path).length ? '<p class="small muted" style="margin:6px 0">Dossier vide.</p>' : ''}
       </div></details>`;
   };
-  const tocNode = (f) => `<li><a href="#" data-toc="${esc(f.path)}" title="${esc(leaf(f.path))}" class="${isArchive(f.path) ? 'muted' : ''}">${esc(leaf(f.path))}</a> <small class="muted">${total(f.path) || ''}</small>${kids(f.path).length ? `<ul>${kids(f.path).map(tocNode).join('')}</ul>` : ''}</li>`;
+  const tocNode = (f) => { const n = total(f.path), root = !depth(f.path);
+    return `<li class="${root ? 'troot' : 'tsub'}${n ? '' : ' tempty'}" data-lv="${esc(f.visibility)}"><a href="#" data-toc="${esc(f.path)}" title="${esc(leaf(f.path))}${n ? ` · ${n} document${n > 1 ? 's' : ''}` : ' · vide'}">${root ? '<i class="tdot" aria-hidden="true"></i>' : ''}<span class="tname">${esc(leaf(f.path))}</span>${n ? `<span class="tcount">${n}</span>` : ''}</a>${kids(f.path).length ? `<ul>${kids(f.path).map(tocNode).join('')}</ul>` : ''}</li>`; };
   const tree = $('#dtree');
   const renderTree = () => {
     if (!all.length) return;
     tree.innerHTML = roots.map(node).join('');
-    $('#dtoc').innerHTML = `<ul>${roots.map(tocNode).join('')}</ul>`;
+    $('#dtoc').innerHTML = `<ul>${roots.map(tocNode).join('')}</ul><div class="tlegend"><span data-lv="all"><i class="tdot"></i>Tous les salariés</span><span data-lv="staff"><i class="tdot"></i>Responsables + admin</span><span data-lv="admin"><i class="tdot"></i>Administrateurs</span></div>`;
     tree.querySelectorAll('details.dfold2').forEach((el) => el.addEventListener('toggle', () => { if (el.open) openSet.add(el.dataset.path); else openSet.delete(el.dataset.path); saveOpen(); }));
     bindDocs();
   };
@@ -3703,6 +3710,9 @@ async function viewDocsEntreprise(v) {
   if (!admin) return;
   tree.querySelectorAll('[data-vis]').forEach((sel) => sel.addEventListener('change', async () => {
     try { const r = await api('PUT', '/api/docs-entreprise-dossiers', { path: sel.dataset.vis, visibility: sel.value }); toast(r.warning || 'Accès du dossier modifié'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+  }));
+  tree.querySelectorAll('[data-dvs]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('PUT', `/api/docs-entreprise/${b.dataset.dvs}`, { version_state: b.dataset.v }); toast(b.dataset.v === 'old' ? 'Classé dans les anciennes versions' : 'Version en vigueur modifiée'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
   }));
   tree.querySelectorAll('[data-fdel]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('DELETE', '/api/docs-entreprise-dossiers', { path: b.dataset.fdel }); viewDocsEntreprise(v); } catch (e) { toast(e.message); }

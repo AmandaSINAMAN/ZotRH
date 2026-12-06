@@ -110,6 +110,22 @@ test('documents de l\'entreprise : accès par dossier, et document « réservé 
   assert.match(w.warning, /disposition des salariés/);
   assert.equal((await s('GET', `/api/docs-entreprise/${duerp.id}/file`)).status, 404);
 
+  // Versions : le salarié ne voit que la plus récente ; les PV s'additionnent ; l'administrateur peut corriger
+  const LA = "Vie de l'entreprise/Livret d'accueil", PV = 'Représentants du personnel (CSE)/Procès-verbaux';
+  const l1 = await up(LA, "Livret d'accueil 2023.pdf"), l2 = await up(LA, "Livret d'accueil mise à jour mars 2025.pdf"), l3 = await up(LA, 'Livret_accueil_v2.pdf');
+  await up(PV, 'PV CSE janvier 2025.pdf'); await up(PV, 'PV CSE mars 2025.pdf');
+  let sv = (await (await s('GET', '/api/docs-entreprise')).json()).docs;
+  assert.deepEqual(sv.filter((x) => x.folder === LA).map((x) => x.id), [l2.id]);
+  assert.equal(sv.filter((x) => x.folder === PV).length, 2);
+  assert.deepEqual(sv.filter((x) => x.folder === PV).map((x) => x.title), ['PV CSE mars 2025', 'PV CSE janvier 2025'], 'plus récent d\'abord');
+  assert.equal((await s('GET', `/api/docs-entreprise/${l1.id}/file`)).status, 404);
+  const av = (await (await a('GET', '/api/docs-entreprise')).json()).docs.filter((x) => x.folder === LA);
+  assert.equal(av.length, 3); assert.equal(av.filter((x) => x.old).length, 2); assert.equal(av.find((x) => !x.old).id, l2.id);
+  await a('PUT', `/api/docs-entreprise/${l1.id}`, { version_state: 'current' });
+  sv = (await (await s('GET', '/api/docs-entreprise')).json()).docs;
+  assert.deepEqual(sv.filter((x) => x.folder === LA).map((x) => x.id), [l1.id]);
+  assert.equal((await s('GET', `/api/docs-entreprise/${l3.id}/file`)).status, 404);
+
   // Coffre-fort du salarié : document réservé RH
   const q = new URLSearchParams({ employee_id: String(e.id), kind: 'courrier', title: 'Préparation entretien', hr_only: '1' });
   assert.equal((await a('POST', `/api/documents/upload?${q}&action=sign`, null, pdf)).status, 400, 'pas de signature sur un document caché');
