@@ -8,7 +8,7 @@
 const R = require('../lib/reunion');
 const { pairPunches } = require('../lib/timesheet');
 
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-sonnet-5-5'; // très bon pour l'assistant, environ 2 fois moins cher qu'Opus
 const MAX_TURNS = 30, MAX_TOOL_ROUNDS = 6;
 
 const TOOLS = [

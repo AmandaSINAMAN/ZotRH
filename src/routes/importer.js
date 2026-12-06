@@ -614,7 +614,7 @@ function register(app, ctx) {
     const block = kind === 'image' ? { type: 'image', source: { type: 'base64', media_type: mime, data: buf.toString('base64') } }
       : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } };
     try {
-      const r = await ai.messages.create({ model: AI_MODEL, max_tokens: 300, output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_NAME_SCHEMA } },
+      const r = await ai.messages.create({ model: AI_MODEL_NAME, max_tokens: 300, output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_NAME_SCHEMA } },
         messages: [{ role: 'user', content: [block, { type: 'text', text: 'Document RH (arrêt de travail, attestation, bulletin, contrat…). Indique le prénom et le nom du salarié ou de l\'assuré concerné, tels qu\'écrits. Pas celui du médecin, de l\'employeur ni du signataire. Si tu ne le lis pas clairement : chaîne vide.' }] }] });
       if (r.stop_reason === 'refusal') return null;
       const x = JSON.parse((r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('') || '{}');
@@ -1307,7 +1307,8 @@ function register(app, ctx) {
   // ---------- Lecture des scans par l'IA (option activée par l'administrateur) ----------
   // Pour les documents qu'aucune lecture automatique n'a pu exploiter (scans, photos, mises en page inhabituelles).
   // Seul le document est envoyé, sans le nom du salarié ; seules les cases vides sont remplies, et l'IBAN reste à confirmer.
-  const AI_MODEL = 'claude-opus-5-5';
+  const AI_MODEL = 'claude-sonnet-5-5'; // lecture des justificatifs (fiche) : précis, environ 2 fois moins cher qu'Opus
+  const AI_MODEL_NAME = 'claude-haiku-5-5'; // lecture du seul nom sur un scan : tâche simple, modèle le moins cher
   let aiClient = null;
   const getAi = () => {
     if (ctx.anthropic) return ctx.anthropic;

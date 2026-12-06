@@ -64,7 +64,7 @@ test('assistant : outils limités au salarié connecté, sans motif d\'absence',
   assert.equal(r.data.reply, 'Mercredi tu travailles de 8 h à 16 h.');
   assert.deepEqual(r.data.tools, ['mon_planning', 'qui_est_absent', 'mon_bulletin']);
   const [first, second] = api.calls;
-  assert.equal(first.model, 'claude-opus-5-5');
+  assert.equal(first.model, 'claude-sonnet-5-5');
   assert.equal(first.fallbacks, 'default');
   assert.deepEqual(first.output_config, { effort: 'low' });
   assert.match(first.system[1].text, /Léa/);
