@@ -46,12 +46,13 @@ test('import : un dossier « Eléments variables » n\'est pas une personne ; fa
   // Fausse fiche : documents déposés dessus par erreur, remis aux bons salariés puis fiche supprimée
   await up(await pdf(['Arret']), 'x/Paul EXEMPLO - Arrêt maladie 07_2024.pdf', `&employee_id=${bog.id}`);
   await up(await pdf(['Arret 2']), 'x/Arret Testa Léa 24 au 25-08.pdf', `&employee_id=${bog.id}`);
+  // Titre sans nom : le nom écrit dans le document fait foi
+  await up(await pdf(['Avis d arret de travail', 'Salarie : Paul EXEMPLO']), 'x/scan_0042.pdf', `&employee_id=${bog.id}`);
   const sus = (await call('GET', '/api/employees/fiches-suspectes')).data;
-  assert.deepEqual(sus.map((x) => x.id), [bog.id]); assert.equal(sus[0].docs, 2);
+  assert.deepEqual(sus.map((x) => x.id), [bog.id]); assert.equal(sus[0].docs, 3);
   assert.equal((await call('POST', `/api/employees/${A.id}/redistribuer`)).status, 400);
   const red = (await call('POST', `/api/employees/${bog.id}/redistribuer`)).data;
-  assert.equal(red.moved.length, 2); assert.equal(red.left.length, 0);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 1);
-  assert.equal((await call('DELETE', `/api/employees/${bog.id}/fiche`)).status, 200);
+  assert.equal(red.moved.length, 3); assert.equal(red.left.length, 0); assert.equal(red.deleted, true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 2);
   assert.equal((await call('GET', '/api/employees/fiches-suspectes')).data.length, 0);
 });

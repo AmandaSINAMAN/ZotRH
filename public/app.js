@@ -4293,6 +4293,7 @@ async function bulkImportPanel(box, onDone) {
     const gl = [...groups.values()];
     box.querySelector('#bres').innerHTML = !results.length ? '' : `<div class="row" style="gap:8px;margin:10px 0"><span class="pill ok">${ok.length} rangé(s)</span>${ent.length ? `<span class="pill ok">${ent.length} document(s) de l'entreprise</span>` : ''}<span class="pill">${dup.length} déjà présent(s)</span><span class="pill ${ko.length ? 'bad' : ''}">${ko.length} à traiter</span></div>
       ${gl.length ? `<h3>Personnes sans fiche (${gl.length})</h3><p class="small muted">Stagiaires, anciens salariés… : ZotRH a reconnu un dossier au nom d'une personne qui n'a pas encore de fiche. Créez-la (elle n'entre pas dans l'effectif si elle est partie, et les stagiaires n'y comptent jamais), ou rattachez à une fiche existante : tous ses fichiers sont rangés d'un coup, avec leurs sous-dossiers.</p>
+        <div class="card" style="margin-bottom:10px"><button type="button" id="gall">Créer les ${gl.length} fiche(s) et tout ranger</button> <small class="muted">en « ancien(ne) salarié(e) » (ou « stagiaire » si le dossier l'indique) : hors effectif, aucun compte créé. Vous pourrez corriger les dates ensuite.</small></div>
         ${gl.map((g, gi) => `<div class="card imp-person"><div class="row" style="justify-content:space-between"><div><strong>${esc(g.name)}</strong> <span class="pill">${g.files.length} fichier(s)</span><small class="muted" style="display:block">${esc(g.key)}</small></div></div>
           <form class="grid ipf" data-g="${gi}"><label>Prénom<input name="first_name" value="${esc(g.first || '')}" required></label><label>Nom<input name="last_name" value="${esc(g.last || '')}" required></label>
             <label>C'est<select name="statut"><option value="stagiaire_fini" ${/stag/i.test(g.key) ? 'selected' : ''}>Un(e) stagiaire (stage terminé)</option><option value="stagiaire">Un(e) stagiaire (stage en cours)</option><option value="ancien" ${/stag/i.test(g.key) ? '' : 'selected'}>Un(e) ancien(ne) salarié(e)</option><option value="actuel">Un(e) salarié(e) en poste</option></select></label>
@@ -4325,6 +4326,18 @@ async function bulkImportPanel(box, onDone) {
       empList = [...empList, e]; toast(`Fiche de ${e.first_name} ${e.last_name} créée`);
       await rangeGroup(g, e.id);
     }));
+    $('#gall')?.addEventListener('click', async (ev) => {
+      if (!confirm(`Créer ${gl.length} fiche(s) d'anciens salariés et y ranger leurs fichiers ? Vérifiez d'abord que la liste ne contient que des personnes.`)) return;
+      ev.target.disabled = true;
+      let n = 0;
+      for (const g of gl) {
+        try {
+          const e = await api('POST', '/api/import/fiche', { first_name: g.first || g.name, last_name: g.last || '', statut: /stag/i.test(g.key) ? 'stagiaire_fini' : 'ancien' });
+          empList = [...empList, e]; await rangeGroup(g, e.id); n++;
+        } catch (x) { toast(`${g.name} : ${x.message}`); }
+      }
+      toast(`${n} fiche(s) créée(s) et fichiers rangés`); render();
+    });
     box.querySelectorAll('[data-gent]').forEach((b) => b.addEventListener('click', async () => {
       const g = gl[Number(b.dataset.gent)], files = g.files.filter((r) => r.file);
       // Le dossier garde son nom ; les sous-dossiers en dessous sont conservés
@@ -4774,7 +4787,7 @@ async function bogusPanel(box) {
   const list = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
   if (!list.length) { box.innerHTML = ''; return; }
   box.innerHTML = `<div class="alert medium" style="display:block;margin-bottom:12px"><strong>${list.length} fiche(s) qui ne sont pas des personnes</strong>
-    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le salarié dont le nom figure dans le titre, puis supprime la fiche.</p>
+    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le bon salarié (nom dans le titre, sinon nom ou matricule écrit dans le document), puis supprime la fiche.</p>
     ${list.map((e) => `<div class="row" style="margin-top:6px"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
       <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">Redistribuer les documents et supprimer la fiche</button></div>`).join('')}<div id="bogres"></div></div>`;
   box.querySelectorAll('[data-bog]').forEach((b) => b.addEventListener('click', async () => {
@@ -4782,8 +4795,8 @@ async function bogusPanel(box) {
     try {
       const r = await api('POST', `/api/employees/${b.dataset.bog}/redistribuer`);
       let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
-      if (!r.left.length) { try { await api('DELETE', `/api/employees/${b.dataset.bog}/fiche`); msg += ' Fiche supprimée.'; } catch (x) { msg += ` Fiche non supprimée : ${x.message}`; } }
-      else msg += ` ${r.left.length} document(s) sans nom reconnu restent sur la fiche : ouvrez-la pour les déplacer (coffre-fort › Changer de salarié), puis recommencez.`;
+      if (r.deleted) msg += ' Fiche supprimée.';
+      else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu restent sur la fiche : ouvrez-la pour les déplacer (coffre-fort › Changer de salarié), puis recommencez.`;
       toast(msg); await router();
       const res = $('#bogres'); if (res) res.innerHTML = `<p class="small">${esc(msg)}</p>${r.left.length ? `<ul class="small">${r.left.slice(0, 15).map((d) => `<li>${esc(d.title)}</li>`).join('')}</ul>` : ''}`;
     } catch (x) { toast(x.message); }
@@ -4859,7 +4872,7 @@ async function salaryPanel(box) {
     grille: ['ok', 'grille légale apprenti, mise à jour automatique'], sous_minimum: ['bad', 'sous le minimum légal de l\'apprenti'] };
   const auto = r.rows.filter((x) => x.src && x.src.how !== 'grille_apprenti').map((x) => x.employee_id);
   const grilleIds = r.rows.filter((x) => x.apprenti?.cents && x.src?.how !== 'grille_apprenti' && (x.current_cents == null || x.flags.includes('sous_minimum'))).map((x) => x.employee_id);
-  const netIds = r.rows.filter((x) => x.net_suivi_cents && x.current_cents == null && !x.apprenti?.cents).map((x) => x.employee_id);
+  const netIds = r.rows.filter((x) => x.net_suivi_cents && x.net_suivi_same < 3 && x.current_cents == null && !x.apprenti?.cents).map((x) => x.employee_id);
   const pctTxt = (a) => `${a.pct} % du SMIC${a.pct_end !== a.pct ? ` puis ${a.pct_end} % en cours de mois` : ''}, ${a.age} ans, ${a.annee}<sup>${a.annee === 1 ? 're' : 'e'}</sup> année`;
   const apprTxt = (a) => (!a ? '' : a.missing ? `<small class="warn-t" style="display:block">Apprenti : ${esc(a.missing)} à renseigner dans la fiche pour calculer le minimum légal</small>`
     : `<small class="muted" style="display:block">Minimum légal ce mois : <strong>${eur(a.cents)}</strong> (${pctTxt(a)}${a.weekly_hours !== 35 ? `, ${num(a.weekly_hours)} h/sem.` : ''})${a.next ? ` · passe à ${a.next.pct} % le ${fr(a.next.date)} (${a.next.reason === 'age' ? 'anniversaire' : 'nouvelle année du contrat'})` : ''}</small>`);
@@ -4875,12 +4888,12 @@ async function salaryPanel(box) {
     ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}${x.src?.how === 'net_suivi' ? `<small class="muted" style="display:block">calculé depuis le net du suivi (${num(x.src.net)} €)</small>` : ''}${apprTxt(x.apprenti)}</td>
       <td class="num">${eur(x.current_cents)}</td>
       <td class="num">${x.read ? `${x.read.value_cents != null ? eur(x.read.value_cents) : '<span class="muted">illisible</span>'}<small style="display:block"><a href="#" data-salv="${x.read.doc.id}" data-t="${esc(x.read.doc.title)}">${esc(x.read.doc.title)}</a></small>` : '<span class="muted">aucun bulletin</span>'}</td>
-      <td class="num">${x.net_suivi_cents ? eur(x.net_suivi_cents) : x.net_suivi_text ? `<small class="muted">${esc(x.net_suivi_text)}</small>` : '—'}</td>
+      <td class="num">${x.net_suivi_cents ? `${eur(x.net_suivi_cents)}${x.net_suivi_same >= 3 ? `<small class="warn-t" style="display:block">identique chez ${x.net_suivi_same} salariés : douteux</small>` : ''}` : x.net_suivi_text ? `<small class="muted">${esc(x.net_suivi_text)}</small>` : '—'}</td>
       <td>${x.flags.map((f) => `<span class="pill ${FLAG[f][0]}">${FLAG[f][1]}${f === 'identique' ? ` (${x.same_count})` : ''}</span>`).join(' ') || '<span class="pill ok">cohérent</span>'}</td>
       <td><form class="row salf" data-id="${x.employee_id}" style="gap:4px;flex-wrap:nowrap"><input name="v" inputmode="decimal" placeholder="montant" style="width:110px" value="${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? num(x.read.value_cents / 100) : ''}"><button class="small">Enregistrer</button>
         ${x.read?.value_cents != null && x.read.value_cents !== x.current_cents ? `<button type="button" class="ghost small" data-saluse="${x.employee_id}" data-v="${x.read.value_cents / 100}">Prendre le bulletin</button>` : ''}
         ${x.apprenti?.cents && x.src?.how !== 'grille_apprenti' ? `<button type="button" class="ghost small" data-salgr="${x.employee_id}">Grille légale</button>` : ''}
-        ${x.net_suivi_cents && !x.apprenti?.cents && x.src?.how !== 'net_suivi' ? `<button type="button" class="ghost small" data-salnet="${x.employee_id}">Depuis le net</button>` : ''}
+        ${x.net_suivi_cents && x.net_suivi_same < 3 && !x.apprenti?.cents && x.src?.how !== 'net_suivi' ? `<button type="button" class="ghost small" data-salnet="${x.employee_id}">Depuis le net</button>` : ''}
         ${x.src && x.src.how !== 'grille_apprenti' ? `<button type="button" class="ghost small" data-salok="${x.employee_id}">C'est juste</button>` : ''}
         ${x.current_cents != null ? `<button type="button" class="ghost small" data-salnull="${x.employee_id}">Vider</button>` : ''}</form></td></tr>`).join('')}
     </tbody></table></div><p class="small muted">Le net estimé de la page Salariés est recalculé à partir du salaire de la fiche : il sera juste dès que le brut le sera. Sans taux de prélèvement à la source dans la fiche, « avant impôt » et net sont égaux.</p></div>`;
@@ -4983,6 +4996,7 @@ async function viewEmployees(v) {
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
   const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
   const perso = admin ? await api('GET', '/api/employees-perso').catch(() => ({})) : {};
+  const sameBrut = new Map(); for (const p of pay.values()) if (p.base_brut != null) sameBrut.set(p.base_brut, (sameBrut.get(p.base_brut) || 0) + 1);
   const ibanAsk = admin ? new Set((await api('GET', '/api/banque/demandes').catch(() => [])).map((r) => r.employee_id)) : new Set();
   const acc = (e) => (!e.active ? 'sorti' : e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite');
   const isOld = (e) => !e.active || Boolean(e.exit_date && e.exit_date < today());
@@ -5014,7 +5028,7 @@ async function viewEmployees(v) {
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
-        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${e.base_salary_src ? (/grille_apprenti/.test(e.base_salary_src) ? '<small style="display:block"><span class="pill ok" title="Minimum légal de l\'apprenti, recalculé chaque mois selon son âge et l\'année du contrat">grille légale</span></small>' : '<small style="display:block"><span class="pill warn" title="Rempli automatiquement : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>') : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
+        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${p?.base_brut != null && sameBrut.get(p.base_brut) >= 3 ? `<small style="display:block"><span class="pill bad" title="Le même salaire chez plusieurs salariés vient presque toujours d'une erreur de lecture : bouton « Contrôler les salaires » en haut de la page">identique chez ${sameBrut.get(p.base_brut)}</span></small>` : ''}${e.base_salary_src ? (/grille_apprenti/.test(e.base_salary_src) ? '<small style="display:block"><span class="pill ok" title="Minimum légal de l\'apprenti, recalculé chaque mois selon son âge et l\'année du contrat">grille légale</span></small>' : '<small style="display:block"><span class="pill warn" title="Rempli automatiquement : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>') : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>

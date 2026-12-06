@@ -264,11 +264,14 @@ function register(app, ctx) {
       const period = R.localDate(clock()).slice(0, 7);
       const ids = (Array.isArray(req.body?.employee_ids) ? req.body.employee_ids : [req.body?.employee_id]).map(Number).filter(Boolean);
       const done = [], skipped = [];
+      const netOf = (t) => { const m = String(t || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/); return m ? Number(m[1].replace(',', '.')) : NaN; };
+      // Même net chez 3 salariés ou plus : la colonne lue n'est sans doute pas leur net (total, montant commun…)
+      const freq = new Map(); for (const x of q.all('SELECT net_reference FROM employees WHERE company_id = ? AND active = 1', c.id)) { const v = netOf(x.net_reference); if (v > 0) freq.set(v, (freq.get(v) || 0) + 1); }
       for (const id of ids) {
         const e = ownEmployee(req, id);
-        const m = String(e.net_reference || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/);
-        const net = m ? Number(m[1].replace(',', '.')) : NaN;
+        const net = netOf(e.net_reference);
         if (!(net >= 100 && net <= 20000)) { skipped.push({ employee_id: e.id, reason: 'pas de net lisible dans le suivi' }); continue; }
+        if ((freq.get(net) || 0) >= 3) { skipped.push({ employee_id: e.id, reason: `même net (${net} €) chez ${freq.get(net)} salariés : à vérifier dans le suivi` }); continue; }
         if (e.contract_type === 'STAGE') { skipped.push({ employee_id: e.id, reason: 'stagiaire : la gratification n\'a pas de cotisations, saisissez-la' }); continue; }
         let lo = net, hi = net * 1.6, brut = null;
         for (let i = 0; i < 22 && hi - lo > 0.005; i++) {

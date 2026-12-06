@@ -1021,19 +1021,58 @@ function register(app, ctx) {
     res.json(q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id).filter(bogus)
       .map((e) => ({ id: e.id, name: `${e.first_name} ${e.last_name}`, docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?', e.id).n })));
   });
-  /** Remet chaque document de la fausse fiche sur le salarié que désigne son titre (nom et prénom ou matricule). */
-  app.post('/api/employees/:id/redistribuer', auth, role('admin'), (req, res) => {
-    const e = ownEmployee(req, req.params.id);
-    if (!bogus(e)) throw bad('Cette fiche porte un vrai nom : utilisez plutôt « Fusionner »');
-    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', req.user.company_id, e.id).filter((x) => !bogus(x));
+  /** Remet chaque document de la fausse fiche sur le bon salarié : d'après son titre, sinon d'après le nom
+   *  (ou le matricule) écrit dans le document. La fiche est supprimée quand elle n'a plus rien. */
+  async function redistribute(companyId, e) {
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', companyId, e.id).filter((x) => !bogus(x));
     const moved = [], left = [];
-    for (const d of q.all('SELECT id, title FROM documents WHERE employee_id = ?', e.id)) {
-      const m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
-      if (m && ['nom et prénom', 'matricule', 'nom'].includes(m.method)) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp) }); } else left.push({ id: d.id, title: d.title });
+    for (const d of q.all('SELECT id, title, mime, storage_key FROM documents WHERE employee_id = ?', e.id)) {
+      let m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+      if (!(m && ['nom et prénom', 'matricule', 'nom'].includes(m.method))) {
+        m = null;
+        try {
+          const text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf');
+          if (text) {
+            const p = matchPage(text, emps);
+            if (p.employee_id && !p.ambiguous) m = { emp: emps.find((x) => x.id === p.employee_id), method: 'lu dans le document' };
+            else { const t = matchEmployee(emps, text.slice(0, 6000)); if (t && ['nom et prénom', 'matricule'].includes(t.method)) m = { ...t, method: 'lu dans le document' }; }
+          }
+        } catch { m = null; }
+      }
+      if (m?.emp) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp), method: m.method }); } else left.push({ id: d.id, title: d.title });
     }
-    audit(req, 'documents.redistribues', { from: e.id, moved: moved.length, left: left.length });
-    res.json({ moved, left });
+    let deleted = false;
+    if (!left.length && !q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id) && !q.get('SELECT 1 FROM documents WHERE employee_id = ?', e.id)) {
+      db.exec('BEGIN');
+      try {
+        for (const t of q.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'employees'")) {
+          for (const c of q.all(`PRAGMA table_info("${t.name}")`)) if (/(^|_)employee_id$/.test(c.name)) q.run(`DELETE FROM "${t.name}" WHERE "${c.name}" = ?`, e.id);
+        }
+        q.run('UPDATE employees SET manager_id = NULL WHERE manager_id = ?', e.id);
+        q.run('DELETE FROM employees WHERE id = ?', e.id);
+        db.exec('COMMIT'); deleted = true;
+      } catch { db.exec('ROLLBACK'); }
+    }
+    return { moved, left, deleted };
+  }
+  app.post('/api/employees/:id/redistribuer', auth, role('admin'), async (req, res, next) => {
+    try {
+      const e = ownEmployee(req, req.params.id);
+      if (!bogus(e)) throw bad('Cette fiche porte un vrai nom : utilisez plutôt « Fusionner »');
+      const r = await redistribute(req.user.company_id, e);
+      audit(req, 'documents.redistribues', { from: e.id, moved: r.moved.length, left: r.left.length, deleted: r.deleted });
+      res.json(r);
+    } catch (err) { next(err); }
   });
+  // Au démarrage (après une mise à jour) : les fausses fiches existantes sont nettoyées automatiquement
+  setTimeout(async () => {
+    try {
+      for (const e of q.all('SELECT * FROM employees').filter(bogus)) {
+        const r = await redistribute(e.company_id, e);
+        console.log(`[import] fiche « ${e.first_name} ${e.last_name} » : ${r.moved.length} document(s) remis, ${r.left.length} restant(s)${r.deleted ? ', fiche supprimée' : ''}`);
+      }
+    } catch (err) { console.error('[import] nettoyage des fausses fiches', err.message); }
+  }, 3000).unref();
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });
@@ -1082,7 +1121,7 @@ function register(app, ctx) {
       else if (src) flags.push('automatique');
       else if (e.base_salary_cents != null && !(read?.value_cents != null && Math.abs(read.value_cents - e.base_salary_cents) <= 100)) flags.push('origine_inconnue');
       rows.push({ employee_id: e.id, employee: empName(e), current_cents: e.base_salary_cents, src, read, flags, same_count: e.base_salary_cents != null ? same.get(e.base_salary_cents) : 0,
-        apprenti: appr, net_suivi_cents: netOf(e.net_reference), net_suivi_text: e.net_reference || null });
+        apprenti: appr, net_suivi_cents: netOf(e.net_reference), net_suivi_text: e.net_reference || null, net_suivi_same: netOf(e.net_reference) ? emps.filter((x) => netOf(x.net_reference) === netOf(e.net_reference)).length : 0 });
     }
     const SUSPECT = ['identique', 'document_commun', 'different', 'apprenti', 'trop_eleve', 'sous_minimum'];
     return { rows, suspects: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).length, suspect_ids: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).map((r) => r.employee_id) };
@@ -1485,6 +1524,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     const b = req.body || {};
     const first = capFirst(String(b.first_name || '').trim().slice(0, 60)), last = String(b.last_name || '').trim().slice(0, 60).toUpperCase();
     if (!first || !last) throw bad('Prénom et nom obligatoires');
+    if (bogus({ first_name: first, last_name: last })) throw bad(`« ${first} ${last} » est un nom de dossier (type de document, site…), pas une personne : rangez plutôt ces fichiers dans les documents de l'entreprise ou sur la fiche du salarié`);
     const STATUTS = { stagiaire: ['STAGE', 1], stagiaire_fini: ['STAGE', 0], ancien: ['CDI', 0], actuel: ['CDI', 1] };
     const st = STATUTS[b.statut]; if (!st) throw bad('Statut inconnu');
     const d = (x) => (/^\d{4}-\d{2}-\d{2}$/.test(String(x || '')) ? String(x) : null);
