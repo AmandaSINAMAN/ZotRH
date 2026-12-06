@@ -263,3 +263,67 @@ test('import : dates de contrat lues dans les contrats, avenants et certificats 
   // Relecture des documents déjà importés : rien à refaire
   assert.equal((await call('POST', '/api/contrats/lire-dates')).data.filled.length, 0);
 });
+
+test('RIB : IBAN gardé et confirmé seulement s\'il est au nom du salarié ; informations demandées au salarié ; justificatif envoyé', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos7-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; }; };
+  const call = client(), sal = client();
+  const up = (buf, p) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}`, buf, 'application/octet-stream');
+  const emp = (id) => db.prepare('SELECT * FROM employees WHERE id = ?').get(id);
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08' })).data;
+  const B = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2024-01-08' })).data;
+  // RIB au nom du salarié : IBAN enregistré et confirmé, sans rien demander
+  await up(await pdf(['RELEVE D IDENTITE BANCAIRE', 'Titulaire : MME TESTA LINA', 'IBAN FR76 3000 6000 0112 3456 7890 189']), 'Salaries/Lina TESTA/RIB.pdf');
+  assert.ok(emp(A.id).iban_enc); assert.ok(emp(A.id).iban_checked_at);
+  // RIB au nom de quelqu'un d'autre, rangé chez Paul : ignoré
+  await up(await pdf(['RELEVE D IDENTITE BANCAIRE', 'Titulaire : M AUTRE PERSONNE', 'IBAN FR76 3000 6000 0112 3456 7890 189']), 'Salaries/Paul EXEMPLO/RIB Paul.pdf');
+  assert.equal(emp(B.id).iban_enc, null);
+  // Le bulletin électronique (en attente du salarié) ne compte pas dans le total de l'administrateur
+  let todo = (await call('GET', '/api/employees/a-completer')).data;
+  const pb = todo.employees.find((e) => e.employee_id === B.id);
+  assert.ok(pb.items.some((i) => i.field === 'ebulletin'));
+  assert.equal(todo.total, todo.employees.reduce((n, e) => n + e.items.filter((i) => !['employee', 'asked'].includes(i.reason)).length, 0));
+  const med = pb.items.find((i) => i.field === 'medical'); assert.ok(med.askable);
+  // Demande au salarié : visible dans son espace, puis justificatif envoyé
+  assert.equal((await call('POST', '/api/employees/demander', { items: [{ employee_id: B.id, field: 'medical' }, { employee_id: B.id, field: 'inconnu' }] })).data.asked, 1);
+  todo = (await call('GET', '/api/employees/a-completer')).data;
+  assert.equal(todo.employees.find((e) => e.employee_id === B.id).items.find((i) => i.field === 'medical').reason, 'asked');
+  await call('POST', `/api/employees/${B.id}/account`, { email: 'paul@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await sal('POST', '/api/login', { email: 'paul@d.re', password: 'Zt-essai-2026!' });
+  const mine = (await sal('GET', '/api/me/a-completer')).data.items;
+  assert.ok(mine.some((i) => i.key === 'medical' && i.upload === 'medecine'));
+  assert.ok(mine.some((i) => i.key === 'iban'));
+  assert.equal((await sal('POST', '/api/me/justificatif?type=medecine', Buffer.from('MZ'), 'application/pdf')).status, 400);
+  const sent = await sal('POST', '/api/me/justificatif?type=medecine', await pdf(['ATTESTATION DE SUIVI INDIVIDUEL DE L ETAT DE SANTE', 'Visite du 12/03/2024']), 'application/pdf');
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  assert.equal(emp(B.id).medical_visit_date, '2024-03-12');
+  assert.ok(!(await sal('GET', '/api/me/a-completer')).data.items.some((i) => i.key === 'medical'));
+  // Un salarié ne peut pas demander pour les autres
+  assert.equal((await sal('POST', '/api/employees/demander', { items: [] })).status, 403);
+  // IBAN non confirmé (saisi sans RIB à son nom) : effacé, RIB supprimé, demandé au salarié
+  db.prepare("UPDATE employees SET iban_enc = (SELECT iban_enc FROM employees WHERE id = ?), iban_checked_at = NULL WHERE id = ?").run(A.id, B.id);
+  const ribB = db.prepare("SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND kind = 'rib'").get(B.id).n;
+  assert.equal(ribB, 1);
+  const x = (await call('POST', '/api/banque/iban-a-demander')).data;
+  assert.equal(x.cleared, 1); assert.equal(x.removed, 1);
+  assert.equal(emp(B.id).iban_enc, null);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND kind = 'rib'").get(B.id).n, 0);
+  assert.ok(emp(A.id).iban_enc, 'IBAN confirmé : intact');
+  // Mutuelle : dispense notée, la lettre de refus sert de justificatif
+  db.prepare("UPDATE employees SET mutuelle = 'dispense', mutuelle_proof = 0 WHERE id = ?").run(A.id);
+  await up(await pdf(['Je soussignee Lina Testa refuse d adherer au contrat collectif', 'Fait le 10/01/2024']), 'Salaries/Lina TESTA/Lettre de refus mutuelle.pdf');
+  assert.equal(emp(A.id).mutuelle_proof, 1);
+  // Départ enregistré à l'avance : une fois la date passée, plus dans l'effectif
+  const fut = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  await call('POST', `/api/suivi/${A.id}/depart`, { exit_date: fut, exit_reason: 'Démission' });
+  assert.equal(emp(A.id).active, 1);
+  db.prepare("UPDATE employees SET exit_date = '2025-01-31' WHERE id = ?").run(A.id);
+  await call('POST', '/api/contrats/lire-dates');
+  assert.equal(emp(A.id).active, 0);
+});

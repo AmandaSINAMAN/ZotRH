@@ -1726,3 +1726,7 @@ html[data-ai="off"] .aibtn { background: var(--surface); color: var(--bordeaux);
 .darch > summary { opacity: .75; }
 .dhit { padding: 6px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 860px) { .dlayout { grid-template-columns: 1fr; } .dtoc { position: static; max-height: 260px; } .dsearch { grid-template-columns: 1fr 1fr; } .dsearch input[type=search] { grid-column: 1 / -1; } .dbody { padding-left: 14px; } .dlv { display: none; } }
+.htodo { border-left: 4px solid var(--warn); }
+.htodo-i { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.htodo-i:first-of-type { border-top: 0; }
+@media (max-width: 600px) { .htodo-i { flex-direction: column; align-items: stretch; } }

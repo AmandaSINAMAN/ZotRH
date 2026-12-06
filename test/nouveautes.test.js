@@ -477,11 +477,11 @@ test('lecture des scans par l\'IA : option à activer, cases vides remplies, IBA
   const r = await (await a('POST', '/api/lecture-ia/lancer', {})).json();
   assert.equal(r.read, 2);
   const fields = r.filled.flatMap((f) => f.fields).join(' | ');
-  assert.match(fields, /IBAN FR76.*à confirmer/); assert.match(fields, /visite médicale du 02\/03\/2026/);
+  assert.match(fields, /IBAN FR76.*à son nom/); assert.match(fields, /visite médicale du 02\/03\/2026/);
   // Le nom du salarié n'est jamais envoyé
   assert.ok(!JSON.stringify(sent.map((s) => s.messages[0].content[1])).includes('Hoarau'));
   const L = (await (await a('GET', '/api/employees')).json()).find((e) => e.id === lea.id);
-  assert.equal(L.has_iban, true); assert.equal(L.iban_checked_at, null); assert.equal(L.medical_visit_date, '2026-03-02');
+  assert.equal(L.has_iban, true); assert.ok(L.iban_checked_at, 'RIB au nom du salarié : confirmé'); assert.equal(L.medical_visit_date, '2026-03-02');
   // Second passage : rien à relire
   assert.equal((await (await a('GET', '/api/lecture-ia')).json()).pending, 0);
   // Registre RGPD : la lecture y figure

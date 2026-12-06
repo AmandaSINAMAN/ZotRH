@@ -312,7 +312,7 @@ function register(app, ctx) {
     ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['fin_contrat', /certificat de travail|solde de tout compte|\bstc\b|france travail|pole emploi|attestation employeur/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
-    ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
+    ['mutuelle', /mutuelle|dispense|complementaire sante|refus d.?adhesion/], ['attestation', /attestation/],
   ];
   // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
   // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
@@ -321,7 +321,7 @@ function register(app, ctx) {
     ['contrat', /contrat de travail a duree|contrat d.apprentissage|contrat de professionnalisation/],
     ['fin_contrat', /certificat de travail|solde de tout compte|attestation (d.)?employeur destinee a france travail/],
     ['medecine', /attestation de suivi (individuel )?(de l.etat de sante)?|avis d.aptitude|avis d.inaptitude|fiche d.aptitude/],
-    ['mutuelle', /dispense d.adhesion|demande de dispense/], ['droit_image', /droit a l.image/],
+    ['mutuelle', /dispense d.adhesion|demande de dispense|refus d.adhesion|renonce a (l.)?adherer/], ['droit_image', /droit a l.image/],
   ];
   /** Dates « jj/mm/aaaa » trouvées dans un texte, de la plus récente à la plus ancienne (sans date future). */
   const datesIn = (text, todayStr) => [...String(text).matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)]
@@ -344,7 +344,7 @@ function register(app, ctx) {
       if (/dispens|refus/.test(t)) { q.run("UPDATE employees SET mutuelle = 'dispense', mutuelle_proof = 1 WHERE id = ?", emp.id); filled.push('mutuelle : dispense, justificatif reçu'); }
       else if (/adhesion|affiliation|bulletin/.test(t)) { q.run("UPDATE employees SET mutuelle = 'adherent' WHERE id = ?", emp.id); filled.push('mutuelle : adhérent(e)'); }
     }
-    if (kind === 'mutuelle' && emp.mutuelle === 'dispense' && !emp.mutuelle_proof && /dispens|attestation|justificatif|conjoint|ayant.?droit|complementaire sante solidaire|\bcss\b|\bcmu\b|autre contrat|deja couvert/.test(t)) {
+    if (kind === 'mutuelle' && emp.mutuelle === 'dispense' && !emp.mutuelle_proof && /dispens|refus|renonc|attestation|justificatif|conjoint|ayant.?droit|complementaire sante solidaire|\bcss\b|\bcmu\b|autre contrat|deja couvert/.test(t)) {
       q.run('UPDATE employees SET mutuelle_proof = 1 WHERE id = ?', emp.id); filled.push('mutuelle : justificatif de dispense reçu');
     }
     if (kind === 'droit_image' && !emp.image_rights) {
@@ -1096,9 +1096,11 @@ function register(app, ctx) {
     }
     if (!emp.iban_enc && (kind === 'rib' || /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(low))) {
       const iban = ibanFrom(text, companyIbans(emp.company_id));
-      if (iban) {
-        q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = NULL WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
-        out.push(`IBAN ${maskIban(iban)} (lu sur le RIB, à confirmer avec le salarié avant le premier virement)`);
+      if (iban && !nameOnDoc(text, emp)) {
+        out.push(`RIB ${maskIban(iban)} ignoré : il n'est pas au nom de ${emp.first_name} ${emp.last_name} (le salarié indiquera son compte dans son espace)`);
+      } else if (iban) {
+        q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = datetime('now') WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
+        out.push(`IBAN ${maskIban(iban)} (lu sur le RIB à son nom)`);
       }
     }
     return out;
@@ -1115,7 +1117,7 @@ function register(app, ctx) {
       ORDER BY CASE kind WHEN 'bulletin' THEN 0 WHEN 'avenant' THEN 1 WHEN 'contrat' THEN 2 ELSE 3 END, COALESCE(period, '') DESC, uploaded_at DESC`, companyId);
     for (const e of q.all('SELECT * FROM employees WHERE company_id = ?', companyId)) {
       const mine = docs.filter((d) => d.employee_id === e.id);
-      const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
+      const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense|complementaire sante|refus d.?adhesion/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
       const need = () => { const x = q.get('SELECT * FROM employees WHERE id = ?', e.id); return { x, med: !x.medical_visit_date, mut: x.mutuelle === 'a_traiter' || (x.mutuelle === 'dispense' && !x.mutuelle_proof), img: !x.image_rights, gross: x.base_salary_cents == null, iban: !x.iban_enc }; };
       for (const d of mine) {
         const n = need(), k = kindOf(d);
@@ -1148,10 +1150,96 @@ function register(app, ctx) {
    */
   /** Un bulletin, contrat ou avenant digne de ce nom (pas un arrêt de travail ou un certificat rangé au mauvais endroit). */
   const payDoc = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return !/arret|maladie|certificat|deces|attestation|justificatif|naissance|mariage|ordonnance|cpam|ijss/.test(t) && (d.kind === 'bulletin' || /contrat|\bcdi\b|\bcdd\b|avenant|apprentissage|alternance|professionnalisation|embauche|paie|bulletin/.test(t)); };
+  /** Le document porte-t-il le nom de la personne (nom de famille complet + premier prénom, majuscules et accents ignorés) ? */
+  function nameOnDoc(text, e) {
+    const w = new Set(norm(text).split(' '));
+    const last = norm(e.last_name).split(' ').filter((x) => x.length > 1), first = norm(e.first_name).split(' ')[0];
+    return last.length > 0 && last.every((x) => w.has(x)) && Boolean(first) && (w.has(first) || w.has(first[0])); // prénom ou son initiale (« L HOARAU »)
+  }
+  /** IBAN lus dans un document et jamais confirmés : confirmés quand le RIB du coffre-fort est au nom du salarié et porte cet IBAN. */
+  async function autoIbans(companyId) {
+    const { normalizeIban } = require('../lib/iban');
+    let n = 0;
+    for (const e of q.all('SELECT * FROM employees WHERE company_id = ? AND iban_enc IS NOT NULL AND iban_checked_at IS NULL', companyId)) {
+      let iban; try { iban = normalizeIban(decrypt(e.iban_enc)); } catch { continue; }
+      for (const d of q.all("SELECT id, mime, storage_key FROM documents WHERE employee_id = ? AND (kind = 'rib' OR lower(title) LIKE '%rib%' OR lower(title) LIKE '%iban%' OR lower(title) LIKE '%bancaire%')", e.id)) {
+        let text = ''; try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf'); } catch { continue; }
+        if (text.replace(/\s/g, '').toUpperCase().includes(iban) && nameOnDoc(text, e)) { q.run("UPDATE employees SET iban_checked_at = datetime('now') WHERE id = ?", e.id); n++; break; }
+      }
+    }
+    return n;
+  }
+
+  // ---------- Informations demandées aux salariés (liste « À compléter » dans leur espace) ----------
+  db.exec(`CREATE TABLE IF NOT EXISTS employee_requests (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
+    field TEXT NOT NULL, requested_at TEXT NOT NULL DEFAULT (datetime('now')), sent_at TEXT, UNIQUE (employee_id, field))`);
+  const ASKABLE = { medical: 'attestation de visite médicale', mutuelle: 'choix pour la mutuelle', mutuelle_proof: 'justificatif de dispense de mutuelle', iban: 'RIB', perso: 'coordonnées personnelles' };
+  function askEmployee(companyId, employeeId, field) {
+    if (!ASKABLE[field]) return false;
+    const r = q.run('INSERT OR IGNORE INTO employee_requests (company_id, employee_id, field) VALUES (?, ?, ?)', companyId, employeeId, field);
+    return r.changes > 0;
+  }
+  ctx.askEmployee = askEmployee;
+  app.post('/api/employees/demander', auth, role('admin'), (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 500) : [];
+    let n = 0; const who = new Set();
+    for (const it of items) {
+      const e = q.get('SELECT id FROM employees WHERE id = ? AND company_id = ?', Number(it.employee_id), req.user.company_id);
+      if (e && askEmployee(req.user.company_id, e.id, it.field)) { n++; who.add(e.id); }
+    }
+    for (const id of who) ctx.push?.toEmployee?.(id, { title: 'Votre dossier à compléter', body: 'Le service RH vous demande quelques informations : ouvrez ZotRH, rubrique « À compléter ».', url: '/#/accueil', tag: 'dossier' });
+    audit(req, 'employees.demandes', { n });
+    res.json({ asked: n, employees: who.size });
+  });
+  /** Ce que le salarié doit compléter lui-même. */
+  app.get('/api/me/a-completer', auth, (req, res) => {
+    if (!req.user.employee_id) return res.json({ items: [] });
+    const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.user.employee_id, req.user.company_id);
+    if (!e) return res.json({ items: [] });
+    const asked = new Set(q.all('SELECT field FROM employee_requests WHERE employee_id = ?', e.id).map((r) => r.field));
+    const sent = new Set(q.all('SELECT field FROM employee_requests WHERE employee_id = ? AND sent_at IS NOT NULL', e.id).map((r) => r.field));
+    let perso = {}; try { perso = e.perso_enc ? JSON.parse(decrypt(e.perso_enc)) : {}; } catch { perso = {}; }
+    let ibanPending = false; try { ibanPending = Boolean(q.get("SELECT 1 FROM iban_requests WHERE employee_id = ? AND status = 'pending'", e.id)); } catch { /* table absente */ }
+    const items = [];
+    if (!e.iban_enc && !ibanPending) items.push({ key: 'iban', label: 'Votre RIB', text: 'Indiquez le compte sur lequel votre salaire est versé, avec une photo ou un PDF de votre RIB.', href: '#/mes-coordonnees' });
+    if (['email', 'phone', 'address', 'city'].some((k) => !perso[k]) || !e.birth_date) items.push({ key: 'perso', label: 'Vos coordonnées personnelles', text: 'Adresse, téléphone, e-mail personnel et date de naissance : utiles pour vos documents et en cas d\'urgence.', href: '#/mes-coordonnees' });
+    if (e.mutuelle === 'a_traiter') items.push({ key: 'mutuelle', label: 'Votre choix pour la mutuelle', text: 'Adhérer à la mutuelle de l\'entreprise, ou demander une dispense avec un justificatif.', href: '#/mutuelle' });
+    if (e.mutuelle === 'dispense' && !e.mutuelle_proof) items.push({ key: 'mutuelle_proof', label: 'Justificatif de dispense de mutuelle', text: 'Envoyez l\'attestation de votre autre mutuelle (conjoint, CSS…).', upload: 'mutuelle', sent: sent.has('mutuelle_proof') });
+    if (!e.medical_visit_date && asked.has('medical')) items.push({ key: 'medical', label: 'Attestation de visite médicale', text: 'Si vous avez déjà passé la visite d\'information et de prévention (médecine du travail), envoyez l\'attestation qui vous a été remise. Sinon, le service RH organisera la visite.', upload: 'medecine', sent: sent.has('medical') });
+    if (!e.ebulletin_optout && !e.ebulletin_info_at) items.push({ key: 'ebulletin', label: 'Vos bulletins de paie en ligne', text: 'Lisez l\'information sur le bulletin électronique et confirmez (ou choisissez le papier).', href: '#/coffre' });
+    res.json({ items });
+  });
+  /** Justificatif envoyé par le salarié (PDF ou photo) : rangé dans son coffre-fort, lu si possible. */
+  app.post('/api/me/justificatif', auth, express.raw({ type: ['application/pdf', 'image/jpeg', 'image/png'], limit: '10mb' }), async (req, res, next) => {
+    try {
+      if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', req.user.employee_id, req.user.company_id);
+      const type = { medecine: 'medecine', mutuelle: 'mutuelle' }[req.query.type];
+      if (!e || !type) throw bad('Type de justificatif inconnu');
+      const buf = req.body; const mime = String(req.headers['content-type'] || '').split(';')[0];
+      if (!Buffer.isBuffer(buf) || !buf.length) throw bad('Fichier manquant (PDF, JPEG ou PNG)');
+      const okType = (mime === 'application/pdf' && buf.subarray(0, 5).toString() === '%PDF-') || (mime === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8) || (mime === 'image/png' && buf[0] === 0x89);
+      if (!okType) throw bad('Format accepté : PDF, JPEG ou PNG');
+      const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+      const title = `${type === 'medecine' ? 'Attestation de visite médicale' : 'Justificatif de mutuelle'} - envoyé par le salarié (${today.split('-').reverse().join('/')})`;
+      const id = storeDocument(req, e.id, type, null, title, buf, { notify: false });
+      q.run('UPDATE documents SET mime = ? WHERE id = ?', mime, id);
+      const field = type === 'medecine' ? 'medical' : 'mutuelle_proof';
+      q.run(`INSERT INTO employee_requests (company_id, employee_id, field, sent_at) VALUES (?, ?, ?, datetime('now'))
+        ON CONFLICT(employee_id, field) DO UPDATE SET sent_at = datetime('now')`, req.user.company_id, e.id, field);
+      const filled = mime === 'application/pdf' ? await fillFromDocument(e, type, buf, key(title.split(' - ')[0])) : [];
+      ctx.push?.toRh?.(req.user.company_id, e.id, { title: 'Justificatif reçu', body: `${e.first_name} ${e.last_name} : ${title.split(' - ')[0]}`, url: '/#/salaries', tag: 'dossier' });
+      audit(req, 'employee.justificatif', { employee_id: e.id, type });
+      res.status(201).json({ ok: true, filled });
+    } catch (err) { next(err); }
+  });
+
   async function todoFiches(companyId) {
     await ficheFromDocs(companyId);
+    await autoIbans(companyId);
+    const asked = new Map(q.all('SELECT employee_id, field, requested_at, sent_at FROM employee_requests WHERE company_id = ?', companyId).map((r) => [`${r.employee_id}:${r.field}`, r]));
     const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key FROM documents WHERE company_id = ? ORDER BY uploaded_at DESC`, companyId);
-    const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
+    const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense|complementaire sante|refus d.?adhesion/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
     const scanned = new Map();
     const isScan = async (d) => {
       if (scanned.has(d.id)) return scanned.get(d.id);
@@ -1175,7 +1263,7 @@ function register(app, ctx) {
       if (e.mutuelle === 'a_traiter') push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
       if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB enregistré. Le salarié peut l\'indiquer lui-même dans son espace (Mes coordonnées, avec son RIB) : vous validez ensuite sa demande en haut de la page Salariés. Vous pouvez aussi le saisir dans la fiche.'));
-      else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document : confirmez-le auprès du salarié (de vive voix) avant le prochain virement, puis cochez « IBAN vérifié » dans la fiche.' });
+      else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document, mais aucun RIB à son nom ne permet de le confirmer. Utilisez « Supprimer ces RIB et demander le compte aux salariés » : le salarié l\'indiquera lui-même dans son espace.' });
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
         items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
@@ -1185,10 +1273,20 @@ function register(app, ctx) {
         const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
         items.push({ field: 'ebulletin', label: 'Bulletin électronique', reason: 'employee', doc: null, todo: acc ? 'Ce n\'est pas dans un document : le salarié doit se connecter une fois à son espace et cliquer « J\'ai compris » sur l\'écran des bulletins. Relancez-le.' : 'Ce n\'est pas dans un document : invitez le salarié à créer son espace (bouton « Accès des salariés »). À sa première connexion, il sera informé et la case se remplira. S\'il préfère le papier, cochez « bulletin papier » dans sa fiche.' });
       }
+      for (const i of items) {
+        const a = asked.get(`${e.id}:${i.field}`);
+        if (a && ['none', 'scan', 'unread'].includes(i.reason)) {
+          i.reason = 'asked';
+          i.todo = a.sent_at ? `Le salarié a envoyé un document le ${a.sent_at.slice(0, 10).split('-').reverse().join('/')} : ouvrez-le dans son coffre-fort et complétez la fiche si ZotRH n'a pas pu le lire.` : `Demandé au salarié le ${a.requested_at.slice(0, 10).split('-').reverse().join('/')} : il le voit dans « À compléter » sur son accueil. Rien à faire de votre côté en attendant.`;
+        }
+        if (ASKABLE[i.field] && ['none', 'scan', 'unread'].includes(i.reason)) i.askable = true;
+      }
       if (items.length) out.push({ employee_id: e.id, employee: empName(e), items });
     }
     const count = (r) => out.reduce((n, x) => n + x.items.filter((i) => i.reason === r).length, 0);
-    return { employees: out, total: out.reduce((n, x) => n + x.items.length, 0), by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check') } };
+    // « Action du salarié » et « demandé au salarié » : en attente des salariés, pas dans votre total
+    const mine = out.reduce((n, x) => n + x.items.filter((i) => !['employee', 'asked'].includes(i.reason)).length, 0);
+    return { employees: out, total: mine, by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check'), asked: count('asked') } };
   }
   // ---------- Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») ----------
   const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };
@@ -1377,8 +1475,18 @@ function register(app, ctx) {
     return { filled, remaining: Math.max(0, docs.length - touched.size) };
   }
   app.post('/api/contrats/lire-dates', auth, role('admin'), async (req, res, next) => {
-    try { const r = await contractDatesFromDocs(req.user.company_id); audit(req, 'contrats.dates', { filled: r.filled.length }); res.json(r); } catch (err) { next(err); }
+    try { const r = await contractDatesFromDocs(req.user.company_id); departsPasses(); audit(req, 'contrats.dates', { filled: r.filled.length }); res.json(r); } catch (err) { next(err); }
   });
+  // Départ enregistré à l'avance : une fois la date passée, la personne sort de l'effectif
+  const departsPasses = () => {
+    const t = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+    const r = q.run('UPDATE employees SET active = 0 WHERE active = 1 AND exit_date IS NOT NULL AND exit_date < ?', t);
+    if (r.changes) console.log(`[départs] ${r.changes} salarié(s) passé(s) dans les anciens salariés (date de départ dépassée)`);
+    return r.changes;
+  };
+  ctx.departsPasses = departsPasses;
+  try { departsPasses(); } catch { /* base en cours de création */ }
+  if (!ctx.noTimer) { const tt = setInterval(() => { try { departsPasses(); } catch { /* */ } }, 6 * 3600 * 1000); tt.unref?.(); }
   // Au démarrage : lecture des contrats déjà importés (texte seulement, jamais d'appel payant)
   setTimeout(async () => {
     try { for (const c of q.all('SELECT id FROM companies')) { const r = await contractDatesFromDocs(c.id, { budgetMs: 60000 }); if (r.filled.length) console.log(`[contrats] société ${c.id} : ${r.filled.length} fiche(s) mise(s) à jour`); } } catch (err) { console.error('[contrats] lecture des dates', err.message); }
@@ -1543,8 +1651,13 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     if (!emp.iban_enc && x.iban) {
       const iban = normalizeIban(x.iban);
       if (isValidIban(iban) && !companyIbans(emp.company_id).map(normalizeIban).includes(iban)) {
-        q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = NULL WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
-        out.push(`IBAN ${maskIban(iban)}${x.titulaire_du_compte ? ` (titulaire : ${String(x.titulaire_du_compte).slice(0, 60)})` : ''}, à confirmer avec le salarié avant le premier virement`);
+        if (nameOnDoc(x.titulaire_du_compte || '', emp)) {
+          q.run("UPDATE employees SET iban_enc = ?, iban_changed_at = datetime('now'), iban_checked_at = datetime('now') WHERE id = ?", encrypt(iban), emp.id); emp.iban_enc = 'x';
+          out.push(`IBAN ${maskIban(iban)} (RIB à son nom)`);
+        } else {
+          askEmployee(emp.company_id, emp.id, 'iban');
+          out.push(`RIB ${maskIban(iban)} ignoré : titulaire ${x.titulaire_du_compte ? `« ${String(x.titulaire_du_compte).slice(0, 60)} »` : 'illisible'}, pas au nom du salarié ; le RIB lui est demandé`);
+        }
       }
     }
     if (!emp.medical_visit_date && t === 'visite_medicale' && /^\d{4}-\d{2}-\d{2}$/.test(x.date_visite || '') && x.date_visite >= '2000-01-01' && x.date_visite <= today && !Number.isNaN(Date.parse(x.date_visite))) {
@@ -1659,8 +1772,37 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     const on = req.body?.enabled ? 1 : 0;
     q.run('UPDATE companies SET ai_doc_reading = ? WHERE id = ?', on, req.user.company_id);
     audit(req, on ? 'lecture_ia.activee' : 'lecture_ia.desactivee', {});
+    if (on && !ctx.anthropic) setImmediate(() => aiBackground()); // premiers documents lus tout de suite
     res.json({ enabled: Boolean(on) });
   });
+  // Lecture au fil de l'eau : quand l'option est activée, les scans en attente sont lus par petits lots toutes les
+  // quelques minutes (nouveaux imports compris), sans rien à lancer. Arrêt du lot à la première erreur générale.
+  let aiBusy = false;
+  async function aiBackground() {
+    if (aiBusy) return; aiBusy = true;
+    try {
+      const ai = getAi(); if (!ai) return;
+      for (const c of q.all('SELECT id FROM companies WHERE ai_doc_reading = 1')) {
+        const today = new Date().toISOString().slice(0, 10);
+        for (const d of aiCandidates(c.id).slice(0, 6)) {
+          let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, c.id, 'erreur'); continue; }
+          let x;
+          try { x = await readWithAi(ai, buf, d.mime || 'application/pdf'); } catch (err) {
+            const e = explain(err); console.error('[lecture IA auto]', err?.status || '', err?.message);
+            if (e.doc) q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, c.id, 'erreur');
+            if (e.global) return; continue;
+          }
+          const emp = q.get('SELECT * FROM employees WHERE id = ?', d.emp.id);
+          const f = applyAi(emp, x, today, { id: d.id, title: d.title, sha: d.sha256 });
+          q.run('INSERT OR REPLACE INTO doc_ai_reads (document_id, company_id, found) VALUES (?, ?, ?)', d.id, c.id, x?.type_document || null);
+          if (f.length) console.log(`[lecture IA auto] société ${c.id} : ${f.length} information(s) complétée(s)`);
+        }
+      }
+    } catch (err) { console.error('[lecture IA auto]', err.message); } finally { aiBusy = false; }
+  }
+  if (!ctx.noTimer && !ctx.anthropic) { const t = setInterval(aiBackground, 4 * 60 * 1000); t.unref?.(); }
+  ctx.aiBackground = aiBackground;
+
   app.post('/api/lecture-ia/lancer', auth, role('admin'), async (req, res, next) => {
     try {
       const companyId = req.user.company_id;

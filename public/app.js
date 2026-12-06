@@ -291,7 +291,7 @@ async function viewHome(v) {
       </div></header>
     <section class="home-hello"><h1>${hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir'}${e.first_name ? ` ${esc(e.first_name)}` : ''}</h1>
       <p class="muted">Que souhaitez-vous faire ?</p></section>
-    ${NAV_ROLE === 'employee' && ME.employee ? '<div class="card" id="hbank" hidden style="margin-bottom:16px"></div>' : ''}
+    ${NAV_ROLE === 'employee' && ME.employee ? '<div class="card htodo" id="htodo" hidden style="margin-bottom:16px"></div><div class="card" id="hbank" hidden style="margin-bottom:16px"></div>' : ''}
     <div class="home-tiles">${doms.map((d, i) => {
       const go = d.items.find(([h]) => h === DOMAIN_PREF[d.name])?.[0] || d.items[0][0];
       const sub = few ? (SECTIONS.includes(sectionOf(d.items[0][1])) ? sectionOf(d.items[0][1]) : '') : d.items.slice(0, 3).map(([, r]) => r.label).join(' · ') + (d.items.length > 3 ? '…' : '');
@@ -305,6 +305,26 @@ async function viewHome(v) {
   // Salarié sans compte bancaire enregistré : il l'indique tout de suite, avec son RIB (validé ensuite par le service RH)
   const hb = $('#hbank');
   if (hb) api('GET', '/api/me/banque').then((b) => { if (!b.has_iban && !b.pending && document.body.contains(hb)) { hb.hidden = false; myBankCard(hb); } }).catch(() => {});
+  // Ce que le service RH attend du salarié : une liste courte, chaque ligne mène au bon écran ou permet d'envoyer le justificatif
+  const ht = $('#htodo');
+  if (ht) api('GET', '/api/me/a-completer').then((r) => {
+    const items = r.items.filter((i) => i.key !== 'iban'); // le RIB a sa propre carte juste en dessous
+    if (!items.length || !document.body.contains(ht)) return;
+    ht.hidden = false;
+    ht.innerHTML = `<h2 style="margin-top:0">À compléter <span class="pill warn">${items.length}</span></h2>
+      <p class="small muted" style="margin-top:-4px">Le service RH a besoin de ces informations pour votre dossier.</p>
+      ${items.map((i) => `<div class="htodo-i"><div><strong>${esc(i.label)}</strong><div class="small muted">${esc(i.text)}</div>${i.sent ? '<span class="pill ok">envoyé, merci</span>' : ''}</div>
+        <div>${i.upload ? `<label class="btnlike small" style="cursor:pointer">${i.sent ? 'Renvoyer' : 'Envoyer le document'}<input type="file" accept="application/pdf,image/jpeg,image/png" data-up="${esc(i.upload)}" hidden></label>` : `<a class="btnlike small" href="${esc(i.href)}">Compléter</a>`}</div></div>`).join('')}`;
+    ht.querySelectorAll('[data-up]').forEach((inp) => inp.addEventListener('change', async () => {
+      const f = inp.files[0]; if (!f) return;
+      if (f.size > 10 * 1024 * 1024) { toast('Fichier trop lourd (10 Mo maximum)'); return; }
+      try {
+        const res = await fetch(`/api/me/justificatif?type=${encodeURIComponent(inp.dataset.up)}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/pdf' }, body: f });
+        const x = await res.json(); if (!res.ok) throw new Error(x.error || 'Envoi impossible');
+        toast('Document envoyé au service RH, merci'); router();
+      } catch (e) { toast(e.message); }
+    }));
+  }).catch(() => {});
 }
 
 /** Carte de l'utilisateur (bas du menu) et fil d'Ariane en haut de page. */
@@ -5175,40 +5195,46 @@ async function salaryPanel(box) {
 }
 
 /** Ce qu'il reste à faire sur les fiches : case par case, avec la raison et l'action à mener. */
+const FIN_DOCS = ['Certificat de travail', 'Attestation France Travail', 'Reçu pour solde de tout compte', 'Rupture conventionnelle (convention et homologation)', 'Lettre de démission', 'Lettre de licenciement', 'Autre document de fin de contrat'];
+const key0 = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
 async function todoPanel(box, emps, sites) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des documents des coffres-forts…</p></div>';
   const [r, ia] = await Promise.all([api('GET', '/api/employees/a-completer'), api('GET', '/api/lecture-ia').catch(() => null)]);
-  const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'action du salarié'], check: ['', 'à confirmer'] };
+  const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'en attente du salarié'], check: ['', 'à confirmer'], asked: ['ok', 'demandé au salarié'] };
+  const askList = r.employees.flatMap((e) => e.items.filter((i) => i.askable).map((i) => ({ employee_id: e.employee_id, field: i.field })));
   const b = r.by_reason;
   const ibanIds = r.employees.filter((e) => e.items.some((i) => i.field === 'iban_check')).map((e) => e.employee_id);
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
     ${r.vault_docs === 0 ? `<div class="alert info" style="display:block"><strong>Votre coffre-fort est vide.</strong> Cette liste ne compte pas des documents : ce sont les informations qui manquent sur les fiches de vos salariés en poste (visite médicale, mutuelle, IBAN, salaire…). Elle se videra au fur et à mesure : quand vous réimporterez vos dossiers (« Importer des dossiers »), ZotRH remplira lui-même ce qu'il trouve, et quand les salariés compléteront leur espace.</div>` : ''}
     ${r.total ? `<p class="small muted">${r.vault_docs === 0 ? 'Informations manquantes sur les fiches :' : 'ZotRH a d\'abord relu tous les documents des coffres-forts et rempli ce qu\'il a pu. Voici ce qu\'il ne peut pas faire seul, et pourquoi :'}</p>
-    <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Importez le document, ou saisissez l'information.</li>` : ''}
-      ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan, sans texte lisible par la machine. Ouvrez-le (bouton « Voir ») et recopiez l'information.</li>` : ''}
-      ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
-      ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}
-      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN lus dans un RIB, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanall">J'ai vérifié les ${ibanIds.length} IBAN</button> <button type="button" class="ghost small" id="tdibanask">Les effacer et les demander aux salariés</button>` : ''}</li>` : ''}</ul>
+    <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Le détail est dans le tableau ci-dessous : demandez-la au salarié (visite médicale, mutuelle, RIB, coordonnées), importez le document, ou saisissez l'information.</li>` : ''}
+      ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan. Activez la lecture par l'IA ci-dessous : ils seront lus et rangés automatiquement, au fur et à mesure.</li>` : ''}
+      ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a du texte, mais l'information n'y est pas écrite clairement (mise en page inhabituelle). La lecture par l'IA les relit aussi ; sinon, demandez l'information au salarié.</li>` : ''}
+      ${askList.length ? `<li><button type="button" class="small" id="tdaskall">Demander aux salariés concernés (${askList.length})</button> <span class="muted">visite médicale, mutuelle, RIB, coordonnées : chacun le verra dans « À compléter » sur son accueil, avec un bouton pour envoyer son justificatif</span></li>` : ''}
+      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN sans RIB à son nom, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanask">Supprimer ces RIB et demander le compte aux salariés (${ibanIds.length})</button>` : ''}</li>` : ''}</ul>
+    ${b.employee || b.asked ? `<p class="small muted">En attente des salariés, rien à faire de votre côté : ${b.asked ? `${b.asked} information(s) demandée(s)` : ''}${b.asked && b.employee ? ' · ' : ''}${b.employee ? `${b.employee} salarié(s) n'ont pas encore lu l'information sur le bulletin de paie en ligne (la loi impose de les informer et de leur laisser le choix du papier : ils confirment eux-mêmes à leur première connexion ; ceux qui n'ont pas encore d'espace doivent d'abord être invités)` : ''}. Ces lignes ne comptent pas dans votre total.</p>` : ''}
     ${ia && ia.available ? `<details class="alert low" id="iabox" style="display:block;margin:10px 0"${ia.available && ia.enabled ? ' open' : ''}><summary style="cursor:pointer"><strong>Lecture des scans par l'intelligence artificielle</strong> <small class="muted">${!ia.available ? 'non configurée' : ia.enabled ? 'activée' : 'désactivée'} (facultatif)</small></summary>
       <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
       ${!ia.available ? '<p class="small"><span class="pill bad">non configurée</span> La clé de l\'intelligence artificielle (ANTHROPIC_API_KEY) est absente du serveur : ajoutez-la dans /etc/zotrh/zotrh.env puis redémarrez ZotRH.</p>' : `
       <p class="row small" style="gap:8px;align-items:center;margin:6px 0">${ia.enabled ? '<span class="pill ok">activée</span> <button type="button" class="ghost small" id="iaoff">Désactiver</button>' : '<span class="pill">désactivée</span> <button type="button" class="small" id="iaon">Activer la lecture par l\'IA</button>'}
         <button type="button" class="ghost small" id="iatest">Tester la connexion</button> <span id="iatestres"></span></p>
-      ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Faire lire les documents par l'IA (${ia.pending})</button> <small class="muted">environ 10 secondes par document ; la lecture continue toute seule jusqu'au bout</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à saisir à la main ou à demander au salarié.</p>') : ''}<div id="iares"></div>`}</details>` : ''}
+      ${ia.enabled ? `<p class="small" style="margin:6px 0">Les scans sont lus <strong>automatiquement, au fur et à mesure</strong> (quelques documents toutes les 4 minutes, nouveaux imports compris), puis rangés et reportés sur les fiches. Un RIB n'est gardé que s'il est au nom du salarié.</p>` : ''}
+      ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Tout lire maintenant (${ia.pending})</button> <small class="muted">sinon la lecture se fait toute seule ; environ 10 secondes par document</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à demander au salarié ou à saisir.</p>') : ''}<div id="iares"></div>`}</details>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
       <td class="small" style="white-space:normal;max-width:520px">${esc(i.todo)}</td>
-      <td><span class="slipbtns">${i.field === 'iban_check' ? `<button type="button" class="small" data-tdiban="${e.employee_id}">IBAN vérifié</button>` : ''}${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
+      <td><span class="slipbtns">${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
     </tbody></table></div>` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
-  const ibanOk = async (ids, how) => { for (const id of ids) await api('POST', `/api/employees/${id}/iban-confirme`, { how }); toast(`${ids.length} IBAN confirmé(s)`); todoPanel(box, emps, sites); };
-  box.querySelectorAll('[data-tdiban]').forEach((x) => x.addEventListener('click', () => { if (confirm('Avez-vous vérifié cet IBAN avec le salarié (de vive voix, ou sur le RIB qu\'il vous a remis lui-même) ?')) ibanOk([Number(x.dataset.tdiban)], 'liste reste à faire'); }));
+  const ask = async (items) => { try { const x = await api('POST', '/api/employees/demander', { items }); toast(`${x.asked} demande(s) envoyée(s) à ${x.employees} salarié(s)`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); } };
+  box.querySelectorAll('[data-tdask]').forEach((x) => x.addEventListener('click', () => ask([{ employee_id: Number(x.dataset.tdask), field: x.dataset.f }])));
+  $('#tdaskall')?.addEventListener('click', () => { if (confirm(`Demander ces ${askList.length} information(s) aux salariés concernés ? Chacun les verra sur son accueil (« À compléter ») et recevra une notification.`)) ask(askList); });
   $('#tdibanask')?.addEventListener('click', async () => {
-    if (!confirm(`Effacer les ${ibanIds.length} IBAN non vérifiés ? Chaque salarié sera invité à indiquer son compte dans son espace (Mes coordonnées), avec son RIB ; vous validerez ensuite chaque demande en haut de la page Salariés. Les salariés sans compte ZotRH devront d'abord être invités.`)) return;
-    try { const x = await api('POST', '/api/banque/iban-a-demander'); toast(`${x.cleared} IBAN effacé(s) : les salariés sont invités à indiquer leur compte`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); }
+    if (!confirm(`Pour ${ibanIds.length} salarié(s), aucun RIB à leur nom ne confirme l'IBAN lu. Effacer ces IBAN et supprimer ces RIB ? Chaque salarié indiquera son compte dans son espace (« À compléter »), avec son RIB. Les salariés sans compte ZotRH devront d'abord être invités.`)) return;
+    try { const x = await api('POST', '/api/banque/iban-a-demander'); toast(`${x.cleared} IBAN effacé(s), ${x.removed} RIB supprimé(s) : les salariés sont invités à indiquer leur compte`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); }
   });
-  $('#tdibanall')?.addEventListener('click', () => { if (confirm(`Confirmer les ${ibanIds.length} IBAN ? Faites-le seulement si ces RIB vous ont été remis par les salariés eux-mêmes (dossiers d'embauche). Un IBAN modifié plus tard devra de nouveau être confirmé.`)) ibanOk(ibanIds, 'confirmation groupée (RIB des dossiers)'); });
   $('#iaon')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: true }); toast('Lecture par l\'IA activée'); todoPanel(box, emps, sites); });
   $('#iaoff')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: false }); toast('Lecture par l\'IA désactivée'); todoPanel(box, emps, sites); });
   $('#iatest')?.addEventListener('click', async (ev) => {
@@ -6267,8 +6293,30 @@ async function suiviDossier(v, box, id) {
       <label>Motif<select name="exit_reason">${L.exit_reasons.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
       <label style="grid-column:1/-1">Commentaire<input name="exit_notes" placeholder="Matériel remis, entretien de départ…"></label>
       <div><button type="submit" class="danger">Enregistrer le départ</button></div></form><p class="small muted">Le matériel passe « à restituer », les accès « à fermer », et la liste des documents de fin de contrat est créée.</p>`}</div>
+    <div class="card"><h2>Documents de fin de contrat</h2>
+      <p class="small muted">Importez ici les documents de sortie (PDF) : ils sont rangés dans son coffre-fort. ZotRH y lit la date de sortie (certificat de travail, solde de tout compte) et met la fiche à jour ; la case correspondante de la liste de départ est cochée.</p>
+      ${FIN_DOCS.map((t, i) => { const have = d.documents.filter((x) => x.kind === 'fin_contrat' && key0(x.title).startsWith(key0(t).slice(0, 18)));
+        return `<div class="absent"><span>${esc(t)}${i > 2 ? ' <small class="muted">(selon le motif)</small>' : ''}</span><span class="row small" style="gap:6px">${have.length ? `<span class="pill ok">importé</span><button type="button" class="ghost small" data-fcv="${have[0].id}" data-t="${esc(have[0].title)}">Voir</button>` : ''}
+          <label class="btnlike ghost small" style="cursor:pointer">${have.length ? 'Remplacer' : 'Importer'}<input type="file" accept="application/pdf" data-fcup="${esc(t)}" hidden></label></span></div>`; }).join('')}
+    </div>
     </section>`;
   const reload = () => suiviDossier(v, box, id);
+  box.querySelectorAll('[data-fcv]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/documents/${b.dataset.fcv}/file`, b.dataset.t)));
+  box.querySelectorAll('[data-fcup]').forEach((inp) => inp.addEventListener('change', async () => {
+    const f = inp.files[0]; if (!f) return;
+    const t = inp.dataset.fcup;
+    try {
+      const qs = new URLSearchParams({ employee_id: String(id), kind: 'fin_contrat', title: `${t} - ${e.first_name} ${String(e.last_name).toUpperCase()}` });
+      const r = await fetch(`/api/documents/upload?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: f });
+      const x = await r.json(); if (!r.ok) throw new Error(x.error || 'Import impossible (PDF uniquement)');
+      const cl = rec('checklist').find((c) => c.category === 'fin_contrat' && key0(c.title) === key0(t) && c.status !== 'ok');
+      if (cl) await api('PUT', `/api/suivi/records/${cl.id}`, { status: 'ok' });
+      const lu = await api('POST', '/api/contrats/lire-dates', {}).catch(() => ({ filled: [] }));
+      const mine = lu.filled.find((y) => y.employee_id === Number(id));
+      toast(mine ? `Document importé. Fiche mise à jour : ${mine.fields.join(', ')}` : 'Document importé');
+      reload();
+    } catch (err) { toast(err.message); }
+  }));
   $('#back').addEventListener('click', () => viewSuivi(v));
   box.querySelectorAll('[data-dt]').forEach((b) => b.addEventListener('click', () => {
     DOSSIER_TAB = b.dataset.dt;
