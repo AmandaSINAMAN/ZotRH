@@ -422,6 +422,7 @@ function register(app, ctx) {
     return null;
   }
   /** Salarié reconnu dans un texte (nom de dossier ou de fichier). */
+  const MONTHS = new Set('JANVIER FEVRIER MARS AVRIL MAI JUIN JUILLET AOUT SEPTEMBRE OCTOBRE NOVEMBRE DECEMBRE JANV FEV AVR JUIL SEPT OCT NOV DEC AU DU LE PDF SCAN COPIE SIGNE SIGNEE'.split(' '));
   function matchEmployee(emps, text) {
     const words = new Set(norm(text).split(' ').filter(Boolean));
     if (!words.size) return null;
@@ -433,11 +434,17 @@ function register(app, ctx) {
     // Nom et prénom en mots entiers (évite qu'un nom très court soit trouvé dans un autre mot)
     const byName = one(emps.filter((e) => has(e.last_name) && has(e.first_name)));
     if (byName) return { emp: byName, method: 'nom et prénom' };
-    const byLast = one(emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name)));
+    // Mots qui restent une fois retirés ceux de la personne et les mots de classement (« arrêt », dates…) :
+    // s'il reste un autre nom (« Marion AUTRENOM » pour la fiche « Marion NOMFICHE »), ce n'est pas elle.
+    const rest = (e, part) => [...words].filter((w) => !norm(part).split(' ').includes(w) && !GENERIC.has(w.toLowerCase()) && !MONTHS.has(w) && !/\d/.test(w) && w.length > 2);
+    const firstNames = new Set(emps.map((e) => norm(e.first_name)).filter((f) => f.length > 2));
+    const byLast = one(emps.filter((e) => norm(e.last_name).length > 2 && has(e.last_name)
+      && !rest(e, e.last_name).some((w) => firstNames.has(w) && w !== norm(e.first_name))));
     if (byLast) return { emp: byLast, method: 'nom' };
-    // Prénom seul (dossier « Amanda ») : seulement s'il n'appartient qu'à un salarié
+    // Prénom seul (dossier « Amanda ») : seulement s'il n'appartient qu'à un salarié, et si aucun autre nom n'est écrit
     const byFirst = emps.filter((e) => norm(e.first_name).length > 2 && has(e.first_name));
-    if (byFirst.length === 1 && emps.filter((e) => norm(e.first_name) === norm(byFirst[0].first_name)).length === 1) return { emp: byFirst[0], method: 'prénom' };
+    if (byFirst.length === 1 && emps.filter((e) => norm(e.first_name) === norm(byFirst[0].first_name)).length === 1
+      && !rest(byFirst[0], byFirst[0].first_name).length) return { emp: byFirst[0], method: 'prénom' };
     return null;
   }
   // Texte déjà lu, gardé chiffré (clé = empreinte du fichier) : chaque document n'est analysé qu'une fois,
@@ -520,8 +527,44 @@ function register(app, ctx) {
     if (!d) throw new HttpError(404, 'Document introuvable');
     const e = q.get('SELECT id FROM employees WHERE id = ? AND company_id = ?', Number(req.body?.employee_id), req.user.company_id);
     if (!e) throw bad('Choisissez le salarié');
-    q.run('UPDATE documents SET employee_id = ? WHERE id = ?', e.id, d.id);
+    q.run('UPDATE documents SET employee_id = ?, place_ok = 1 WHERE id = ?', e.id, d.id);
     audit(req, 'document.move', { id: d.id, from: d.employee_id, to: e.id });
+    res.json({ ok: true });
+  });
+
+  // ---------- Contrôle des rangements : documents peut-être chez la mauvaise personne ----------
+  // Indices : titre, nom d'origine du fichier et chemin d'import (dossiers). Suspect si un indice désigne clairement
+  // un autre salarié (nom et prénom, matricule), ou porte le prénom de la personne avec un autre nom en MAJUSCULES.
+  try { db.exec('ALTER TABLE documents ADD COLUMN place_ok INTEGER'); } catch { /* déjà présente */ }
+  function doubtful(companyId) {
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter((e) => !bogus(e));
+    const byId = new Map(emps.map((e) => [e.id, e]));
+    const paths = new Map();
+    for (const l of q.all("SELECT document_id, path FROM import_log WHERE company_id = ? AND document_id IS NOT NULL AND path != ''", companyId)) paths.set(l.document_id, l.path);
+    const out = [];
+    for (const d of q.all('SELECT id, employee_id, title, original_name, kind FROM documents WHERE company_id = ? AND employee_id IS NOT NULL AND COALESCE(place_ok, 0) = 0', companyId)) {
+      const owner = byId.get(d.employee_id); if (!owner) continue;
+      const segs = [d.title, d.original_name, ...String(paths.get(d.id) || '').split('/')].filter(Boolean).map((x) => String(x).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+      let hit = null;
+      for (const seg of [...new Set(segs)]) {
+        const m = matchEmployee(emps, seg);
+        if (m && m.emp.id !== owner.id && ['nom et prénom', 'matricule'].includes(m.method)) { hit = { suggest_id: m.emp.id, suggest: empName(m.emp), why: `« ${seg.trim()} » désigne ${empName(m.emp)}` }; break; }
+        const w = new Set(norm(seg).split(' '));
+        const f = norm(owner.first_name).split(' '), l = norm(owner.last_name).split(' ');
+        if (f.every((x) => w.has(x)) && !l.every((x) => w.has(x))) {
+          // Autre nom écrit en majuscules à côté du prénom (« Marion AUTRENOM »)
+          const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x));
+          if (caps.length) { hit = { why: `« ${seg.trim()} » porte le prénom de ${empName(owner)} mais un autre nom (${caps.join(' ')})` }; break; }
+        }
+      }
+      if (hit) out.push({ id: d.id, title: d.title, employee_id: owner.id, employee: empName(owner), ...hit });
+    }
+    return out;
+  }
+  app.get('/api/documents/rangements-douteux', auth, role('admin'), (req, res) => res.json(doubtful(req.user.company_id)));
+  app.put('/api/documents/:id/rangement-ok', auth, role('admin'), (req, res) => {
+    const r = q.run('UPDATE documents SET place_ok = 1 WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!r.changes) throw new HttpError(404, 'Document introuvable');
     res.json({ ok: true });
   });
 

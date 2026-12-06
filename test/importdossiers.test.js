@@ -113,3 +113,40 @@ test('import : nom écrit dans le document → rangé ; titre avec prénom seul 
   db.prepare('INSERT OR IGNORE INTO group_viewers (user_id, group_id) SELECT ?, group_id FROM companies WHERE id = ?').run(me, coId);
   assert.equal((await call('PUT', '/api/group/access/gerant', { user_id: me, mode: 'lecture' })).status, 400);
 });
+
+test('import : même prénom, autre nom → jamais rangé chez la mauvaise personne ; contrôle des rangements', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos3-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}${extra}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08' })).data;
+
+  // Dossier « Lina EXEMPLO » alors que seule « Lina TESTA » a une fiche : pas rangé chez elle
+  let r = (await up(await pdf(['Contrat']), 'Salaries/Lina EXEMPLO/Contrat.pdf')).data;
+  assert.equal(r.stored, false); assert.notEqual(r.employee_id, A.id);
+  // Dossier « Lina » seule : prénom unique, rien d'autre d'écrit → rangé
+  r = (await up(await pdf(['Fiche']), 'Salaries/Lina/Fiche.pdf')).data;
+  assert.equal(r.employee_id, A.id);
+
+  // Document déjà mal rangé par une ancienne version : signalé, puis proposé à la bonne personne une fois sa fiche créée
+  r = (await up(await pdf(['Arret ancien']), 'Salaries/Lina EXEMPLO/Arret.pdf', `&employee_id=${A.id}`)).data;
+  assert.equal(r.stored, true);
+  let dd = (await call('GET', '/api/documents/rangements-douteux')).data;
+  assert.equal(dd.length, 1); assert.equal(dd[0].employee_id, A.id); assert.equal(dd[0].suggest_id, undefined);
+  const B = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Exemplo', start_date: '2024-01-08' })).data;
+  dd = (await call('GET', '/api/documents/rangements-douteux')).data;
+  assert.equal(dd[0].suggest_id, B.id);
+  assert.equal((await call('PUT', `/api/documents/${dd[0].id}/salarie`, { employee_id: B.id })).status, 200);
+  assert.equal((await call('GET', '/api/documents/rangements-douteux')).data.length, 0);
+  // « C'est bon » : n'est plus signalé
+  r = (await up(await pdf(['Autre']), 'Salaries/Lina EXEMPLO/Autre.pdf', `&employee_id=${A.id}`)).data;
+  const id = (await call('GET', '/api/documents/rangements-douteux')).data[0].id;
+  await call('PUT', `/api/documents/${id}/rangement-ok`);
+  assert.equal((await call('GET', '/api/documents/rangements-douteux')).data.length, 0);
+});

@@ -4865,6 +4865,46 @@ async function bogusPanel(box) {
     bogusPanel(box);
   });
 }
+// Documents peut-être rangés chez la mauvaise personne (deux salariés au même prénom…)
+const PLACE_CHOICE = {};
+async function placePanel(box) {
+  const list = await api('GET', '/api/documents/rangements-douteux').catch(() => []);
+  if (!list.length) { box.innerHTML = ''; return; }
+  const emps = await api('GET', '/api/employees').catch(() => []);
+  const empOpts = emps.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('');
+  const sel = (d) => {
+    const v = PLACE_CHOICE[d.id] ?? (d.suggest_id ? String(d.suggest_id) : '');
+    return `<option value="">— à vérifier —</option><option value="ok">C'est bien ${esc(d.employee)}</option><option value="arc">Archiver (inutilisé)</option><option value="del">Supprimer</option>${empOpts}`.replace(`value="${v}"`, `value="${v}" selected`);
+  };
+  box.innerHTML = `<div class="alert high" style="display:block;margin-bottom:12px"><strong>${list.length} document(s) peut-être chez la mauvaise personne</strong>
+    <p class="small" style="margin:4px 0">Le titre ou le dossier d'origine porte un autre nom que celui du salarié. Cela arrive quand deux personnes ont le même prénom. Ouvrez le document si besoin, choisissez la bonne personne (ou « C'est bien … »), puis cliquez une seule fois sur « Appliquer mes choix ». Si la bonne personne n'a pas encore de fiche, créez-la d'abord : elle sera proposée ici.</p>
+    ${list.map((d) => `<div class="row small" data-prow="${d.id}" style="gap:6px;margin:6px 0;flex-wrap:wrap;align-items:center">
+      <a href="#" data-pv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><span class="muted">chez <strong>${esc(d.employee)}</strong> · ${esc(d.why)}</span>
+      <select data-psel="${d.id}" style="width:auto">${sel(d)}</select>${d.suggest_id ? '<span class="pill info">suggéré</span>' : ''}</div>`).join('')}
+    <div class="row" style="margin-top:10px;gap:10px"><button type="button" id="papply">Appliquer mes choix</button><span class="small muted" id="pres"></span></div></div>`;
+  const count = () => { const n = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).length; $('#papply').disabled = !n; $('#papply').textContent = n ? `Appliquer mes choix (${n})` : 'Appliquer mes choix'; };
+  box.querySelectorAll('[data-psel]').forEach((s) => s.addEventListener('change', () => { PLACE_CHOICE[s.dataset.psel] = s.value; count(); }));
+  count();
+  box.querySelectorAll('[data-pv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.pv}/file`, a.dataset.t); }));
+  $('#papply').addEventListener('click', async () => {
+    const todo = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).map((s) => ({ id: s.dataset.psel, v: s.value }));
+    const del = todo.filter((x) => x.v === 'del').length;
+    if (del && !confirm(`${del} document(s) seront supprimés définitivement. Continuer ?`)) return;
+    $('#papply').disabled = true; let ok = 0; const errs = [];
+    for (const [i, x] of todo.entries()) {
+      $('#pres').textContent = `En cours : ${i + 1} / ${todo.length}…`;
+      try {
+        if (x.v === 'ok') await api('PUT', `/api/documents/${x.id}/rangement-ok`);
+        else if (x.v === 'arc') await api('POST', `/api/documents/${x.id}/archiver`);
+        else if (x.v === 'del') await api('DELETE', `/api/documents/${x.id}`);
+        else await api('PUT', `/api/documents/${x.id}/salarie`, { employee_id: Number(x.v) });
+        ok++; delete PLACE_CHOICE[x.id]; box.querySelector(`[data-prow="${x.id}"]`)?.remove();
+      } catch (e) { errs.push(e.message); }
+    }
+    toast(`${ok} document(s) traités${errs.length ? `, ${errs.length} en erreur (${errs[0]})` : ''}`);
+    placePanel(box);
+  });
+}
 async function namesPanel(box) {
   const rows = await api('GET', '/api/employees/noms-a-verifier').catch(() => []);
   if (!rows.length) { box.innerHTML = ''; return; }
@@ -5080,7 +5120,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
-      <div id="bankbox"></div><div id="susbox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="bankbox"></div><div id="susbox"></div><div id="placebox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="tabs" id="emptabs"><button type="button" class="btnlike small" data-tab="cur">Salariés en poste (${cur.length})</button><button type="button" class="btnlike small ghost" data-tab="old">Anciens salariés (${old.length})</button></div>
     <div class="card" id="curcard"><div class="table-wrap"><table id="emptab">
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
@@ -5126,6 +5166,7 @@ async function viewEmployees(v) {
   if (admin) dupPanel($('#dupbox'), () => router());
   if (admin) namesPanel($('#nombox'));
   if (admin) bogusPanel($('#susbox'));
+  if (admin) placePanel($('#placebox'));
   if (admin) bankRequestsBox($('#bankbox'));
   v.querySelectorAll('[data-gobank]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); $('#bankbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   $('#dosbtn').addEventListener('click', () => {
