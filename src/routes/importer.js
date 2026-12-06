@@ -558,6 +558,10 @@ function register(app, ctx) {
   function doubtful(companyId) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter((e) => !bogus(e));
     const byId = new Map(emps.map((e) => [e.id, e]));
+    // Nom de l'entreprise, forme juridique et lieux : jamais pris pour un nom de famille (« Pauline DISCIPLINA »)
+    const co = q.get('SELECT * FROM companies WHERE id = ?', companyId) || {};
+    const notName = new Set(['SAS', 'SASU', 'SARL', 'EURL', 'SA', 'SCI', 'SCOP', 'ASSOCIATION', 'ASSO', 'REUNION', 'LA REUNION', 'DOM', 'FRANCE', 'GROUPE', 'SIEGE',
+      ...String([co.name, co.legal_name, co.trade_name, co.city].filter(Boolean).join(' ')).split(/[^A-Za-zÀ-ÿ'-]+/).filter((w) => w.length >= 3).map((w) => norm(w).toUpperCase())]);
     const paths = new Map();
     for (const l of q.all("SELECT document_id, path FROM import_log WHERE company_id = ? AND document_id IS NOT NULL AND path != ''", companyId)) paths.set(l.document_id, l.path);
     const out = [];
@@ -573,7 +577,7 @@ function register(app, ctx) {
         const f = norm(owner.first_name).split(' '), l = norm(owner.last_name).split(' ');
         if (f.every((x) => w.has(x)) && !l.every((x) => w.has(x))) {
           // Autre nom écrit en majuscules à côté du prénom (« Marion AUTRENOM »)
-          const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x));
+          const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x) && !notName.has(x.toUpperCase()));
           if (caps.length) {
             // Nom de famille = premier mot en majuscules (les suivants sont souvent des prénoms : « LAURET HELENE LYDIE »),
             // en gardant les particules (« DE LA ROSA »).

@@ -214,6 +214,7 @@ test('import : fautes de frappe dans les noms tolérées ; rangement automatique
   await up(await pdf(['Rib w']), 'x/Rosaline RIB.pdf', `&employee_id=${A.id}`);
   await up(await pdf(['Etat civil w']), 'x/Rosaline ZORBANE HELENE LYDIE.pdf', `&employee_id=${A.id}`);
   await up(await pdf(['Contrat w']), 'x/Rosaline CDD ZORBANE.pdf', `&employee_id=${A.id}`);
+  await up(await pdf(['Attestation w']), 'x/Rosaline DEMO.pdf', `&employee_id=${A.id}`); // nom de l'entreprise : pas un nom de famille
   const d2 = (await call('GET', '/api/documents/rangements-douteux')).data;
   assert.equal(d2.length, 2, JSON.stringify(d2));
   assert.deepEqual([...new Set(d2.map((x) => `${x.other_first} ${x.other_last}`))], ['Rosaline ZORBANE']);
