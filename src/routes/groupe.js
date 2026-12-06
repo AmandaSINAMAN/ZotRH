@@ -133,7 +133,8 @@ function register(app, ctx) {
       ORDER BY gi.created_at DESC`, now, ...mine, ...(g ? [g.id] : []))
       // Une invitation renvoyée garde ses anciens liens valables : une seule ligne par personne et par rôle
       .filter((x, i, all) => all.findIndex((y) => y.email === x.email && y.role === x.role && y.company === x.company) === i);
-    const viewers = g ? q.all('SELECT u.id AS user_id, u.email, u.display_name AS name FROM group_viewers v JOIN users u ON u.id = v.user_id WHERE v.group_id = ?', g.id) : [];
+    const viewers = (g ? q.all('SELECT u.id AS user_id, u.email, u.display_name AS name FROM group_viewers v JOIN users u ON u.id = v.user_id WHERE v.group_id = ?', g.id) : [])
+      .map((x) => ({ ...x, admin_of: mine.filter((id) => adminOf(x.user_id, id)) }));
     res.json({ rows, viewers, pending, companies: q.all(`SELECT id, name, region FROM companies WHERE id IN (${mine.map(() => '?').join(',') || 'NULL'})`, ...mine) });
   });
 
@@ -199,6 +200,34 @@ function register(app, ctx) {
     if (!ok) throw new HttpError(403, "Cette invitation ne dépend pas de vous");
     q.run('DELETE FROM group_invites WHERE used_at IS NULL AND (id = ? OR (lower(email) = lower(?) AND role = ? AND COALESCE(target_company_id, 0) = ?))', gi.id, gi.email, gi.role, gi.target_company_id || 0);
     audit(req, 'group.invite_cancel', { role: gi.role });
+    res.json({ ok: true });
+  });
+
+  // Changer en cours de route ce que fait un gérant : lecture seule (vue du groupe) ou gérant qui administre aussi une société
+  app.put('/api/group/access/gerant', auth, role('admin'), (req, res) => {
+    const uid = Number((req.body || {}).user_id), mode = (req.body || {}).mode, target = Number((req.body || {}).company_id || 0);
+    const g = groupOf(req.user.company_id);
+    if (!g || !isViewer(uid, g.id)) throw new HttpError(404, 'Gérant introuvable dans ce groupe');
+    if (uid === req.user.id) throw bad('Vous ne pouvez pas changer vos propres droits');
+    const u = q.get('SELECT * FROM users WHERE id = ?', uid);
+    const groupIds = q.all('SELECT id FROM companies WHERE group_id = ?', g.id).map((c) => c.id);
+    if (mode === 'admin') {
+      if (!groupIds.includes(target)) throw bad('Choisissez une société du groupe');
+      if (!adminOf(req.user.id, target)) throw new HttpError(403, "Vous n'êtes pas administrateur de cette société");
+      if (!adminOf(uid, target)) assertCanGrantAdmin(req, target, u.email);
+      q.run(`INSERT INTO memberships (user_id, company_id, role) VALUES (?,?,'admin')
+        ON CONFLICT(user_id, company_id) DO UPDATE SET role = 'admin'`, uid, target);
+      if (u.company_id === target) q.run("UPDATE users SET role = 'admin' WHERE id = ?", uid);
+    } else if (mode === 'lecture') {
+      // Retire les droits d'administrateur sur les sociétés que vous administrez ; la vue du groupe reste
+      const ids = groupIds.filter((id) => adminOf(req.user.id, id) && adminOf(uid, id));
+      if (ids.some((id) => q.get('SELECT owner_user_id FROM companies WHERE id = ?', id)?.owner_user_id === uid)) throw bad("Ce gérant a créé l'espace : ses droits d'administrateur ne peuvent pas être retirés");
+      for (const id of ids) {
+        if (u.company_id === id) { q.run("UPDATE memberships SET role = 'employee' WHERE user_id = ? AND company_id = ?", uid, id); q.run("UPDATE users SET role = 'employee' WHERE id = ?", uid); }
+        else q.run('DELETE FROM memberships WHERE user_id = ? AND company_id = ?', uid, id);
+      }
+    } else throw bad('Choix inconnu');
+    audit(req, 'group.gerant_mode', { user_id: uid, mode, company_id: target || null });
     res.json({ ok: true });
   });
 

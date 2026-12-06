@@ -511,6 +511,50 @@ function register(app, ctx) {
     res.json({ ok: true });
   });
 
+  /** Une seule personne dont le prénom et le nom se suivent dans le texte (« Léa PAYET » ou « PAYET Léa ») : c'est elle. */
+  function nameInText(emps, text) {
+    const t = ` ${norm(String(text || '').slice(0, 12000))} `;
+    if (t.length < 6) return null;
+    const hits = emps.filter((e) => {
+      const f = norm(e.first_name), l = norm(e.last_name);
+      return f.length > 1 && l.length > 1 && (t.includes(` ${f} ${l} `) || t.includes(` ${l} ${f} `));
+    });
+    if (hits.length === 1) return hits[0];
+    const live = hits.filter((e) => e.active && !e.hors_effectif);
+    return hits.length > 1 && live.length === 1 && new Set(hits.map((e) => `${norm(e.first_name)} ${norm(e.last_name)}`)).size === 1 ? live[0] : null;
+  }
+  /** Scan ou photo sans texte : l'IA lit seulement le nom de la personne concernée (option activée par l'administrateur). */
+  const AI_NAME_SCHEMA = { type: 'object', properties: { nom_et_prenom: { type: 'string' } }, required: ['nom_et_prenom'], additionalProperties: false };
+  async function aiNameOf(companyId, buf, mime) {
+    if (!AI_MIME[mime] || buf.length > 20 * 1024 * 1024) return null;
+    if (!q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', companyId)?.ai_doc_reading) return null;
+    const ai = getAi(); if (!ai) return null;
+    const kind = AI_MIME[mime];
+    const block = kind === 'image' ? { type: 'image', source: { type: 'base64', media_type: mime, data: buf.toString('base64') } }
+      : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } };
+    try {
+      const r = await ai.messages.create({ model: AI_MODEL, max_tokens: 300, output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_NAME_SCHEMA } },
+        messages: [{ role: 'user', content: [block, { type: 'text', text: 'Document RH (arrêt de travail, attestation, bulletin, contrat…). Indique le prénom et le nom du salarié ou de l\'assuré concerné, tels qu\'écrits. Pas celui du médecin, de l\'employeur ni du signataire. Si tu ne le lis pas clairement : chaîne vide.' }] }] });
+      if (r.stop_reason === 'refusal') return null;
+      const x = JSON.parse((r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('') || '{}');
+      return String(x.nom_et_prenom || '').trim().slice(0, 120) || null;
+    } catch { return null; }
+  }
+  /** Personne désignée par le contenu : nom et matricule d'un bulletin, nom écrit dans le texte, sinon lecture du scan par l'IA. */
+  async function personInContent(companyId, emps, buf, mime, text) {
+    if (text) {
+      const p = matchPage(text, emps);
+      if (p.employee_id && !p.ambiguous) return { emp: emps.find((x) => x.id === p.employee_id), method: 'nom lu dans le document' };
+      const n = nameInText(emps, text);
+      if (n) return { emp: n, method: 'nom lu dans le document' };
+      return null;
+    }
+    const name = await aiNameOf(companyId, buf, mime);
+    if (!name) return null;
+    const n = nameInText(emps, name) || (() => { const m = matchEmployee(emps, name); return m && m.method === 'nom et prénom' ? m.emp : null; })();
+    return n ? { emp: n, method: 'nom lu sur le scan (IA)' } : null;
+  }
+
   /** Traite un fichier (rangement, doublons, informations lues). Renvoie le résultat sans lever d'erreur métier. */
   async function processFile(req, buf, filename, relPath, opts = {}) {
       const mime = detectType(buf, filename);
@@ -541,6 +585,12 @@ function register(app, ctx) {
           if (r.stored) audit(req, 'import.document_entreprise', { id: r.id, folder: r.folder });
           return { ...r, reason: r.stored ? `Documents de l'entreprise › ${r.folder}` : r.reason, filename, path: relPath, company: true, folder: r.folder || companyFolder, visibility: DocEnt.defaultVisibility(r.folder || companyFolder, q, req.user.company_id), document_id: undefined, company_doc_id: r.id };
         }
+      }
+      // Ni dossier ni nom de fichier : le nom écrit dans le document (ou lu sur le scan) désigne la personne
+      if (!found && !opts.company_folder) {
+        let t0 = ''; try { t0 = await textOf(buf, mime); } catch { t0 = ''; }
+        found = await personInContent(req.user.company_id, emps, buf, mime, t0);
+        if (found) depth = dirs.length - 1;
       }
       if (!found) {
         // Dossier qui ressemble à une personne (« Quentin HIVANOHE ») : proposé pour créer la fiche (stagiaire, ancien salarié…)
@@ -1019,10 +1069,19 @@ function register(app, ctx) {
   const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };
   app.get('/api/employees/fiches-suspectes', auth, role('admin'), (req, res) => {
     res.json(q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id).filter(bogus)
-      .map((e) => { const list = q.all('SELECT id, title FROM documents WHERE employee_id = ? ORDER BY title', e.id); return { id: e.id, name: `${e.first_name} ${e.last_name}`, docs: list.length, documents: list }; }));
+      .map((e) => {
+        const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', req.user.company_id, e.id).filter((x) => !bogus(x));
+        const list = q.all('SELECT id, title FROM documents WHERE employee_id = ? ORDER BY title', e.id).map((d) => ({ ...d, ...suggestFor(emps, d.title) }));
+        return { id: e.id, name: `${e.first_name} ${e.last_name}`, docs: list.length, documents: list };
+      }));
   });
   /** Remet chaque document de la fausse fiche sur le bon salarié : d'après son titre, sinon d'après le nom
    *  (ou le matricule) écrit dans le document. La fiche est supprimée quand elle n'a plus rien. */
+  /** Piste pour un titre incomplet (« Arrêt Marion », « Arrêt PAYET ») : proposée, jamais appliquée sans clic. */
+  function suggestFor(emps, title) {
+    const m = matchEmployee(emps, String(title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+    return m && ['nom', 'prénom', 'nom et prénom'].includes(m.method) ? { suggest_id: m.emp.id, suggest: empName(m.emp), suggest_how: m.method } : {};
+  }
   // Par lots (budget de temps) : de gros scans ne font jamais attendre la page au-delà de quelques secondes
   async function redistribute(companyId, e, { afterId = 0, budgetMs = Infinity } = {}) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', companyId, e.id).filter((x) => !bogus(x));
@@ -1035,15 +1094,12 @@ function register(app, ctx) {
       if (!(m && ['nom et prénom', 'matricule'].includes(m.method))) {
         m = null;
         if (d.size_bytes <= 25 * 1024 * 1024) try {
-          const text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf');
-          if (text) {
-            const p = matchPage(text, emps);
-            if (p.employee_id && !p.ambiguous) m = { emp: emps.find((x) => x.id === p.employee_id), method: 'lu dans le document' };
-            else { const t = matchEmployee(emps, text.slice(0, 6000)); if (t && ['nom et prénom', 'matricule'].includes(t.method)) m = { ...t, method: 'lu dans le document' }; }
-          }
+          const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+          const mime = d.mime || 'application/pdf';
+          m = await personInContent(companyId, emps, buf, mime, await textOf(buf, mime));
         } catch { m = null; }
       }
-      if (m?.emp) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp), method: m.method }); } else left.push({ id: d.id, title: d.title });
+      if (m?.emp) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp), method: m.method }); } else left.push({ id: d.id, title: d.title, ...suggestFor(emps, d.title) });
     }
     let deleted = false;
     if (next == null && !q.get('SELECT 1 FROM documents WHERE employee_id = ? AND id <= ?', e.id, afterId) && !left.length && !q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id) && !q.get('SELECT 1 FROM documents WHERE employee_id = ?', e.id)) {

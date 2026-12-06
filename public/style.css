@@ -1633,3 +1633,48 @@ html[data-ai="off"] .aibtn { background: var(--surface); color: var(--bordeaux);
 .aibtn.ai-mob { height: 36px; padding: 0 10px; font-size: .82rem; margin-left: auto; }
 .aibtn.ai-mob[hidden] { display: none; }
 @media (min-width: 1024px) { .aibtn.ai-mob { display: none !important; } }
+/* Champ « Taper pour chercher » au-dessus des longues listes */
+.selsearch { padding: 6px 10px; font-size: .85rem; margin-bottom: 2px; max-width: 320px; display: block; }
+.row > .selsearch, td > .selsearch { display: inline-block; width: 160px; margin: 0; }
+.selsearch.nohit { border-color: var(--rouge, #c0392b); }
+
+/* Bien-être : refonte */
+.be-hero { position: relative; border-radius: var(--radius, 18px); padding: 22px 20px 20px; margin-bottom: 16px; background: linear-gradient(135deg, var(--foret-soft) 0%, var(--bleu-soft) 100%); border: 1px solid var(--line); }
+.be-hero h2 { margin: 6px 0 4px; font-size: 1.35rem; }
+.be-sub { margin: 0 0 14px; color: var(--ink-2, inherit); }
+.be-badge { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--surface); color: var(--foret); border: 1px solid var(--line); }
+.be-moods { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.be-mood { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 4px 10px; border-radius: 14px; border: 2px solid transparent; background: var(--surface); color: var(--text); font-size: .82rem; font-weight: 600; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.06); transition: transform .15s, border-color .15s, box-shadow .15s; margin: 0; min-width: 0; }
+.be-mood:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.08); }
+.be-mood.on { border-color: var(--foret); transform: translateY(-2px); box-shadow: 0 6px 16px rgba(31,107,74,.18); }
+.be-mood span { line-height: 1.15; text-align: center; }
+.be-mood .mface { transition: transform .2s; }
+.be-mood.on .mface { transform: scale(1.1); }
+.be-send { width: 100%; margin-top: 14px; padding: 12px; border-radius: 12px; font-weight: 600; }
+.be-send:disabled { opacity: .55; cursor: default; }
+.be-done { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+.be-done h2 { margin: 0 0 2px; }
+.be-done p { margin: 0; }
+.be-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.be-grid .card { margin: 0; }
+.be-grid + .card { margin-top: 16px; }
+.be-h3 { margin-top: 16px; font-size: .95rem; }
+.be-top { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.be-stack { display: flex; gap: 2px; height: 14px; border-radius: 999px; overflow: hidden; background: var(--line); }
+.be-stack i { display: block; min-width: 4px; }
+.be-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: .82rem; }
+.be-prog { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 6px 0 8px; }
+.be-prog i { display: block; height: 100%; background: var(--foret); border-radius: 999px; transition: width .4s; }
+.be-breath { text-align: center; }
+.be-breath p { text-align: left; }
+.be-circle { width: 120px; height: 120px; margin: 14px auto; border-radius: 50%; display: grid; place-items: center; font-weight: 600; color: var(--foret);
+  background: radial-gradient(circle, var(--foret-soft) 0%, var(--bleu-soft) 100%); border: 2px solid var(--foret); transform: scale(.75); transition: transform 4s ease-in-out; }
+.be-circle.in { transform: scale(1); transition-duration: 4s; }
+.be-circle.out { transform: scale(.75); transition-duration: 6s; }
+@media (prefers-reduced-motion: reduce) { .be-circle, .be-circle.in, .be-circle.out { transition: none; transform: none; } .be-mood, .be-mood .mface { transition: none; } }
+.be-foot { text-align: center; margin: 14px 8px 4px; }
+.sos-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.sos-chip { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); text-decoration: none; color: var(--text); }
+.sos-chip strong { font-size: 1.4rem; color: var(--accent); }
+.sos-chip span { font-size: .78rem; color: var(--ink-2, inherit); line-height: 1.25; }
+@media (max-width: 420px) { .be-hero { padding: 18px 12px 16px; } .be-moods { gap: 5px; } .be-mood { font-size: .72rem; padding: 10px 2px 8px; } .be-mood .mface { width: 36px; height: 36px; } }

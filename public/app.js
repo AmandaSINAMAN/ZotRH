@@ -4793,7 +4793,8 @@ async function bogusPanel(box) {
     ${list.map((e) => `<div style="margin-top:8px"><div class="row"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
       <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Redistribuer les documents et supprimer la fiche' : 'Supprimer la fiche'}</button></div>
       ${e.documents.length ? `<details ${e.docs <= 15 ? 'open' : ''} style="margin-top:6px"><summary class="small">Voir les documents</summary>${e.documents.map((d) => `<div class="row small" style="gap:6px;margin:4px 0;flex-wrap:wrap">
-        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${opts}</select><button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button></div>`).join('')}</details>` : ''}</div>`).join('')}
+        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${d.suggest_id ? opts.replace(`value="${d.suggest_id}"`, `value="${d.suggest_id}" selected`) : opts}</select>${d.suggest_id ? `<span class="pill info" title="Proposé d'après le titre (${esc(d.suggest_how)}) : vérifiez avant de déplacer">suggéré</span>` : ''}<button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button></div>`).join('')}
+        ${e.documents.some((d) => d.suggest_id) ? `<button type="button" class="small" data-bogall="${e.id}" style="margin-top:6px">Déplacer les ${e.documents.filter((d) => d.suggest_id).length} document(s) suggérés</button>` : ''}</details>` : ''}</div>`).join('')}
     <div id="bogres"></div></div>`;
   const redo = async (id) => {
     // Traitement par lots : la page relance tant qu'il reste des documents à lire
@@ -4817,6 +4818,18 @@ async function bogusPanel(box) {
     if (!confirm(`Remettre les documents de « ${b.dataset.n} » sur les bons salariés, puis supprimer cette fiche ?`)) return;
     b.disabled = true;
     try { await redo(b.dataset.bog); } catch (x) { toast(x.message); }
+    await router();
+  }));
+  // Déplacement groupé : chaque document vers le salarié choisi dans sa liste (suggestion vérifiée ou corrigée)
+  box.querySelectorAll('[data-bogall]').forEach((b) => b.addEventListener('click', async () => {
+    const e = list.find((x) => String(x.id) === b.dataset.bogall);
+    const todo = e.documents.map((d) => ({ d, emp: box.querySelector(`[data-bogsel="${d.id}"]`)?.value })).filter((x) => x.d.suggest_id && x.emp);
+    if (!confirm(`Déplacer ${todo.length} document(s) vers le salarié affiché à côté de chacun ? Vérifiez les suggestions avant.`)) return;
+    b.disabled = true; let n = 0;
+    for (const x of todo) { try { await api('PUT', `/api/documents/${x.d.id}/salarie`, { employee_id: Number(x.emp) }); n++; } catch { /* continue */ } }
+    toast(`${n} document(s) déplacé(s)`);
+    const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === b.dataset.bogall);
+    if (left && !left.docs) await redo(b.dataset.bogall).catch(() => {});
     await router();
   }));
   box.querySelectorAll('[data-bogmv]').forEach((b) => b.addEventListener('click', async () => {
@@ -6158,7 +6171,9 @@ async function viewGroupe(v) {
       <form id="ncf" class="grid"><label>Raison sociale<input name="name" required></label><label>SIRET du siège<input name="siret" inputmode="numeric" pattern="\\d{14}"></label>
         <label>Secteur de gestion<input name="region" placeholder="France, Réunion…" list="regions"></label><datalist id="regions"><option>Réunion</option><option>France</option></datalist><div><button type="submit">Créer la société</button></div></form></div>
     <div class="card"><h2>Accès par société</h2>
-      ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${esc(x.email)}</span><span><span class="pill ok">gérant (tout le groupe)</span> <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
+      ${acc ? `${acc.viewers.map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end"><span class="pill ok">gérant (tout le groupe)</span>
+        ${x.user_id === ME.user.id ? '' : `<select class="small" data-gmode="${x.user_id}" style="width:auto" title="Ce que ce gérant peut faire"><option value="lecture" ${(x.admin_of || []).length ? '' : 'selected'}>Lecture seule</option>${acc.companies.map((c) => `<option value="${c.id}" ${(x.admin_of || []).includes(c.id) ? 'selected' : ''}>Gère aussi ${esc(c.name)}</option>`).join('')}</select>`}
+        <button class="ghost small" data-rmv="${x.user_id}">Retirer</button></span></div>`).join('')}
       ${acc.rows.map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill">${x.role === 'admin' ? 'administrateur' : 'responsable'}</span> ${esc(x.company)} <button class="ghost small" data-rma="${x.user_id}" data-co="${x.company_id}">Retirer</button></span></div>`).join('')}
       ${(acc.pending || []).map((x) => `<div class="absent"><span>${x.name ? `<strong>${esc(x.name)}</strong><small class="muted" style="display:block">${esc(x.email)}</small>` : esc(x.email)}</span><span><span class="pill warn">invitation envoyée</span> <span class="pill">${{ admin: 'administrateur', manager: 'responsable', gerant: 'gérant', gerant_admin: 'gérant administrateur' }[x.role] || x.role}</span> <button class="ghost small" data-rmi="${x.id}">Annuler</button></span></div>`).join('')}
       <h2 style="margin-top:18px">Inviter une personne</h2>
@@ -6186,6 +6201,14 @@ async function viewGroupe(v) {
     box.querySelector('#gicopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.preview.text); toast('Message copié'); } catch { prompt('Copiez ce message :', r.preview.text); } });
     box.querySelector('#gix').addEventListener('click', () => { box.remove(); viewGroupe(v); });
   });
+  v.querySelectorAll('[data-gmode]').forEach((sel) => sel.addEventListener('change', async () => {
+    const lect = sel.value === 'lecture';
+    const msg = lect ? 'Passer ce gérant en lecture seule ? Il garde la vue de tout le groupe mais ne pourra plus rien modifier.'
+      : `Donner à ce gérant les droits d'administrateur de « ${sel.selectedOptions[0].textContent.replace(/^Gère aussi /, '')} » ? Il pourra gérer la paie, les salariés et les paramètres. Il compte parmi les administrateurs.`;
+    if (!confirm(msg)) { viewGroupe(v); return; }
+    try { await api('PUT', '/api/group/access/gerant', { user_id: Number(sel.dataset.gmode), mode: lect ? 'lecture' : 'admin', company_id: lect ? null : Number(sel.value) }); toast(lect ? 'Gérant en lecture seule' : 'Droits d\'administrateur donnés'); } catch (e) { toast(e.message); }
+    viewGroupe(v);
+  }));
   v.querySelectorAll('[data-rmv]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rmv), role: 'gerant' }); viewGroupe(v); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-rma]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', '/api/group/access', { user_id: Number(b.dataset.rma), company_id: Number(b.dataset.co) }); viewGroupe(v); } catch (e) { toast(e.message); } }));
 }
@@ -7058,25 +7081,84 @@ function referentCard(ref) {
     ${ref ? `<p>${esc(ref.note || 'Une personne de confiance t\'écoute, en toute confidentialité et sans passer par la direction.')}</p>
       <p><strong>${esc(ref.name || '')}</strong>${ref.role ? ` <span class="muted">· ${esc(ref.role)}</span>` : ''}<br>${ref.phone ? tel(ref.phone) : ''}${ref.phone && ref.email ? ' · ' : ''}${ref.email ? `<a href="mailto:${esc(ref.email)}">${esc(ref.email)}</a>` : ''}</p>`
     : '<p>Tu peux contacter le <strong>médecin du travail</strong> (service de prévention et de santé au travail) : il est tenu au secret médical et ne rapporte rien à la direction. Demande ses coordonnées au service RH, ou consulte le panneau d\'affichage obligatoire (Communauté › Affichage).</p>'}
-    <div class="sos"><div class="small muted" style="letter-spacing:.06em;font-weight:600">EN CAS D'URGENCE</div>
-      <div class="sos-row"><a class="sos-num" href="tel:3114">3114</a><span>Prévention du suicide · gratuit, 24 h/24, 7 j/7, aussi à La Réunion</span></div>
-      <div class="sos-row"><a class="sos-num" href="tel:15">15</a><span>Samu, urgence médicale</span></div>
-      <div class="sos-row"><a class="sos-num" href="tel:112">112</a><span>Numéro d'urgence européen</span></div></div></div>`;
+    <div class="sos"><div class="small muted" style="letter-spacing:.06em;font-weight:600">EN CAS D'URGENCE · appel gratuit</div>
+      <div class="sos-chips"><a class="sos-chip" href="tel:3114"><strong>3114</strong><span>Prévention du suicide, 24 h/24, aussi à La Réunion</span></a>
+      <a class="sos-chip" href="tel:15"><strong>15</strong><span>Samu, urgence médicale</span></a>
+      <a class="sos-chip" href="tel:112"><strong>112</strong><span>Numéro d'urgence européen</span></a></div></div></div>`;
+}
+/** Visage dessiné (pas d'émoji) : la bouche et les yeux changent selon l'humeur. */
+function moodFace(m, size = 44) {
+  const mouth = { top: 'M14 27 Q22 36 30 27', bien: 'M15 28 Q22 33 29 28', moyen: 'M15 29 L29 29', fatigue: 'M16 31 Q22 28 28 31', pasbien: 'M15 32 Q22 25 29 32' }[m];
+  const eyes = m === 'fatigue' ? '<path d="M13 18 q3 2 6 0 M25 18 q3 2 6 0" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/>'
+    : m === 'top' ? '<path d="M13 19 q3 -4 6 0 M25 19 q3 -4 6 0" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/>'
+    : '<circle cx="16" cy="18" r="2.3" fill="#fff"/><circle cx="28" cy="18" r="2.3" fill="#fff"/>';
+  return `<svg class="mface" width="${size}" height="${size}" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="21" style="fill:var(--mood-${m})"/>${eyes}<path d="${mouth}" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>`;
+}
+/** Météo de l'équipe : barre empilée + légende, ou progression vers le seuil d'anonymat. */
+function moodWeather(res, threshold) {
+  if (!res || !res.counts) {
+    const n = (res && res.total) || 0;
+    return `<div class="be-wait"><div class="be-prog"><i style="width:${Math.min(100, Math.round(n / threshold * 100))}%"></i></div>
+      <p class="small"><strong>${n} / ${threshold}</strong> réponses cette semaine. La météo s'affiche à partir de ${threshold}, pour que personne ne soit reconnaissable.</p></div>`;
+  }
+  const keys = Object.keys(MOOD_LABELS), tot = Math.max(1, res.total);
+  const best = keys.reduce((a, k) => (res.counts[k] > res.counts[a] ? k : a), keys[0]);
+  return `<div class="be-top">${moodFace(best, 36)}<div><strong>Humeur la plus fréquente : ${MOOD_LABELS[best].toLowerCase()}</strong><div class="small muted">${res.total} réponses</div></div></div>
+    <div class="be-stack" role="img" aria-label="${keys.map((k) => `${MOOD_LABELS[k]} ${res.counts[k]}`).join(', ')}">${keys.filter((k) => res.counts[k]).map((k) => `<i class="mood-${k}" style="flex:${res.counts[k]}" title="${MOOD_LABELS[k]} : ${res.counts[k]}"></i>`).join('')}</div>
+    <div class="be-legend">${keys.map((k) => `<span><i class="mood-dot mood-${k}"></i>${MOOD_LABELS[k]} <strong>${Math.round(res.counts[k] / tot * 100)} %</strong></span>`).join('')}</div>`;
 }
 async function viewBienEtre(v) {
   const d = await api('GET', '/api/bienetre');
+  const next = (() => { const t = new Date(); t.setDate(t.getDate() + ((8 - t.getDay()) % 7 || 7)); return t.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); })();
   v.innerHTML = `<h1>Bien-être</h1>
-    <div class="card"><p class="muted">Un espace confidentiel. Personne ne voit tes réponses individuelles, pas même la direction : ZotRH ne garde que le nombre total de réponses par humeur, sans ton nom ni l'heure.</p>
-      <h2>Comment te sens-tu cette semaine ?</h2>
-      ${d.voted ? '<p class="alert low">Merci, ta réponse de la semaine est enregistrée. Tu pourras répondre à nouveau lundi prochain.</p>'
-        : `<div class="mood-pick">${d.moods.map((m) => `<button type="button" class="ghost mood-btn" data-mood="${m}"><i class="mood-dot mood-${m}"></i>${MOOD_LABELS[m]}</button>`).join('')}</div>`}</div>
-    <div class="card"><h2>La météo de l'équipe</h2>${moodBars(d.team, d.threshold)}
-      ${!d.team.counts && d.last_week.counts ? `<h3>La semaine dernière</h3>${moodBars(d.last_week, d.threshold)}` : ''}</div>
-    ${referentCard(d.referent)}`;
-  v.querySelectorAll('[data-mood]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`Répondre « ${MOOD_LABELS[b.dataset.mood]} » pour cette semaine ? (une seule réponse par semaine, anonyme)`)) return;
-    try { await api('POST', '/api/bienetre', { mood: b.dataset.mood }); toast('Merci pour ta réponse'); viewBienEtre(v); } catch (e) { toast(e.message); }
+    <section class="be-hero">
+      <div class="be-badge"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg> 100 % anonyme</div>
+      ${d.voted ? `<div class="be-done"><svg width="52" height="52" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="25" fill="var(--foret)"/><path d="M15 27l7 7 15-15" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div><h2>Merci, c'est noté</h2><p class="small">Ta réponse de la semaine est enregistrée, sans ton nom. Prochaine réponse possible ${esc(next)}.</p></div></div>`
+        : `<h2>Comment te sens-tu cette semaine ?</h2>
+          <p class="small be-sub">Une seule réponse par semaine. Personne ne voit ce que tu réponds, pas même la direction.</p>
+          <div class="be-moods" role="radiogroup" aria-label="Ton humeur">${d.moods.map((m) => `<button type="button" class="be-mood" role="radio" aria-checked="false" data-mood="${m}">${moodFace(m)}<span>${MOOD_LABELS[m]}</span></button>`).join('')}</div>
+          <button type="button" id="besend" class="be-send" disabled>Choisis ton humeur</button>`}
+    </section>
+    <div class="be-grid">
+      <div class="card"><h2>La météo de l'équipe</h2>${moodWeather(d.team, d.threshold)}
+        ${!d.team.counts && d.last_week.counts ? `<h3 class="be-h3">La semaine dernière</h3>${moodWeather(d.last_week, d.threshold)}` : ''}</div>
+      <div class="card be-breath"><h2>Une minute pour souffler</h2>
+        <p class="small muted">Respiration guidée : inspire quand le cercle grandit, expire quand il se resserre. À faire où tu veux.</p>
+        <div class="be-circle" id="becircle"><span id="bephase">Prêt ?</span></div>
+        <button type="button" class="ghost" id="bebreath">Commencer</button></div>
+    </div>
+    ${referentCard(d.referent)}
+    <p class="small muted be-foot">ZotRH ne garde que le nombre de réponses par humeur pour l'entreprise, jamais ton nom ni l'heure de ta réponse.</p>`;
+  // Choix de l'humeur puis envoi (pas de fenêtre de confirmation)
+  let pick = null;
+  const send = $('#besend');
+  v.querySelectorAll('[data-mood]').forEach((b) => b.addEventListener('click', () => {
+    pick = b.dataset.mood;
+    v.querySelectorAll('[data-mood]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', String(x === b)); });
+    send.disabled = false; send.textContent = `Envoyer « ${MOOD_LABELS[pick]} »`;
   }));
+  if (send) send.addEventListener('click', async () => {
+    if (!pick) return;
+    send.disabled = true;
+    try { await api('POST', '/api/bienetre', { mood: pick }); toast('Merci pour ta réponse'); viewBienEtre(v); } catch (e) { toast(e.message); send.disabled = false; }
+  });
+  // Respiration : 4 s inspiration, 6 s expiration, 6 cycles (1 minute)
+  const circle = $('#becircle'), phase = $('#bephase'), btn = $('#bebreath');
+  let timer = null;
+  const stop = () => { clearTimeout(timer); timer = null; circle.className = 'be-circle'; phase.textContent = 'Prêt ?'; btn.textContent = 'Commencer'; };
+  btn.addEventListener('click', () => {
+    if (timer) return stop();
+    btn.textContent = 'Arrêter'; let i = 0;
+    const step = () => {
+      if (!document.body.contains(circle)) return;
+      if (i >= 12) { stop(); phase.textContent = 'Bravo'; return; }
+      const inhale = i % 2 === 0;
+      circle.className = `be-circle ${inhale ? 'in' : 'out'}`; phase.textContent = inhale ? 'Inspire' : 'Expire';
+      i++; timer = setTimeout(step, inhale ? 4000 : 6000);
+    };
+    step();
+  });
 }
 async function viewMeteoRh(v) {
   const d = await api('GET', '/api/bienetre/historique');
@@ -8532,3 +8614,33 @@ function addScanButtons(root = document) {
   });
 }
 new MutationObserver(() => addScanButtons()).observe(document.documentElement, { childList: true, subtree: true });
+
+// ---------------- Listes longues : taper pour chercher ----------------
+// Toute liste déroulante de plus de 12 choix (salariés…) reçoit un champ de recherche juste au-dessus :
+// on tape quelques lettres du nom ou du prénom, la liste ne garde que ce qui correspond (accents ignorés).
+const srchKey = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function enhanceSelect(sel) {
+  if (sel.dataset.srch || sel.multiple || sel.dataset.nosearch !== undefined || sel.options.length <= 12 || sel.querySelector('optgroup')) return;
+  sel.dataset.srch = '1';
+  const inp = document.createElement('input');
+  inp.type = 'search'; inp.className = 'selsearch'; inp.placeholder = 'Taper pour chercher…'; inp.setAttribute('aria-label', 'Chercher dans la liste'); inp.autocomplete = 'off';
+  sel.parentNode.insertBefore(inp, sel);
+  let all = null;
+  inp.addEventListener('input', () => {
+    if (!all) all = [...sel.options].map((o) => ({ value: o.value, html: o.innerHTML, text: srchKey(o.textContent), disabled: o.disabled }));
+    const words = srchKey(inp.value).split(/\s+/).filter(Boolean);
+    const cur = sel.value;
+    const keep = all.filter((o) => o.value === '' || o.value === cur || words.every((w) => o.text.includes(w)));
+    sel.innerHTML = keep.map((o) => `<option value="${esc(o.value)}"${o.disabled ? ' disabled' : ''}>${o.html}</option>`).join('');
+    const hits = keep.filter((o) => o.value !== '' && words.every((w) => o.text.includes(w)));
+    sel.value = words.length && hits.length === 1 ? hits[0].value : cur;
+    inp.classList.toggle('nohit', Boolean(words.length) && !hits.length);
+  });
+  // Entrée : valide le choix (déclenche la même chose qu'un choix à la souris)
+  inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); sel.dispatchEvent(new Event('change', { bubbles: true })); sel.focus(); } });
+}
+let srchQueued = false;
+new MutationObserver(() => {
+  if (srchQueued) return; srchQueued = true;
+  requestAnimationFrame(() => { srchQueued = false; document.querySelectorAll('select:not([data-srch])').forEach(enhanceSelect); });
+}).observe(document.documentElement, { childList: true, subtree: true });

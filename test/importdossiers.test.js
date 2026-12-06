@@ -56,3 +56,56 @@ test('import : un dossier « Eléments variables » n\'est pas une personne ; fa
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 2);
   assert.equal((await call('GET', '/api/employees/fiches-suspectes')).data.length, 0);
 });
+
+test('import : nom écrit dans le document → rangé ; titre avec prénom seul → suggestion ; gérant lecture seule ↔ administrateur', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos2-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}${extra}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Testa', start_date: '2024-01-08' })).data;
+  const B = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2024-01-08' })).data;
+  await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Autre', start_date: '2024-01-08' });
+  const bog = (await call('POST', '/api/employees', { first_name: 'Eléments', last_name: 'VARIABLES', start_date: '2024-01-08' })).data;
+
+  // Ni le dossier ni le nom du fichier : le nom écrit dans le document (« TESTA Léa ») désigne la personne
+  let r = (await up(await pdf(['Attestation employeur', 'Nom et prenom : TESTA Lea', 'Fait a Saint-Denis']), 'Scans/doc_0007.pdf')).data;
+  assert.equal(r.stored, true, r.reason); assert.equal(r.employee_id, A.id); assert.match(r.method, /lu dans le document/);
+  // Deux personnes nommées dans le texte : rien n'est deviné
+  r = (await up(await pdf(['Planning', 'Lea TESTA et Paul EXEMPLO']), 'Scans/doc_0008.pdf')).data;
+  assert.equal(r.stored, false);
+
+  // Titre « Arrêt Exemplo » (nom seul) sur une fausse fiche : non déplacé d'office, mais proposé
+  await up(await pdf(['Arret']), 'x/Arret Exemplo.pdf', `&employee_id=${bog.id}`);
+  // Prénom porté par deux salariés : aucune suggestion
+  await up(await pdf(['Arret du mois']), 'x/Arret Paul.pdf', `&employee_id=${bog.id}`);
+  const sus = (await call('GET', '/api/employees/fiches-suspectes')).data[0];
+  const d1 = sus.documents.find((d) => /Exemplo/.test(d.title)), d2 = sus.documents.find((d) => /Paul/.test(d.title));
+  assert.equal(d1.suggest_id, B.id); assert.equal(d2.suggest_id, undefined);
+
+  // Gérant : passage lecture seule → administrateur de la société → lecture seule, sans le retirer
+  const inv = (await call('POST', '/api/group/access', { first_name: 'Gé', last_name: 'Rant', email: 'g@d.re', role: 'gerant', password: 'Gerant-essai-2026!' })).data;
+  assert.equal(inv.ok, true);
+  const gid = db.prepare("SELECT id FROM users WHERE email = 'g@d.re'").get().id;
+  const coId = db.prepare("SELECT company_id FROM users WHERE email = 'a@d.re'").get().company_id;
+  let acc = (await call('GET', '/api/group/access')).data;
+  assert.deepEqual(acc.viewers.find((v) => v.user_id === gid).admin_of, []);
+  assert.equal((await call('PUT', '/api/group/access/gerant', { user_id: gid, mode: 'admin', company_id: coId })).status, 200);
+  acc = (await call('GET', '/api/group/access')).data;
+  assert.deepEqual(acc.viewers.find((v) => v.user_id === gid).admin_of, [coId]);
+  assert.equal(db.prepare('SELECT role FROM memberships WHERE user_id = ? AND company_id = ?').get(gid, coId).role, 'admin');
+  assert.equal((await call('PUT', '/api/group/access/gerant', { user_id: gid, mode: 'lecture' })).status, 200);
+  acc = (await call('GET', '/api/group/access')).data;
+  const v = acc.viewers.find((x) => x.user_id === gid);
+  assert.ok(v, 'toujours gérant'); assert.deepEqual(v.admin_of, []);
+  assert.equal(db.prepare("SELECT role FROM users WHERE id = ?").get(gid).role, 'employee');
+  // Ses propres droits : refusé
+  const me = db.prepare("SELECT id FROM users WHERE email = 'a@d.re'").get().id;
+  db.prepare('INSERT OR IGNORE INTO group_viewers (user_id, group_id) SELECT ?, group_id FROM companies WHERE id = ?').run(me, coId);
+  assert.equal((await call('PUT', '/api/group/access/gerant', { user_id: me, mode: 'lecture' })).status, 400);
+});
