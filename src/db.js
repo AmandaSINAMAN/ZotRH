@@ -838,6 +838,7 @@ function migrate(db) {
   add('companies', 'orgchart_key', 'TEXT'); // organigramme importé (fichier chiffré)
   add('companies', 'orgchart_mime', 'TEXT');
   add('companies', 'export_mapping', 'TEXT'); // noms de colonnes de l'export vers le logiciel de paie (JSON)
+  add('companies', 'rh_alerts', 'INTEGER NOT NULL DEFAULT 1'); // alertes au responsable et au service RH : retard, arrivée ou départ non badgé, dépassement
   add('companies', 'punch_reminders', 'INTEGER NOT NULL DEFAULT 1'); // rappels de badgeage aux salariés (oubli d'arrivée, de départ, retard à justifier)
   db.exec(`CREATE TABLE IF NOT EXISTS time_reminders (employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, date TEXT NOT NULL, kind TEXT NOT NULL,
     sent_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (employee_id, date, kind))`);

@@ -111,6 +111,7 @@ button.tiny { padding: 0 6px; font-size: .75rem; }
 
 .btnlike { display: inline-block; padding: 9px 15px; border-radius: 8px; border: 1px solid var(--accent); color: var(--accent); font-weight: 600; cursor: pointer; }
 .btnlike:hover { background: var(--bordeaux-soft); }
+a.btnlike { text-decoration: none; }
 .ghost-file { margin: 0; }
 
 /* Connexion */

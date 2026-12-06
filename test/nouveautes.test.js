@@ -289,6 +289,24 @@ test('badgeage : rappels au salarié, journée en cours, congé sur un jour plan
   assert.equal((await a('POST', `/api/punch-fix/${fx.id}/decide`, { status: 'approved' })).ok, true);
   assert.equal((await a('GET', `/api/timesheet?employee_id=${lea.id}&from=2027-03-03&to=2027-03-03`)).anomalies.length, 0);
   assert.equal((await l('GET', '/api/punch-fix'))[0].status, 'approved');
+  // Mes demandes : la correction acceptée et une demande de congé en attente, au même endroit
+  const lv2 = await l('POST', '/api/leaves', { type: 'CP', start_date: '2027-03-15', end_date: '2027-03-15' });
+  const md = await l('GET', '/api/me/demandes');
+  assert.equal(md.items[0].kind, 'conge', 'les demandes en cours d\'abord'); assert.equal(md.items[0].can_cancel, true);
+  assert.ok(md.items.some((x) => x.kind === 'correction' && x.status === 'approved'));
+  assert.equal(md.pending, 1);
+  assert.ok(lv2.id);
+  // Alerte au service RH : arrivée non badgée 1 h après le début prévu (jeudi)
+  await a('POST', '/api/shifts', { employee_id: lea.id, date: '2027-03-04', start_time: '08:00', end_time: '12:00', break_minutes: 0 });
+  await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
+  now = new Date('2027-03-04T05:10:00Z'); // 09:10
+  assert.deepEqual((await tick()).map((x) => x.kind).sort(), ['in_missing', 'rh_in_missing']);
+  // Alertes RH désactivées : plus d'alerte au service RH
+  await a('PUT', '/api/company', { rh_alerts: false });
+  await a('POST', '/api/shifts', { employee_id: lea.id, date: '2027-03-05', start_time: '08:00', end_time: '12:00', break_minutes: 0 });
+  await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
+  now = new Date('2027-03-05T05:10:00Z');
+  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing']);
 });
 
 test('matériel : le salarié demande sa fiche de remise et la signe dans son coffre-fort', async (t) => {

@@ -59,6 +59,7 @@ const obligations = require('./routes/obligations');
 const entretiens = require('./routes/entretiens');
 const docEntreprise = require('./routes/docentreprise');
 const banque = require('./routes/banque');
+const demandes = require('./routes/demandes');
 const pushRoutes = require('./routes/push');
 const mailer = require('./lib/mailer');
 const mailRoutes = require('./routes/mail');
@@ -401,6 +402,7 @@ function createApp(db, opts = {}) {
     if (b.qr_mode !== undefined && !['off', 'optional', 'required'].includes(b.qr_mode)) throw bad('Mode QR code inconnu');
     if (b.qr_mode) q.run('UPDATE companies SET qr_mode = ? WHERE id = ?', b.qr_mode, c.id);
     if (b.punch_reminders !== undefined) q.run('UPDATE companies SET punch_reminders = ? WHERE id = ?', b.punch_reminders ? 1 : 0, c.id);
+    if (b.rh_alerts !== undefined) q.run('UPDATE companies SET rh_alerts = ? WHERE id = ?', b.rh_alerts ? 1 : 0, c.id);
     const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
     const cpm = b.cp_per_month ?? c.cp_per_month;
     if (!(Number.isInteger(tol) && tol >= 0 && tol <= 30)) throw bad('Tolérance : entre 0 et 30 minutes');
@@ -2355,6 +2357,7 @@ function createApp(db, opts = {}) {
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
   fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
+  demandes.register(app, { q, auth, bad });
   banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });

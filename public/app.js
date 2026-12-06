@@ -116,6 +116,7 @@ const ROUTES = {
   '#/conges': { label: 'Absences', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewLeaves, nav: () => NAV_ROLE === 'employee', parent: () => (NAV_ROLE === 'employee' ? null : '#/variables') },
   '#/frais': { label: 'Notes de frais', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paie'), roles: ['admin', 'manager', 'employee'], view: viewFrais, show: () => Boolean(ME.employee) || ME.user.role !== 'employee' },
   '#/coffre': { group: 'Documents', label: 'Coffre-fort', section: (r) => (r === 'employee' ? 'Mon espace' : 'RH'), roles: ['admin', 'manager', 'employee'], view: viewVault },
+  '#/mes-demandes': { label: 'Mes demandes', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesDemandes, show: () => Boolean(ME.employee) },
   '#/mes-coordonnees': { label: 'Mes coordonnées', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesCoordonnees, show: () => Boolean(ME.employee) },
   '#/mes-entretiens': { label: 'Mes entretiens', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewMesEntretiens, show: () => Boolean(ME.employee) },
   '#/bien-etre': { label: 'Bien-être', perso: true, section: 'Mon espace', roles: ['admin', 'manager', 'employee'], view: viewBienEtre },
@@ -438,6 +439,7 @@ const ICON_PATHS = {
   '#/variables': '<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>',
   '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
   '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  '#/mes-demandes': '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12l2 2 4-4M9 17h6"/>',
   '#/mes-coordonnees': '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 16.5c.8-1.6 2-2.5 3.5-2.5s2.7.9 3.5 2.5M14 10h5M14 13.5h4"/>',
   '#/indicateurs': '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   '#/simulateur': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h2M12 11h2M16 11h0M8 15h2M12 15h2M8 18h8"/>',
@@ -4782,6 +4784,34 @@ async function coordGrid(box, emps) {
     try { const r = await api('POST', '/api/employees/coordonnees', { rows }); toast(`${r.updated} fiche(s) mise(s) à jour`); DIR = null; box.innerHTML = ''; } catch (e) { toast(e.message); }
   });
 }
+/** Mes demandes : toutes les demandes du salarié et leur état, au même endroit. */
+async function viewMesDemandes(v) {
+  const r = await api('GET', '/api/me/demandes');
+  const ST = { pending: ['warn', 'en attente'], to_justify: ['bad', 'à justifier'], approved: ['ok', 'acceptée'], informed: ['ok', 'ajouté'], refused: ['bad', 'refusée'], cancelled: ['', 'annulée'] };
+  const KIND = { conge: 'Absences', temps: 'Badgeage', correction: 'Badgeage', frais: 'Notes de frais', rib: 'Coordonnées bancaires', creneau: 'Planning' };
+  let tab = 'open';
+  const draw = () => {
+    const open = r.items.filter((x) => ['pending', 'to_justify'].includes(x.status));
+    const list = tab === 'open' ? open : r.items;
+    v.innerHTML = `<h1>Mes demandes</h1>
+      <p class="muted">Toutes vos demandes et leur état : absences, oublis de badgeage, badger plus tôt ou finir plus tard, notes de frais, RIB. Vous êtes prévenu(e) sur votre téléphone dès qu'une réponse arrive.</p>
+      <div class="row" style="gap:8px;margin-bottom:12px"><a class="btnlike small" href="#/conges">Demander une absence</a><a class="btnlike ghost small" href="#/temps">Signaler un oubli de badgeage</a><a class="btnlike ghost small" href="#/frais">Nouvelle note de frais</a></div>
+      ${r.to_do ? `<div class="alert medium" style="display:block"><strong>${r.to_do} retard(s) ou dépassement(s) à justifier</strong> : expliquez-les dans « Badger » pour que votre responsable puisse les valider.</div>` : ''}
+      <div class="tabs" style="margin:8px 0"><button type="button" class="btnlike small ${tab === 'open' ? '' : 'ghost'}" data-t="open">En cours (${open.length})</button><button type="button" class="btnlike small ${tab === 'all' ? '' : 'ghost'}" data-t="all">Toutes (${r.items.length})</button></div>
+      <div class="card">${list.length ? list.map((x) => `<div class="row" style="justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding:10px 0;flex-wrap:wrap">
+          <div style="min-width:0;flex:1"><small class="muted">${esc(KIND[x.kind] || '')}</small><div><strong>${esc(x.title)}</strong> ${esc(x.detail || '')}</div>
+            <small class="muted">demandé le ${fr(String(x.created_at).slice(0, 10))}</small>${x.note ? `<small style="display:block">Réponse : « ${esc(x.note)} »</small>` : ''}</div>
+          <div class="row" style="gap:6px"><span class="pill ${(ST[x.status] || ['', x.status])[0]}">${(ST[x.status] || ['', x.status])[1]}</span>
+            ${x.can_cancel ? `<button type="button" class="ghost small" data-cancel="${x.id}">Annuler</button>` : ''}<a class="btnlike ghost small" href="${x.link}">Voir</a></div></div>`).join('')
+    : `<p class="muted">${tab === 'open' ? 'Aucune demande en cours.' : 'Aucune demande sur les 12 derniers mois.'}</p>`}</div>`;
+    v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.t; draw(); }));
+    v.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('Annuler cette demande d\'absence ?')) return;
+      try { await api('POST', `/api/leaves/${b.dataset.cancel}/cancel`); toast('Demande annulée'); viewMesDemandes(v); } catch (e) { toast(e.message); }
+    }));
+  };
+  draw();
+}
 /** Contrôle des salaires de base : fiche ↔ dernier bulletin, salaires identiques, documents communs. */
 async function salaryPanel(box) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des derniers bulletins…</p></div>';
@@ -6525,6 +6555,7 @@ async function viewSettings(v) {
       <label>CP acquis par mois (jours ouvrables)<input type="number" name="cp_per_month" step="0.01" min="0" max="5" value="${c.cp_per_month}"></label>
     </div>
     <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
+    <label class="small"><input type="checkbox" name="rh_alerts" ${c.rh_alerts !== 0 ? 'checked' : ''} style="width:auto"> Alertes au responsable du salarié et au service RH : retard, arrivée non badgée 1 h après le début prévu, départ non badgé 1 h 30 après la fin prévue, départ tardif sans accord</label>
     <label class="small"><input type="checkbox" name="punch_reminders" ${c.punch_reminders !== 0 ? 'checked' : ''} style="width:auto"> Rappels de badgeage sur le téléphone des salariés : arrivée non badgée 15 min après le début prévu, départ non badgé 30 min après la fin prévue, retard à justifier en fin de journée (jamais pendant un congé ou un arrêt)</label>
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Sans heures sup autorisées : en mode « validation », le salarié ne peut pas badger avant son planning sans votre accord, doit demander pour finir plus tard, et reçoit un rappel « allez vous reposer » à l'heure de fin. Dans tous les modes, il est prévenu quand il atteint ses heures de la semaine. Un retard doit toujours être justifié. Attention : des heures réellement travaillées à la demande ou avec l'accord, même tacite, de l'employeur restent dues.</p></div>

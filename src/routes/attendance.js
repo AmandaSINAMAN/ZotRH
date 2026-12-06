@@ -59,6 +59,9 @@ function register(app, ctx) {
       out.late = { minutes: info.late, request_id: Number(r.lastInsertRowid), planned: info.shift?.start_time };
       const n = monthLates(emp.id, date);
       out.late.count_month = n;
+      if (rhAlerts(c.id) && n < c.late_warning_threshold) {
+        push?.toRh(c.id, emp.id, { title: 'Retard', body: `${emp.first_name} ${emp.last_name} : arrivée ${T.toHHMM(T.localMinutes(punch.ts))}${info.shift?.start_time ? ` (prévu ${info.shift.start_time})` : ''}, ${info.late} min de retard`, url: '/#/temps-salaries', tag: 'badgeage' });
+      }
       if (n >= c.late_warning_threshold) {
         if (n === c.late_warning_threshold) push?.toRh(c.id, emp.id, { title: 'Retards répétés', body: `${emp.first_name} ${emp.last_name} : ${n}e retard ce mois-ci`, url: '/#/ecarts', tag: 'badgeage' });
         out.late.warning = `Attention : c'est votre ${n}e retard ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre ou d'une sanction prévue au règlement intérieur.`;
@@ -69,6 +72,7 @@ function register(app, ctx) {
       const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
         VALUES (?,?,?,'OVERRUN',?,'to_justify',?)`, c.id, emp.id, date, info.overrun, punch.id);
       out.overrun = { minutes: info.overrun, request_id: Number(r.lastInsertRowid) };
+      if (rhAlerts(c.id)) push?.toRh(c.id, emp.id, { title: 'Départ après l\'heure prévue', body: `${emp.first_name} ${emp.last_name} : départ ${T.toHHMM(T.localMinutes(punch.ts))}, ${info.overrun} min après la fin prévue, sans accord`, url: '/#/temps-salaries', tag: 'badgeage' });
     }
     return out;
   }
@@ -649,11 +653,12 @@ function register(app, ctx) {
   // ---------- Rappels de badgeage (notification sur le téléphone du salarié) ----------
   // Oubli d'arrivée (15 min après le début prévu), oubli de départ (30 min après la fin prévue), retard ou dépassement
   // encore à justifier (en fin de journée). Jamais pendant un congé ou un arrêt, une seule fois par jour et par type.
+  const rhAlerts = (companyId) => q.get('SELECT rh_alerts FROM companies WHERE id = ?', companyId)?.rh_alerts !== 0;
   const once = (empId, date, kind) => q.run('INSERT OR IGNORE INTO time_reminders (employee_id, date, kind) VALUES (?,?,?)', empId, date, kind).changes > 0;
   function reminders(now = clock()) {
     if (!push) return [];
     const date = R.localDate(now), nowMin = T.localMinutes(now), sent = [];
-    for (const c0 of q.all('SELECT * FROM companies WHERE punch_reminders = 1')) {
+    for (const c0 of q.all('SELECT * FROM companies WHERE punch_reminders = 1 OR rh_alerts = 1')) {
       const emps = q.all(`SELECT e.* FROM employees e WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0
         AND EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.id UNION SELECT 1 FROM memberships m WHERE m.employee_id = e.id)`, c0.id);
       for (const e of emps) {
@@ -661,7 +666,9 @@ function register(app, ctx) {
         if (absencesOf(e.id, date, date).length) continue;
         const sh = publishedShifts(e.id, date).filter((s) => T.toMin(s.end_time) > T.toMin(s.start_time));
         const today = punchesBetween(e.id, date, date);
-        const send = (kind, title, body) => { if (once(e.id, date, kind)) { push.toEmployee(e.id, { title, body, url: '/#/badger', tag: 'badgeage' }); sent.push({ employee_id: e.id, kind }); } };
+        const toRh = (kind, title, body) => { if (c0.rh_alerts !== 0 && once(e.id, date, kind)) { push.toRh(c0.id, e.id, { title, body, url: '/#/temps-salaries', tag: 'badgeage' }); sent.push({ employee_id: e.id, kind }); } };
+        const name = `${e.first_name} ${e.last_name}`;
+        const send = (kind, title, body) => { if (c0.punch_reminders !== 0 && once(e.id, date, kind)) { push.toEmployee(e.id, { title, body, url: '/#/badger', tag: 'badgeage' }); sent.push({ employee_id: e.id, kind }); } };
         if (!sh.length) {
           // Pas de planning publié ce jour-là : arrivée badgée sans départ en soirée, rappel quand même
           const last = today[today.length - 1];
@@ -675,9 +682,15 @@ function register(app, ctx) {
           if (!today.some((p) => p.type === 'in') && nowMin >= start + wait && nowMin < Math.min(end, start + 240)) {
             send('in_missing', 'Badgeage d\'arrivée manquant', `Votre planning commençait à ${sh[0].start_time} : pensez à badger votre arrivée. Si vous êtes absent(e), prévenez votre responsable.`);
           }
+          if (!today.some((p) => p.type === 'in') && nowMin >= start + 60 && nowMin < Math.min(end, start + 300)) {
+            toRh('rh_in_missing', 'Arrivée non badgée', `${name} devait commencer à ${sh[0].start_time} et n'a pas badgé (ni absence déclarée).`);
+          }
           const last = today[today.length - 1];
           if (last && last.type === 'in' && nowMin >= end + 30 && nowMin < end + 360) {
             send('out_missing', 'Badgeage de départ manquant', `Votre journée devait finir à ${T.toHHMM(end)} : pensez à badger votre départ. En cas d'oubli, demandez la correction dans « Mon temps ».`);
+          }
+          if (last && last.type === 'in' && nowMin >= end + 90 && nowMin < end + 360) {
+            toRh('rh_out_missing', 'Départ non badgé', `${name} devait finir à ${T.toHHMM(end)} et n'a pas badgé son départ.`);
           }
         }
         if (nowMin >= 17 * 60) {
