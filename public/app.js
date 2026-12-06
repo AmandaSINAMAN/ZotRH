@@ -4946,6 +4946,7 @@ async function viewEmployees(v) {
   const [emps, sites] = await Promise.all([api('GET', '/api/employees'), api('GET', '/api/sites')]);
   const pay = admin ? new Map((await api('GET', '/api/remunerations').catch(() => [])).map((r) => [r.employee_id, r])) : new Map();
   const perso = admin ? await api('GET', '/api/employees-perso').catch(() => ({})) : {};
+  const ibanAsk = admin ? new Set((await api('GET', '/api/banque/demandes').catch(() => [])).map((r) => r.employee_id)) : new Set();
   const acc = (e) => (!e.active ? 'sorti' : e.has_account ? 'compte' : e.invited ? 'invite' : 'non_invite');
   const isOld = (e) => !e.active || Boolean(e.exit_date && e.exit_date < today());
   const cur = emps.filter((e) => !isOld(e)), old = emps.filter(isOld);
@@ -4980,7 +4981,7 @@ async function viewEmployees(v) {
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
-        <td>${e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
+        <td>${ibanAsk.has(e.id) ? `${e.has_iban ? `${esc(e.iban_masked)} ` : ''}<a href="#" class="pill info" style="text-decoration:none" data-gobank="1" title="Le salarié a saisi son RIB : à valider en haut de la page">nouveau RIB à valider</a>` : e.has_iban ? esc(e.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
 </tr>`).join('')}</tbody>
     </table></div>${admin ? '<p class="notice">Net estimé : mois complet sans heures supplémentaires ni absence, calculé par le moteur officiel de l\'Urssaf avec le taux de prélèvement à la source de la fiche. Le net réel du mois figure sur le bulletin.</p>' : ''}</div>
     <div class="card" id="oldcard" hidden><p class="small muted">Salariés sortis des effectifs : leur dossier, leurs documents et leurs bulletins restent consultables (conservation légale). Ils ne comptent plus dans les alertes, le planning ni la paie du mois.</p>
@@ -5011,6 +5012,7 @@ async function viewEmployees(v) {
   if (admin) dupPanel($('#dupbox'), () => router());
   if (admin) namesPanel($('#nombox'));
   if (admin) bankRequestsBox($('#bankbox'));
+  v.querySelectorAll('[data-gobank]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); $('#bankbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   $('#dosbtn').addEventListener('click', () => {
     const box = $('#impbox');
     box.innerHTML = '<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Importer des dossiers</h2><button type="button" class="ghost small" id="dosx">Fermer</button></div><div id="dospanel"></div></div>';
@@ -6445,7 +6447,8 @@ function paieDetail(v, period, r) {
 
 // ---------------- Virements ----------------
 async function viewPayroll(v, period = today().slice(0, 7)) {
-  const [rows, ck] = await Promise.all([api('GET', `/api/payroll/${period}`), api('GET', `/api/payroll/${period}/controle`)]);
+  const [rows, ck, asks] = await Promise.all([api('GET', `/api/payroll/${period}`), api('GET', `/api/payroll/${period}/controle`), api('GET', '/api/banque/demandes').catch(() => [])]);
+  const ibanAsk = new Set(asks.map((r) => r.employee_id));
   const total = rows.reduce((s, r) => s + (r.net_cents || 0), 0);
   const dl = ck.dual, rq = dl.request;
   const approvedOk = !dl.enabled || (rq && rq.status === 'approved' && !rq.stale);
@@ -6473,14 +6476,14 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
     ${ck.variations.map((x) => `<div class="alert medium">${esc(x.name)} : net de ${euros(x.now)} contre ${euros(x.before)} le mois précédent. Écart important à vérifier.</div>`).join('')}
     ${ck.mismatches.map((x) => `<div class="alert medium">${esc(x.name)} : ${euros(x.virement)} au virement mais ${euros(x.bulletin)} sur le bulletin validé.</div>`).join('')}
     ${!ck.warnings && !blocked && ck.count ? '<p class="alert info small">Aucun point signalé.</p>' : ''}</div>`;
-  v.innerHTML = `<h1>Virement des salaires</h1>
+  v.innerHTML = `<h1>Virement des salaires</h1><div id="bankbox"></div>
     <div class="card"><p class="muted small">Vérifiez le <strong>net à payer</strong> de chaque bulletin (repris automatiquement, modifiable), puis générez l'ordre de virement groupé SEPA à importer dans votre banque. Un seul fichier, un seul dépôt, tous les salaires partent ensemble.</p>
       <div class="row"><label style="margin:0">Mois de paie<input type="month" id="per" value="${period}"></label>
         <button type="button" id="prep" class="secondary">Reprendre les nets des bulletins</button></div>
       <p class="small muted">Les montants se remplissent tout seuls quand vous validez les bulletins ZotRH (Paie › Bulletins) ou quand vous déposez le PDF de votre gestionnaire (Coffre-fort › « Déposer les bulletins du mois »). Le bouton relit les bulletins du mois si besoin. Vérifiez toujours le total avant de payer.</p></div>
     <div class="card"><form id="pf"><div class="table-wrap"><table>
       <thead><tr><th>Salarié</th><th>IBAN</th><th class="num">Net à payer (€)</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr><td>${pn(r)}</td><td>${r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
+      <tbody>${rows.map((r) => `<tr><td>${pn(r)}</td><td>${ibanAsk.has(r.employee_id) ? `${r.has_iban ? `${esc(r.iban_masked)} ` : ''}<a href="#" class="pill info" style="text-decoration:none" data-gobank="1">nouveau RIB à valider</a>` : r.has_iban ? esc(r.iban_masked) : '<span class="pill warn">manquant</span>'}</td>
         <td class="num"><input name="n${r.employee_id}" inputmode="decimal" style="max-width:140px;text-align:right" value="${r.net_cents != null ? (r.net_cents / 100).toFixed(2).replace('.', ',') : ''}"></td></tr>`).join('')}</tbody>
       <tfoot><tr><th colspan="2">Total enregistré</th><th class="num">${euros(total)}</th></tr></tfoot>
     </table></div><button type="submit">Enregistrer les montants</button></form></div>
@@ -6495,6 +6498,8 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
       <label style="margin:0">Date d'exécution souhaitée<input type="date" name="executionDate" required value="${today()}"></label>${pass}
       <button type="submit" ${total && !blocked ? '' : 'disabled'}>Télécharger le fichier SEPA</button></form>
       <p class="notice">Le fichier (format pain.001, catégorie « salaires ») s'importe dans l'espace « virements groupés » de votre banque. Vérifiez le total avant de valider dans la banque.</p></div>`;
+  bankRequestsBox($('#bankbox'));
+  v.querySelectorAll('[data-gobank]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); $('#bankbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   $('#per').addEventListener('change', (e) => viewPayroll(v, e.target.value));
   if ($('#dtog')) onSubmit($('#dtog'), async (d) => { await api('PUT', '/api/payroll-dual', d); toast(d.enabled ? 'Double validation activée' : 'Double validation désactivée'); viewPayroll(v, period); });
   if ($('#dreq')) onSubmit($('#dreq'), async (d) => { await api('POST', `/api/payroll/${period}/approval`, d); toast('Demande envoyée aux autres administrateurs'); viewPayroll(v, period); });

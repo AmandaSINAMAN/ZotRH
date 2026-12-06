@@ -58,6 +58,7 @@ th { color: var(--marron); font-weight: 600; font-size: .82rem; text-transform: 
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .8rem; background: var(--low); }
 .pill.ok { color: var(--ok); background: var(--foret-soft); } .pill.warn { color: var(--warn); background: var(--marron-soft); } .pill.bad { color: var(--danger); background: var(--bordeaux-soft); }
+.pill.info { color: var(--bleu); background: var(--bleu-soft); }
 .alert { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; border-left: 4px solid; }
 .alert.high { background: var(--high); border-color: var(--danger); }
 .alert.medium { background: var(--medium); border-color: var(--warn); }
