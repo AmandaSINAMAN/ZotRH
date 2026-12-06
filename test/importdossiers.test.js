@@ -209,4 +209,12 @@ test('import : fautes de frappe dans les noms tolérées ; rangement automatique
   assert.equal(db.prepare('SELECT last_name FROM employees WHERE id = ?').get(nf.data.employee_id).last_name, 'NOUVELLA');
   assert.equal((await call('GET', '/api/documents/rangements-douteux')).data.length, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 2);
+  // Sigles de documents (DPAE, RIB, CDD…) et prénoms supplémentaires : pas pris pour un nom de famille
+  await up(await pdf(['Dpae w']), 'x/Rosaline DPAE.pdf', `&employee_id=${A.id}`);
+  await up(await pdf(['Rib w']), 'x/Rosaline RIB.pdf', `&employee_id=${A.id}`);
+  await up(await pdf(['Etat civil w']), 'x/Rosaline ZORBANE HELENE LYDIE.pdf', `&employee_id=${A.id}`);
+  await up(await pdf(['Contrat w']), 'x/Rosaline CDD ZORBANE.pdf', `&employee_id=${A.id}`);
+  const d2 = (await call('GET', '/api/documents/rangements-douteux')).data;
+  assert.equal(d2.length, 2, JSON.stringify(d2));
+  assert.deepEqual([...new Set(d2.map((x) => `${x.other_first} ${x.other_last}`))], ['Rosaline ZORBANE']);
 });

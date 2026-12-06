@@ -408,7 +408,7 @@ function register(app, ctx) {
     return 'application/octet-stream';
   }
   // Mots des dossiers de classement (jamais un nom de personne)
-  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations elements element variables variable arret arrets maladie maladies certificat certificats conge conges absence absences note notes frais fiche fiches poste postes reglement interieur signe signes accident travail medecine nord sud est ouest centre siege agence antenne site sites equipe equipes service services pole poles direction comptabilite factures facture courrier courriers recrutement recrutements candidature candidatures candidat candidats embauche embauches entreprise societe association administration gerance gerant juridique'.split(' '));
+  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations elements element variables variable arret arrets maladie maladies certificat certificats conge conges absence absences note notes frais fiche fiches poste postes reglement interieur signe signes accident travail medecine nord sud est ouest centre siege agence antenne site sites equipe equipes service services pole poles direction comptabilite factures facture courrier courriers recrutement recrutements candidature candidatures candidat candidats embauche embauches entreprise societe association administration gerance gerant juridique dpae rib stc cdd cdi ctt cui pec solde tout compte emploi france cni carte vitale passeport titre sejour permis justificatif justificatifs domicile urssaf cpam dsn ijss lettre demission licenciement rupture conventionnelle avertissement promesse registre badge planning horaires prevoyance dispense affiliation apprentissage alternance professionnalisation copie original signee final finale version scanne recto verso'.split(' '));
   /** Dossier qui ne nomme qu'un type de document, un site ou l'entreprise (« Eléments variables », « DISCIPLINA SUD ») : jamais une personne. */
   const genericDir = (d, companyKey) => { const w = key(d).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return !w.length || w.every((x) => GENERIC.has(x) || x === companyKey || x.length < 2); };
   /** Dossier du chemin qui ressemble à « Prénom NOM » : 2 à 4 mots, sans chiffre, pas un dossier de classement. */
@@ -575,8 +575,19 @@ function register(app, ctx) {
           // Autre nom écrit en majuscules à côté du prénom (« Marion AUTRENOM »)
           const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x));
           if (caps.length) {
+            // Nom de famille = premier mot en majuscules (les suivants sont souvent des prénoms : « LAURET HELENE LYDIE »),
+            // en gardant les particules (« DE LA ROSA »).
+            const PART = new Set(['DE', 'DA', 'DU', 'DES', 'DOS', 'LA', 'LE', 'VAN', 'VON', 'DI', 'MC']);
+            const raw = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{1,}\b/g) || []).map((x) => norm(x).toUpperCase());
+            let i = raw.indexOf(caps[0].toUpperCase()); const lastW = [];
+            while (i > 0 && PART.has(raw[i - 1])) i--;
+            for (; i < raw.length && (PART.has(raw[i]) || !lastW.some((x) => !PART.has(x))); i++) lastW.push(raw[i]);
+            const otherLast = lastW.join(' ');
             const firstAsWritten = String(seg).split(/\s+/).filter((x) => f.includes(norm(x))).join(' ') || owner.first_name;
-            hit = { why: `« ${seg.trim()} » porte le prénom de ${empName(owner)} mais un autre nom (${caps.join(' ')})`, other_first: capFirst(firstAsWritten), other_last: caps.join(' ') };
+            const same = emps.find((e) => e.id !== owner.id && norm(e.last_name) === norm(otherLast) && norm(e.first_name).split(' ')[0] === norm(firstAsWritten).split(' ')[0]);
+            hit = same
+              ? { suggest_id: same.id, suggest: empName(same), why: `« ${seg.trim()} » désigne ${empName(same)}` }
+              : { why: `« ${seg.trim()} » porte le prénom de ${empName(owner)} mais un autre nom (${otherLast})`, other_first: capFirst(firstAsWritten), other_last: otherLast };
             break;
           }
         }

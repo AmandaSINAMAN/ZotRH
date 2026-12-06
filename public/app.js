@@ -4956,14 +4956,14 @@ async function placePanel(box) {
       // Personnes nommées dans les titres ou dossiers mais sans fiche : création de la fiche et rangement en un clic
       const g = new Map();
       for (const d of list.filter((x) => !x.suggest_id && x.other_last)) {
-        const k = `${d.other_first} ${d.other_last}`;
+        const k = `${d.other_first} ${d.other_last}`.toLowerCase();
         if (!g.has(k)) g.set(k, { first: d.other_first, last: d.other_last, ids: [] });
         g.get(k).ids.push(d.id);
       }
       PLACE_NEW = [...g.values()];
-      return PLACE_NEW.map((x, i) => `<div class="card" style="margin:8px 0;padding:12px"><strong>${esc(x.first)} ${esc(x.last)}</strong> <span class="small muted">n'a pas de fiche · ${x.ids.length} document(s) à son nom</span>
+      return PLACE_NEW.map((x, i) => `<div class="card" style="margin:8px 0;padding:12px"><strong>${esc(x.first)} ${esc(x.last)}</strong> <span class="small muted">n'a pas de fiche · ${x.ids.length === 1 ? '1 document' : `${x.ids.length} documents`} à son nom</span>
         <div class="row small" style="gap:6px;margin-top:6px;flex-wrap:wrap"><select data-pnst="${i}" style="width:auto"><option value="actuel">Salarié(e) en poste</option><option value="ancien">Ancien(ne) salarié(e)</option><option value="stagiaire_fini">Stagiaire (stage terminé)</option><option value="stagiaire">Stagiaire (en cours)</option></select>
-        <button type="button" class="small" data-pnew="${i}">Créer sa fiche et y ranger ses ${x.ids.length} document(s)</button><span class="muted">la date d'entrée est reprise du plus ancien bulletin : vérifiez-la ensuite sur la fiche</span></div></div>`).join('');
+        <button type="button" class="small" data-pnew="${i}">${x.ids.length === 1 ? 'Créer sa fiche et y ranger son document' : `Créer sa fiche et y ranger ses ${x.ids.length} documents`}</button><span class="muted">la date d'entrée est reprise du plus ancien bulletin : vérifiez-la ensuite sur la fiche</span></div></div>`).join('');
     })()}
     ${list.map((d) => `<div class="row small" data-prow="${d.id}" style="gap:6px;margin:6px 0;flex-wrap:wrap;align-items:center">
       <a href="#" data-pv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><span class="muted">chez <strong>${esc(d.employee)}</strong> · ${esc(d.why)}</span>
