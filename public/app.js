@@ -4786,20 +4786,39 @@ async function dupPanel(box, reload) {
 async function bogusPanel(box) {
   const list = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
   if (!list.length) { box.innerHTML = ''; return; }
+  const emps = (await api('GET', '/api/employees').catch(() => [])).filter((e) => !list.some((b) => b.id === e.id));
+  const opts = `<option value="">— salarié —</option>${emps.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('')}`;
   box.innerHTML = `<div class="alert medium" style="display:block;margin-bottom:12px"><strong>${list.length} fiche(s) qui ne sont pas des personnes</strong>
-    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le bon salarié (nom dans le titre, sinon nom ou matricule écrit dans le document), puis supprime la fiche.</p>
-    ${list.map((e) => `<div class="row" style="margin-top:6px"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
-      <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">Redistribuer les documents et supprimer la fiche</button></div>`).join('')}<div id="bogres"></div></div>`;
+    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le bon salarié (nom dans le titre, sinon nom ou matricule écrit dans le document), puis supprime la fiche. Les documents où aucun nom n'est trouvé sont listés : ouvrez-les et choisissez le salarié.</p>
+    ${list.map((e) => `<div style="margin-top:8px"><div class="row"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
+      <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Redistribuer les documents et supprimer la fiche' : 'Supprimer la fiche'}</button></div>
+      ${e.documents.length ? `<details ${e.docs <= 15 ? 'open' : ''} style="margin-top:6px"><summary class="small">Voir les documents</summary>${e.documents.map((d) => `<div class="row small" style="gap:6px;margin:4px 0;flex-wrap:wrap">
+        <a href="#" data-bogv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><select data-bogsel="${d.id}" style="width:auto">${opts}</select><button type="button" class="ghost small" data-bogmv="${d.id}" data-f="${e.id}">Déplacer</button></div>`).join('')}</details>` : ''}</div>`).join('')}
+    <div id="bogres"></div></div>`;
+  const redo = async (id) => {
+    const r = await api('POST', `/api/employees/${id}/redistribuer`);
+    let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
+    if (r.deleted) msg += ' Fiche supprimée.';
+    else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu : choisissez le salarié pour chacun ci-dessous.`;
+    toast(msg); return r;
+  };
+  box.querySelectorAll('[data-bogv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.bogv}/file`, a.dataset.t); }));
   box.querySelectorAll('[data-bog]').forEach((b) => b.addEventListener('click', async () => {
     if (!confirm(`Remettre les documents de « ${b.dataset.n} » sur les bons salariés, puis supprimer cette fiche ?`)) return;
+    b.disabled = true;
+    try { await redo(b.dataset.bog); } catch (x) { toast(x.message); }
+    await router();
+  }));
+  box.querySelectorAll('[data-bogmv]').forEach((b) => b.addEventListener('click', async () => {
+    const emp = box.querySelector(`[data-bogsel="${b.dataset.bogmv}"]`).value;
+    if (!emp) return toast('Choisissez le salarié');
     try {
-      const r = await api('POST', `/api/employees/${b.dataset.bog}/redistribuer`);
-      let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
-      if (r.deleted) msg += ' Fiche supprimée.';
-      else if (r.left.length) msg += ` ${r.left.length} document(s) sans nom reconnu restent sur la fiche : ouvrez-la pour les déplacer (coffre-fort › Changer de salarié), puis recommencez.`;
-      toast(msg); await router();
-      const res = $('#bogres'); if (res) res.innerHTML = `<p class="small">${esc(msg)}</p>${r.left.length ? `<ul class="small">${r.left.slice(0, 15).map((d) => `<li>${esc(d.title)}</li>`).join('')}</ul>` : ''}`;
+      await api('PUT', `/api/documents/${b.dataset.bogmv}/salarie`, { employee_id: Number(emp) });
+      toast('Document déplacé');
+      const left = (await api('GET', '/api/employees/fiches-suspectes')).find((x) => String(x.id) === b.dataset.f);
+      if (left && !left.docs) await redo(b.dataset.f); // plus aucun document : fiche supprimée
     } catch (x) { toast(x.message); }
+    await router();
   }));
 }
 async function namesPanel(box) {

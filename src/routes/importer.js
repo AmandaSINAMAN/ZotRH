@@ -1019,7 +1019,7 @@ function register(app, ctx) {
   const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };
   app.get('/api/employees/fiches-suspectes', auth, role('admin'), (req, res) => {
     res.json(q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id).filter(bogus)
-      .map((e) => ({ id: e.id, name: `${e.first_name} ${e.last_name}`, docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?', e.id).n })));
+      .map((e) => { const list = q.all('SELECT id, title FROM documents WHERE employee_id = ? ORDER BY title', e.id); return { id: e.id, name: `${e.first_name} ${e.last_name}`, docs: list.length, documents: list }; }));
   });
   /** Remet chaque document de la fausse fiche sur le bon salarié : d'après son titre, sinon d'après le nom
    *  (ou le matricule) écrit dans le document. La fiche est supprimée quand elle n'a plus rien. */
