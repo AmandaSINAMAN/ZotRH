@@ -272,6 +272,23 @@ test('badgeage : rappels au salarié, journée en cours, congé sur un jour plan
   assert.equal(d2.status, 'absence'); assert.equal(d2.diff_minutes, null); assert.equal(d2.planned_minutes, 0); assert.equal(d2.absence_minutes, 240);
   now = new Date('2027-03-02T04:30:00Z');
   assert.equal((await tick()).length, 0);
+  // Mercredi sans planning : arrivée badgée, pas de départ à 19 h → rappel quand même
+  await a('POST', '/api/punches/correction', { employee_id: lea.id, type: 'in', ts: '2027-03-03T09:00:00+04:00', note: 'Arrivée badgée' });
+  now = new Date('2027-03-03T15:10:00Z'); // 19:10 à La Réunion
+  assert.deepEqual((await tick()).map((x) => x.kind), ['out_missing']);
+  // Le salarié demande la correction de son oubli ; le responsable l'accepte : le départ est ajouté
+  now = new Date('2027-03-04T05:00:00Z');
+  assert.ok((await l('POST', '/api/punch-fix', { date: '2027-03-03', type: 'out', time: '17:00', reason: '' })).error, 'motif obligatoire');
+  assert.ok((await l('POST', '/api/punch-fix', { date: '2027-03-09', type: 'out', time: '17:00', reason: 'futur' })).error, 'pas dans le futur');
+  const fx = await l('POST', '/api/punch-fix', { date: '2027-03-03', type: 'out', time: '17:00', reason: 'Téléphone déchargé' });
+  assert.ok(fx.id);
+  assert.equal((await a('GET', '/api/time-requests/count')).pending, 1);
+  const pend = await a('GET', '/api/punch-fix?status=pending');
+  assert.equal(pend.length, 1); assert.equal(pend[0].label, 'Départ oublié');
+  assert.ok((await l('POST', `/api/punch-fix/${fx.id}/decide`, { status: 'approved' })).error, 'le salarié ne valide pas lui-même');
+  assert.equal((await a('POST', `/api/punch-fix/${fx.id}/decide`, { status: 'approved' })).ok, true);
+  assert.equal((await a('GET', `/api/timesheet?employee_id=${lea.id}&from=2027-03-03&to=2027-03-03`)).anomalies.length, 0);
+  assert.equal((await l('GET', '/api/punch-fix'))[0].status, 'approved');
 });
 
 test('matériel : le salarié demande sa fiche de remise et la signe dans son coffre-fort', async (t) => {

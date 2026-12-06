@@ -153,7 +153,57 @@ function register(app, ctx) {
   });
 
   app.get('/api/time-requests/count', auth, role('admin', 'manager'), (req, res) => {
-    res.json({ pending: q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", req.user.company_id).n });
+    res.json({ pending: q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", req.user.company_id).n
+      + q.get("SELECT COUNT(*) AS n FROM punch_fix_requests WHERE company_id = ? AND status = 'pending'", req.user.company_id).n });
+  });
+
+  // ---------- Oubli de badgeage : le salarié demande la correction, le responsable l'accepte ----------
+  db.exec(`CREATE TABLE IF NOT EXISTS punch_fix_requests (
+    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    type TEXT NOT NULL CHECK (type IN ('in','out')), ts TEXT NOT NULL, reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','refused')),
+    punch_id INTEGER, decided_by INTEGER, decided_at TEXT, decision_note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  const FIX_LABEL = { in: 'Arrivée oubliée', out: 'Départ oublié' };
+  app.post('/api/punch-fix', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad('Aucun salarié associé à ce compte');
+    const b = req.body || {};
+    if (!['in', 'out'].includes(b.type)) throw bad('Indiquez s\'il s\'agit de l\'arrivée ou du départ');
+    if (!isDate(b.date) || !/^\d{2}:\d{2}$/.test(b.time || '')) throw bad('Jour ou heure invalide');
+    const ts = new Date(`${b.date}T${b.time}:00+04:00`);
+    if (Number.isNaN(ts.getTime()) || ts > clock()) throw bad('L\'heure indiquée est dans le futur');
+    if (b.date < R.addDays(R.localDate(clock()), -62)) throw bad('Oubli trop ancien : voyez directement avec le service RH');
+    const reason = String(b.reason || '').trim();
+    if (reason.length < 3) throw bad('Indiquez rapidement ce qui s\'est passé');
+    q.run("DELETE FROM punch_fix_requests WHERE employee_id = ? AND status = 'pending' AND type = ? AND substr(ts, 1, 10) = substr(?, 1, 10)", req.user.employee_id, b.type, ts.toISOString());
+    const r = q.run('INSERT INTO punch_fix_requests (company_id, employee_id, type, ts, reason) VALUES (?,?,?,?,?)', req.user.company_id, req.user.employee_id, b.type, ts.toISOString(), reason.slice(0, 300));
+    const e = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id);
+    push?.toRh?.(req.user.company_id, req.user.employee_id, { title: 'Oubli de badgeage à corriger', body: `${e.first_name} ${e.last_name} : ${FIX_LABEL[b.type].toLowerCase()} le ${b.date.split('-').reverse().join('/')} à ${b.time}`, url: '/#/temps-salaries', tag: 'badgeage' });
+    audit(req, 'punch_fix.request', { id: Number(r.lastInsertRowid), type: b.type, ts: ts.toISOString() });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+  app.get('/api/punch-fix', auth, (req, res) => {
+    const mine = req.user.role === 'employee' || req.query.mine;
+    if (mine && !req.user.employee_id) return res.json([]);
+    const rows = q.all(`SELECT f.*, e.first_name, e.last_name FROM punch_fix_requests f JOIN employees e ON e.id = f.employee_id
+      WHERE f.company_id = ? ${mine ? 'AND f.employee_id = ?' : ''} ${req.query.status ? 'AND f.status = ?' : ''} ORDER BY f.ts DESC LIMIT 200`,
+    req.user.company_id, ...(mine ? [req.user.employee_id] : []), ...(req.query.status ? [String(req.query.status)] : []));
+    res.json(rows.map((r) => ({ ...r, label: FIX_LABEL[r.type] })));
+  });
+  app.post('/api/punch-fix/:id/decide', auth, role('admin', 'manager'), (req, res) => {
+    const { status, note } = req.body || {};
+    if (!['approved', 'refused'].includes(status)) throw bad('Décision inconnue');
+    const f = q.get("SELECT * FROM punch_fix_requests WHERE id = ? AND company_id = ? AND status = 'pending'", Number(req.params.id), req.user.company_id);
+    if (!f) throw new HttpError(404, 'Demande introuvable ou déjà traitée');
+    let punchId = null;
+    if (status === 'approved') {
+      punchId = Number(q.run(`INSERT INTO punches (company_id, employee_id, type, ts, in_zone, source, note, created_by) VALUES (?,?,?,?,1,'correction',?,?)`,
+        f.company_id, f.employee_id, f.type, f.ts, `Oubli signalé par le salarié : ${f.reason}`.slice(0, 300), req.user.id).lastInsertRowid);
+    }
+    q.run("UPDATE punch_fix_requests SET status = ?, punch_id = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ? WHERE id = ?",
+      status, punchId, req.user.id, note ? String(note).slice(0, 300) : null, f.id);
+    push?.toEmployee(f.employee_id, { title: status === 'approved' ? 'Badgeage corrigé' : 'Correction de badgeage refusée', body: status === 'approved' ? `${FIX_LABEL[f.type]} ajouté à vos heures.` : (note ? String(note).slice(0, 120) : 'Voyez avec votre responsable.'), url: '/#/temps', tag: 'badgeage' });
+    audit(req, 'punch_fix.decide', { id: f.id, status });
+    res.json({ ok: true });
   });
 
   // ---------- Prévu / réalisé ----------
@@ -212,6 +262,7 @@ function register(app, ctx) {
     return {
       employee: { id: emp.id, first_name: emp.first_name, last_name: emp.last_name, site_id: emp.site_id, weekly_hours: emp.weekly_hours },
       days,
+      draft_shifts: q.get('SELECT COUNT(*) AS n FROM shifts WHERE employee_id = ? AND published = 0 AND date BETWEEN ? AND ?', emp.id, from, to).n,
       planned_minutes: days.reduce((s, d) => s + d.planned_minutes, 0),
       actual_minutes: days.reduce((s, d) => s + d.actual_minutes, 0),
       absence_minutes: days.reduce((s, d) => s + d.absence_minutes, 0),
@@ -611,6 +662,13 @@ function register(app, ctx) {
         const sh = publishedShifts(e.id, date).filter((s) => T.toMin(s.end_time) > T.toMin(s.start_time));
         const today = punchesBetween(e.id, date, date);
         const send = (kind, title, body) => { if (once(e.id, date, kind)) { push.toEmployee(e.id, { title, body, url: '/#/badger', tag: 'badgeage' }); sent.push({ employee_id: e.id, kind }); } };
+        if (!sh.length) {
+          // Pas de planning publié ce jour-là : arrivée badgée sans départ en soirée, rappel quand même
+          const last = today[today.length - 1];
+          if (last && last.type === 'in' && nowMin >= 19 * 60 && nowMin < 23 * 60) {
+            send('out_missing', 'Badgeage de départ manquant', 'Vous avez badgé votre arrivée mais pas votre départ aujourd\'hui. En cas d\'oubli, demandez la correction dans « Mon temps ».');
+          }
+        }
         if (sh.length) {
           const start = T.toMin(sh[0].start_time), end = Math.max(...sh.map((s) => T.toMin(s.end_time)));
           const wait = Math.max(15, c.punch_tolerance_min || 0);
@@ -619,7 +677,7 @@ function register(app, ctx) {
           }
           const last = today[today.length - 1];
           if (last && last.type === 'in' && nowMin >= end + 30 && nowMin < end + 360) {
-            send('out_missing', 'Badgeage de départ manquant', `Votre journée devait finir à ${T.toHHMM(end)} : pensez à badger votre départ. En cas d'oubli, demandez une correction à votre responsable.`);
+            send('out_missing', 'Badgeage de départ manquant', `Votre journée devait finir à ${T.toHHMM(end)} : pensez à badger votre départ. En cas d'oubli, demandez la correction dans « Mon temps ».`);
           }
         }
         if (nowMin >= 17 * 60) {

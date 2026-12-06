@@ -1236,6 +1236,7 @@ async function viewPlanning(v) {
         <button class="ghost small" id="copy" title="Copier les créneaux de la semaine précédente">Copier sem. préc.</button>
         <button class="ghost small" id="ptypebtn">Semaines types</button>
         <button id="pub" class="small" ${data.unpublished ? '' : 'disabled'}>${data.unpublished ? `Publier (${data.unpublished})` : 'Tout est publié'}</button></div></div>
+    ${data.unpublished ? `<div class="alert medium" style="display:block"><strong>${data.unpublished} créneau(x) en brouillon</strong> : les salariés ne les voient pas, ils ne comptent pas dans le prévu / réalisé et ne déclenchent pas les rappels de badgeage. Cliquez sur <strong>Publier</strong> pour les envoyer.</div>` : ''}
     ${violations.length ? `<details class="card plan-check ${nbErr ? 'err' : ''}"><summary>Code du travail : <strong>${nbErr} blocage(s)</strong>, ${violations.length - nbErr} point(s) d'attention <small class="muted">(détails)</small></summary>
       ${violations.map((x) => `<div class="alert ${LEVEL[x.level]}">${esc(x.message)}<small>${esc(x.who)}</small></div>`).join('')}</details>` : ''}
     <div id="tplreq"></div><div id="shf"></div><div id="ptypes" hidden></div>
@@ -1401,7 +1402,7 @@ function shiftForm(v, data, sites, s) {
     d = placeData(d);
     d.employee_id = Number(d.employee_id); d.site_id = d.site_id ? Number(d.site_id) : null;
     await api(s.id ? 'PUT' : 'POST', s.id ? `/api/shifts/${s.id}` : '/api/shifts', d);
-    toast('Créneau enregistré (brouillon)'); viewPlanning(v);
+    toast('Créneau enregistré en brouillon : cliquez sur « Publier » pour que le salarié le voie'); viewPlanning(v);
   });
   if (s.id) $('#sdel').addEventListener('click', async () => {
     if (!confirm('Supprimer ce créneau ?')) return;
@@ -2173,8 +2174,14 @@ async function viewMyTime(v, employeeId) {
       <div class="card"><div class="muted small">${esc(monthLabel2.charAt(0).toUpperCase() + monthLabel2.slice(1))}</div><div class="kpi">${num(tot('hours'))} h</div>
         <div class="small muted">${tot('overtime25') || tot('overtime50') ? `heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : tot('complementary') ? `heures complémentaires : ${num(tot('complementary'))} h` : 'aucune heure supplémentaire'}</div></div>
     </div>
-    ${ts.anomalies.length ? `<div class="card"><h2>À régulariser (${ts.anomalies.length})</h2>${ts.anomalies.map((a) => `<div class="alert medium row" style="justify-content:space-between"><span>${esc(a.issue)}<small>${dateTime(a.ts)}</small></span>${canFix ? `<button type="button" class="ghost small" data-fix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Corriger</button>` : ''}</div>`).join('')}
-      <p class="small muted">${canFix ? '« Corriger » ajoute le badgeage oublié (heure et motif). La correction est tracée et visible du salarié.' : 'Un oubli de badgeage se régularise auprès de votre responsable ou du service RH.'}</p></div>` : ''}
+    ${ts.anomalies.length ? `<div class="card"><h2>À régulariser (${ts.anomalies.length})</h2>${ts.anomalies.map((a) => `<div class="alert medium row" style="justify-content:space-between"><span>${esc(a.issue)}<small>${dateTime(a.ts)}</small></span>${canFix ? `<button type="button" class="ghost small" data-fix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Corriger</button>` : !employeeId ? `<button type="button" class="small" data-askfix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Demander la correction</button>` : ''}</div>`).join('')}
+      <p class="small muted">${canFix ? '« Corriger » ajoute le badgeage oublié (heure et motif). La correction est tracée et visible du salarié.' : 'Indiquez l\'heure réelle : votre responsable reçoit la demande et l\'ajoute à vos heures quand il l\'accepte.'}</p></div>` : ''}
+    ${!employeeId && ME.employee ? `<div id="myfix"></div><details class="card" id="askfixbox"><summary><strong>Signaler un oubli de badgeage</strong></summary><form id="askfixf" class="grid" style="margin-top:12px">
+      <label>Jour<input type="date" name="date" required max="${today()}" value="${today()}"></label>
+      <label>Oubli<select name="type"><option value="out">Départ</option><option value="in">Arrivée</option></select></label>
+      <label>Heure réelle<input type="time" name="time" required></label>
+      <label style="grid-column:1/-1">Ce qui s'est passé<input name="reason" required minlength="3" maxlength="300" placeholder="Ex. : téléphone déchargé, parti en rendez-vous client…"></label>
+      <button type="submit">Envoyer la demande</button></form></details>` : ''}
     ${canFix ? `<details class="card" id="fixbox"><summary><strong>Ajouter un badgeage oublié</strong></summary><form id="fixf" class="grid" style="margin-top:12px">
       <label>Jour<input type="date" name="date" required max="${today()}" value="${today()}"></label>
       <label>Heure<input type="time" name="time" required></label>
@@ -2182,7 +2189,7 @@ async function viewMyTime(v, employeeId) {
       <label>Motif<input name="note" required minlength="5" placeholder="Oubli de badgeage signalé par le salarié"></label>
       <div><button type="submit">Ajouter</button></div></form></details>` : ''}
     ${row ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>
-      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? '<p class="small muted">Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.</p>' : ''}${attendanceDays(row, false)}
+      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? `<p class="small muted">${row.draft_shifts ? `Votre planning de cette semaine est enregistré mais <strong>pas encore publié</strong> par le service RH : il apparaîtra ici une fois publié. En attendant, les heures badgées sont comparées au contrat.` : 'Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.'}</p>` : ''}${attendanceDays(row, false)}
       ${row.days.flatMap((d) => d.requests).filter((r) => r.status === 'to_justify').length && !employeeId ? '<p class="small">Des retards ou dépassements attendent votre justification : rendez-vous sur « Badger ».</p>' : ''}</div>` : ''}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Historique : ${esc(monthLabel2)}</h2>
       <span class="row"><input type="month" id="mtmonth" value="${MT.month}" max="${today().slice(0, 7)}" style="width:auto"><button type="button" class="ghost small" id="mtcsv">Exporter le mois (CSV)</button></span></div>
@@ -2210,6 +2217,20 @@ async function viewMyTime(v, employeeId) {
     f.date.value = loc.slice(0, 10); f.type.value = b.dataset.fixtype; f.time.value = '';
     $('#fixbox').open = true; f.time.focus(); $('#fixbox').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }));
+  v.querySelectorAll('[data-askfix]').forEach((b) => b.addEventListener('click', () => {
+    const f = $('#askfixf'), loc = new Date(new Date(b.dataset.askfix).getTime() + 4 * 3600000).toISOString();
+    f.date.value = loc.slice(0, 10); f.type.value = b.dataset.fixtype; f.time.value = '';
+    $('#askfixbox').open = true; f.time.focus(); $('#askfixbox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }));
+  if ($('#askfixf')) {
+    onSubmit($('#askfixf'), async (d) => { await api('POST', '/api/punch-fix', d); toast('Demande envoyée à votre responsable'); viewMyTime(v, employeeId); });
+    api('GET', '/api/punch-fix?mine=1').then((rows) => {
+      const recent = rows.filter((r) => r.status === 'pending' || Date.now() - Date.parse(r.decided_at ? `${r.decided_at}Z` : r.created_at) < 14 * 86400000).slice(0, 10);
+      if (!recent.length || !$('#myfix')) return;
+      $('#myfix').innerHTML = `<div class="card"><h2>Mes demandes de correction</h2>${recent.map((r) => `<div class="small row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0"><span>${esc(r.label)} : ${dateTime(r.ts)}</span>
+        <span class="pill ${r.status === 'approved' ? 'ok' : r.status === 'refused' ? 'bad' : 'warn'}">${{ pending: 'en attente', approved: 'acceptée', refused: 'refusée' }[r.status]}</span></div>`).join('')}</div>`;
+    }).catch(() => {});
+  }
   if ($('#fixf')) onSubmit($('#fixf'), async (d) => {
     await api('POST', '/api/punches/correction', { employee_id: Number(employeeId), type: d.type, ts: `${d.date}T${d.time}:00+04:00`, note: d.note });
     toast('Badgeage ajouté'); viewMyTime(v, employeeId);
@@ -2258,7 +2279,7 @@ function attendanceDays(row, mgr) {
 // ---------------- Prévu / réalisé (responsables) ----------------
 let ATT_WEEK = null;
 async function viewAttendance(v) {
-  const [data, reqs, props] = await Promise.all([api('GET', `/api/attendance?week=${ATT_WEEK || today()}`), api('GET', '/api/time-requests?status=pending'), api('GET', '/api/shifts/proposals')]);
+  const [data, reqs, props, fixes] = await Promise.all([api('GET', `/api/attendance?week=${ATT_WEEK || today()}`), api('GET', '/api/time-requests?status=pending'), api('GET', '/api/shifts/proposals'), api('GET', '/api/punch-fix?status=pending').catch(() => [])]);
   ATT_WEEK = data.week;
   const free = data.punch_mode === 'free';
   const monthLbl = monthLabel(data.rows[0]?.month);
@@ -2270,6 +2291,10 @@ async function viewAttendance(v) {
   const nbState = (st) => data.rows.filter((r) => stateOf(r) === st).length;
   const gap = sum('actual_minutes') - sum('planned_minutes');
   v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('ecarts')}
+    ${fixes.length ? `<div class="card"><h2>Oublis de badgeage signalés (${fixes.length})</h2>
+      ${fixes.map((f) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${pn(f)}</strong> — ${esc(f.label)} : ${dateTime(f.ts)}<small>« ${esc(f.reason)} »</small></div>
+        <div class="row"><button data-fx="${f.id}" data-s="approved">Accepter</button><button class="ghost" data-fx="${f.id}" data-s="refused">Refuser</button></div></div>`).join('')}
+      <p class="small muted">Accepter ajoute le badgeage à l'heure indiquée par le salarié (correction tracée, avec son motif).</p></div>` : ''}
     <div class="card"><h2>Demandes en attente (${reqs.length})</h2>
       ${reqs.map((r) => `<div class="alert low row" style="justify-content:space-between"><div><strong>${pn(r)}</strong> — ${esc(r.label)}
         ${r.minutes ? `(${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''}, le ${fr(r.date)}<small>« ${esc(r.reason || '')} »</small></div>
@@ -2310,6 +2335,10 @@ async function viewAttendance(v) {
   v.querySelectorAll('[data-rq]').forEach((b) => b.addEventListener('click', async () => {
     const note = b.dataset.s === 'refused' ? prompt('Motif du refus (facultatif)') : null;
     try { await api('POST', `/api/time-requests/${b.dataset.rq}/decide`, { status: b.dataset.s, note }); router(); } catch (e) { toast(e.message); }
+  }));
+  v.querySelectorAll('[data-fx]').forEach((b) => b.addEventListener('click', async () => {
+    const note = b.dataset.s === 'refused' ? prompt('Motif du refus (facultatif)') : null;
+    try { await api('POST', `/api/punch-fix/${b.dataset.fx}/decide`, { status: b.dataset.s, note }); toast(b.dataset.s === 'approved' ? 'Badgeage ajouté' : 'Demande refusée'); router(); } catch (e) { toast(e.message); }
   }));
   v.querySelectorAll('[data-pa]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/shifts/${b.dataset.pa}/approve`); toast('Créneau accepté'); router(); } catch (e) { toast(e.message); } }));
   v.querySelectorAll('[data-seen]').forEach((b) => b.addEventListener('click', async () => { try { await api('POST', `/api/shifts/${b.dataset.seen}/seen`); router(); } catch (e) { toast(e.message); } }));
