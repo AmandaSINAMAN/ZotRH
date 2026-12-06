@@ -736,6 +736,10 @@ function createApp(db, opts = {}) {
     'all', e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate),
     e.classification || null, e.base_salary_cents ?? null, cur.id, req.user.company_id);
     if ((e.base_salary_cents ?? null) !== (cur.base_salary_cents ?? null)) q.run('UPDATE employees SET base_salary_src = NULL WHERE id = ?', cur.id); // saisi à la main
+    // Dates de contrat corrigées à la main : les documents plus anciens ne les remplacent plus
+    if (e.start_date !== cur.start_date || (e.end_date || null) !== (cur.end_date || null) || e.contract_type !== cur.contract_type) {
+      try { q.run("UPDATE employees SET dates_manual_at = datetime('now') WHERE id = ?", cur.id); } catch { /* colonne créée au démarrage */ }
+    }
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
     setBirth(cur.id, req.body.birth_date);
     q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,

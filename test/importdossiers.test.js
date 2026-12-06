@@ -218,3 +218,46 @@ test('import : fautes de frappe dans les noms tolérées ; rangement automatique
   assert.equal(d2.length, 2, JSON.stringify(d2));
   assert.deepEqual([...new Set(d2.map((x) => `${x.other_first} ${x.other_last}`))], ['Rosaline ZORBANE']);
 });
+
+test('import : dates de contrat lues dans les contrats, avenants et certificats ; correction à la main respectée', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos6-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}`, buf, 'application/octet-stream');
+  const emp = (id) => db.prepare('SELECT * FROM employees WHERE id = ?').get(id);
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2026-12-10' })).data;
+  const B = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2025-02-01' })).data;
+  const C = (await call('POST', '/api/employees', { first_name: 'Rosaline', last_name: 'Bertoliano', start_date: '2020-01-01' })).data;
+
+  // CDD terminé, aucun bulletin après : date d'entrée corrigée, fin, et passage dans les anciens salariés
+  let r = (await up(await pdf(['CONTRAT DE TRAVAIL A DUREE DETERMINEE', 'Nee le 12/03/1990', 'Le present contrat est conclu pour la periode du 01/09/2023 au 31/08/2024.', 'Fait le 28/08/2023']), 'Salaries/Lina TESTA/CDD Lina Testa.pdf')).data;
+  assert.equal(r.employee_id, A.id, r.reason);
+  let a = emp(A.id);
+  assert.equal(a.start_date, '2023-09-01'); assert.equal(a.contract_type, 'CDD'); assert.equal(a.end_date, '2024-08-31');
+  assert.equal(a.exit_date, '2024-08-31'); assert.equal(a.active, 0);
+
+  // CDD renouvelé par avenant : fin repoussée, toujours en poste
+  await up(await pdf(['CONTRAT DE TRAVAIL A DUREE DETERMINEE', 'Paul Exemplo est engage a compter du 01/02/2025 jusqu\'au 30/06/2025.']), 'Salaries/Paul EXEMPLO/Contrat CDD.pdf');
+  await up(await pdf(['AVENANT N 1 AU CONTRAT DE TRAVAIL A DUREE DETERMINEE', 'Le contrat est renouvele et prendra fin le 31/03/2027.']), 'Salaries/Paul EXEMPLO/Avenant renouvellement.pdf');
+  const b = emp(B.id);
+  assert.equal(b.contract_type, 'CDD'); assert.equal(b.end_date, '2027-03-31'); assert.equal(b.active, 1); assert.equal(b.exit_date, null);
+
+  // Date corrigée à la main : un contrat déjà ancien ne la remplace plus ; le certificat de travail donne la sortie
+  const cur = (await call('GET', `/api/employees/${C.id}`)).data;
+  await call('PUT', `/api/employees/${C.id}`, { ...cur, start_date: '2019-05-06' });
+  db.prepare("UPDATE employees SET dates_manual_at = datetime('now', '-1 hour') WHERE id = ?").run(C.id);
+  await up(await pdf(['CONTRAT DE TRAVAIL A DUREE INDETERMINEE', 'Rosaline Bertoliano est engagee a compter du 01/06/2019.']), 'Salaries/Rosaline BERTOLIANO/CDI.pdf');
+  assert.equal(emp(C.id).start_date, '2019-05-06');
+  await up(await pdf(['CERTIFICAT DE TRAVAIL', 'Je soussigne certifie avoir employe Rosaline Bertoliano du 06/05/2019 au 15/10/2026.']), 'Salaries/Rosaline BERTOLIANO/Certificat de travail.pdf');
+  const c = emp(C.id);
+  assert.equal(c.start_date, '2019-05-06'); assert.equal(c.exit_date, '2026-10-15'); assert.equal(c.active, 0);
+
+  // Relecture des documents déjà importés : rien à refaire
+  assert.equal((await call('POST', '/api/contrats/lire-dates')).data.filled.length, 0);
+});

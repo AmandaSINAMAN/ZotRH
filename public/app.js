@@ -5337,7 +5337,7 @@ async function viewEmployees(v) {
       const box = document.createElement('div'); box.className = 'overlay';
       box.innerHTML = `<div class="card dialog"><h2>Fiches complétées depuis les documents</h2>
         ${r.moved.length ? `<p class="small"><span class="pill ok">corrigé</span> Adresse professionnelle retirée des coordonnées perso et remise en « pro » : ${r.moved.map(esc).join(', ')}.</p>` : ''}
-        ${r.filled.length ? `<p class="small"><strong>${r.filled.length} fiche(s) complétée(s)</strong> à partir des documents (seules les cases vides sont remplies) :</p>
+        ${r.filled.length ? `<p class="small"><strong>${r.filled.length} fiche(s) complétée(s)</strong> à partir des documents (seules les cases vides sont remplies ; les dates d'entrée, de fin de contrat et de sortie suivent les contrats, avenants et certificats de travail, sauf si vous les avez corrigées à la main) :</p>
           <ul class="small">${r.filled.map((f) => `<li><strong>${esc(f.employee)}</strong> : ${f.fields.map(esc).join(', ')} <span class="muted">(lu dans « ${esc(f.source)} »)</span></li>`).join('')}</ul>
           <p class="small muted">Vérifiez-les dans la fiche de chaque salarié : une lecture automatique peut se tromper. Chaque salarié peut aussi corriger les siennes dans « Mes coordonnées ».</p>`
         : '<p class="small">Aucune nouvelle information trouvée. Seuls les documents avec du texte sont lisibles (pas les scans en image) : bulletins, contrats, RIB, attestations de visite médicale ou de mutuelle, fiche d\'embauche, CV.</p>'}

@@ -309,10 +309,10 @@ function register(app, ctx) {
 
   // ---------- Documents en lot : un PDF par appel, rapproché d'après son nom ----------
   const KIND_WORDS = [
-    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
+    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['fin_contrat', /certificat de travail|solde de tout compte|\bstc\b|france travail|pole emploi|attestation employeur/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
-    ['fin_contrat', /certificat de travail|solde|france travail|pole emploi|attestation employeur/], ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
+    ['mutuelle', /mutuelle|dispense/], ['attestation', /attestation/],
   ];
   // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
   // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
@@ -756,6 +756,10 @@ function register(app, ctx) {
       const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
       q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
+      if (CONTRACT_KINDS.includes(kind) && text) {
+        saveContractRead({ id, company_id: req.user.company_id, employee_id: emp.id, kind }, readContract(text, kind), 'texte');
+        filled.push(...syncContractDates(emp.id).map((x) => `${x} (lu dans le contrat, à vérifier)`));
+      }
       if (text) { const sd = q.get('SELECT id, title, sha256 FROM documents WHERE id = ?', id); filled.push(...fillFiche(q.get('SELECT * FROM employees WHERE id = ?', emp.id), kind, text, low, { id, title: sd?.title, sha: sd?.sha256 })); }
       // Coordonnées personnelles vides : complétées depuis une fiche d'embauche, un CV ou un contrat
       if (text && PERSO_SRC.test(`${low} ${kind}`.replace('fiche_poste', ''))) {
@@ -1121,6 +1125,7 @@ function register(app, ctx) {
         add(e, f, d.title);
       }
     }
+    filled.push(...(await contractDatesFromDocs(companyId)).filled);
     const perso = await persoFromDocs(companyId);
     for (const p of perso.filled) filled.push({ employee: p.employee, employee_id: p.employee_id, fields: p.fields.map((x) => `coordonnées perso : ${x}`), source: p.source });
     return { filled, moved: perso.moved };
@@ -1272,6 +1277,108 @@ function register(app, ctx) {
       }
     } catch (err) { console.error('[import] nettoyage des fausses fiches', err.message); }
   }, 3000).unref();
+
+  // ---------- Dates de contrat lues dans les contrats, avenants et documents de fin de contrat ----------
+  // Date d'entrée = début du premier contrat ; type et date de fin = dernier contrat ou avenant ; date de sortie = certificat
+  // de travail ou solde de tout compte, ou fin d'un CDD passée sans bulletin après. Sert aussi aux durées de conservation.
+  // Une date corrigée à la main n'est plus remplacée par un document plus ancien que la correction.
+  db.exec(`CREATE TABLE IF NOT EXISTS doc_contract_reads (document_id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, employee_id INTEGER,
+    kind TEXT, ctype TEXT, start TEXT, end_d TEXT, exit_d TEXT, how TEXT, read_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  try { db.exec('ALTER TABLE employees ADD COLUMN dates_manual_at TEXT'); } catch { /* déjà présente */ }
+  try { db.exec('ALTER TABLE employees ADD COLUMN exit_auto INTEGER'); } catch { /* déjà présente */ }
+  const { readContract } = require('../lib/contratdates');
+  const CONTRACT_KINDS = ['contrat', 'avenant', 'fin_contrat'];
+  const isoOk = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= '1970-01-01' && x <= '2099-12-31' && !Number.isNaN(Date.parse(x));
+  function saveContractRead(d, r, how) {
+    q.run(`INSERT OR REPLACE INTO doc_contract_reads (document_id, company_id, employee_id, kind, ctype, start, end_d, exit_d, how) VALUES (?,?,?,?,?,?,?,?,?)`,
+      d.id, d.company_id, d.employee_id, d.kind, r.type || null, isoOk(r.start) ? r.start : null, isoOk(r.end) ? r.end : null, isoOk(r.exit) ? r.exit : null, how);
+  }
+  /** Met la fiche à jour d'après les dates lues ; renvoie la liste des changements (texte). */
+  function syncContractDates(empId) {
+    const e = q.get('SELECT * FROM employees WHERE id = ?', empId);
+    if (!e || e.hors_effectif) return [];
+    const reads = q.all(`SELECT r.*, d.uploaded_at FROM doc_contract_reads r JOIN documents d ON d.id = r.document_id
+      WHERE r.employee_id = ? AND d.employee_id = ? AND (r.start IS NOT NULL OR r.end_d IS NOT NULL OR r.exit_d IS NOT NULL OR r.ctype IS NOT NULL)`, e.id, e.id);
+    if (!reads.length) return [];
+    const manual = e.dates_manual_at;
+    const fresh = (r) => !manual || r.uploaded_at > manual;
+    const out = [];
+    const fmt = (x) => x.split('-').reverse().join('/');
+    const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+    // Date d'entrée : début du premier contrat (jamais après une correction à la main)
+    if (!manual) {
+      const starts = reads.filter((r) => r.kind === 'contrat' && r.start).map((r) => r.start).sort();
+      const st = starts[0] || reads.filter((r) => r.kind === 'fin_contrat' && r.start).map((r) => r.start).sort()[0];
+      if (st && st !== e.start_date && st <= today) { q.run('UPDATE employees SET start_date = ? WHERE id = ?', st, e.id); out.push(`date d'entrée ${fmt(st)}${e.start_date ? ` (au lieu du ${fmt(e.start_date)})` : ''}`); }
+    }
+    // Type et fin : dans l'ordre des contrats et avenants
+    const ev = reads.filter((r) => r.kind !== 'fin_contrat' && fresh(r)).sort((a, b) => String(a.start || a.end_d || '').localeCompare(String(b.start || b.end_d || '')));
+    let type = null, end;
+    for (const r of ev) {
+      if (r.ctype) type = r.ctype === 'PROFESSIONNALISATION' ? 'CDD' : r.ctype;
+      if (type === 'CDI') end = null;
+      else if (r.end_d && (!end || r.end_d > end)) end = r.end_d;
+    }
+    if (type && type !== e.contract_type && (type !== 'CDI' || end === null)) {
+      if (type !== 'CDI' && !end && !e.end_date) { /* type sans date de fin : on attend la date */ } else {
+        q.run('UPDATE employees SET contract_type = ? WHERE id = ?', type, e.id); out.push(`contrat ${type === 'APPRENTISSAGE' ? 'd\'apprentissage' : type === 'STAGE' ? 'de stage' : type}`);
+      }
+    }
+    const cur = q.get('SELECT contract_type, end_date FROM employees WHERE id = ?', e.id);
+    if (cur.contract_type === 'CDI' && type === 'CDI' && cur.end_date && !e.exit_date) { q.run('UPDATE employees SET end_date = NULL WHERE id = ?', e.id); out.push('plus de date de fin (CDI)'); }
+    else if (end && cur.contract_type !== 'CDI' && end !== cur.end_date) { q.run('UPDATE employees SET end_date = ? WHERE id = ?', end, e.id); out.push(`fin de contrat le ${fmt(end)}${cur.end_date ? ` (au lieu du ${fmt(cur.end_date)})` : ''}`); }
+    // Sortie déduite d'une fin de CDD, puis contrat prolongé (avenant importé ensuite) : la personne revient en poste
+    const now0 = q.get('SELECT contract_type, end_date, exit_date, exit_auto FROM employees WHERE id = ?', e.id);
+    if (now0.exit_auto && now0.exit_date && (now0.contract_type === 'CDI' || (now0.end_date && now0.end_date > now0.exit_date))) {
+      q.run('UPDATE employees SET exit_date = NULL, exit_reason = NULL, exit_auto = NULL, active = 1 WHERE id = ?', e.id);
+      e.exit_date = null; out.push('contrat prolongé : de nouveau en poste');
+    }
+    // Sortie
+    if (!e.exit_date) {
+      const ex = reads.filter((r) => r.kind === 'fin_contrat' && r.exit_d && r.exit_d <= today && fresh(r)).map((r) => r.exit_d).sort().pop();
+      const now = q.get('SELECT contract_type, end_date FROM employees WHERE id = ?', e.id);
+      const lastPay = q.get("SELECT MAX(period) AS p FROM documents WHERE employee_id = ? AND kind = 'bulletin' AND period IS NOT NULL", e.id)?.p;
+      const cddOver = now.contract_type !== 'CDI' && now.end_date && now.end_date < today && (!lastPay || lastPay <= now.end_date.slice(0, 7)) ? now.end_date : null;
+      const exit = ex || cddOver;
+      if (exit) {
+        const reason = ex ? 'Fin de contrat' : now.contract_type === 'APPRENTISSAGE' ? 'Fin de contrat d\'apprentissage' : 'Fin de contrat';
+        q.run('UPDATE employees SET exit_date = ?, exit_reason = COALESCE(exit_reason, ?), end_date = COALESCE(end_date, ?), active = 0, exit_auto = ? WHERE id = ?', exit, reason, exit, ex ? null : 1, e.id);
+        out.push(`sortie le ${fmt(exit)} : passé(e) dans les anciens salariés (${ex ? 'lu dans le certificat de travail ou le solde de tout compte' : 'fin du contrat, aucun bulletin après'})`);
+      }
+    }
+    return out;
+  }
+  /** Lit les contrats pas encore lus (texte du PDF, sans IA) puis met les fiches à jour. */
+  async function contractDatesFromDocs(companyId, { budgetMs = 20000 } = {}) {
+    const t0 = Date.now();
+    // Certificats de travail et soldes de tout compte importés avant cette version : rangés à tort avec les diplômes
+    q.run(`UPDATE documents SET kind = 'fin_contrat' WHERE company_id = ? AND kind IN ('diplome', 'attestation', 'autre')
+      AND (lower(title) LIKE '%certificat%travail%' OR lower(title) LIKE '%solde%tout%compte%' OR lower(COALESCE(original_name, '')) LIKE '%certificat%travail%')`, companyId);
+    const docs = q.all(`SELECT d.id, d.company_id, d.employee_id, d.kind, d.title, d.mime, d.storage_key FROM documents d
+      WHERE d.company_id = ? AND d.employee_id IS NOT NULL AND d.kind IN ('contrat', 'avenant', 'fin_contrat')
+      AND NOT EXISTS (SELECT 1 FROM doc_contract_reads r WHERE r.document_id = d.id)`, companyId);
+    const touched = new Set();
+    for (const d of docs) {
+      if (Date.now() - t0 > budgetMs) break;
+      let text = '';
+      try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf'); } catch { /* illisible */ }
+      saveContractRead(d, readContract(text, d.kind), text.replace(/\s/g, '').length < 40 ? 'scan' : 'texte');
+      touched.add(d.employee_id);
+    }
+    const filled = [];
+    for (const id of new Set([...touched, ...q.all('SELECT DISTINCT employee_id AS id FROM doc_contract_reads WHERE company_id = ?', companyId).map((r) => r.id)])) {
+      const f = syncContractDates(id);
+      if (f.length) { const e = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', id); filled.push({ employee: empName(e), employee_id: id, fields: f.map((x) => `${x} (lu dans le contrat, à vérifier)`), source: 'contrats et avenants' }); }
+    }
+    return { filled, remaining: Math.max(0, docs.length - touched.size) };
+  }
+  app.post('/api/contrats/lire-dates', auth, role('admin'), async (req, res, next) => {
+    try { const r = await contractDatesFromDocs(req.user.company_id); audit(req, 'contrats.dates', { filled: r.filled.length }); res.json(r); } catch (err) { next(err); }
+  });
+  // Au démarrage : lecture des contrats déjà importés (texte seulement, jamais d'appel payant)
+  setTimeout(async () => {
+    try { for (const c of q.all('SELECT id FROM companies')) { const r = await contractDatesFromDocs(c.id, { budgetMs: 60000 }); if (r.filled.length) console.log(`[contrats] société ${c.id} : ${r.filled.length} fiche(s) mise(s) à jour`); } } catch (err) { console.error('[contrats] lecture des dates', err.message); }
+  }, 8000).unref();
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });
@@ -1378,11 +1485,13 @@ function register(app, ctx) {
   const AI_SCHEMA = {
     type: 'object',
     properties: {
-      type_document: { type: 'string', enum: ['rib', 'visite_medicale', 'mutuelle_adhesion', 'mutuelle_dispense', 'bulletin_paie', 'contrat_ou_avenant', 'autre'] },
+      type_document: { type: 'string', enum: ['rib', 'visite_medicale', 'mutuelle_adhesion', 'mutuelle_dispense', 'bulletin_paie', 'contrat_ou_avenant', 'fin_de_contrat', 'autre'] },
       iban: { type: 'string' }, titulaire_du_compte: { type: 'string' }, date_visite: { type: 'string' },
       salaire_base_mensuel_brut: { type: 'number' }, justificatif_de_dispense: { type: 'boolean' },
+      type_contrat: { type: 'string', enum: ['CDI', 'CDD', 'APPRENTISSAGE', 'PROFESSIONNALISATION', 'STAGE', ''] },
+      date_debut_contrat: { type: 'string' }, date_fin_contrat: { type: 'string' }, date_sortie: { type: 'string' },
     },
-    required: ['type_document', 'iban', 'titulaire_du_compte', 'date_visite', 'salaire_base_mensuel_brut', 'justificatif_de_dispense'],
+    required: ['type_document', 'iban', 'titulaire_du_compte', 'date_visite', 'salaire_base_mensuel_brut', 'justificatif_de_dispense', 'type_contrat', 'date_debut_contrat', 'date_fin_contrat', 'date_sortie'],
     additionalProperties: false,
   };
   const AI_PROMPT = `Document RH d'une entreprise française (souvent un scan ou une photo). Identifie son type et relève uniquement ce qui y est écrit lisiblement :
@@ -1390,7 +1499,8 @@ function register(app, ctx) {
 - visite_medicale (attestation de suivi, fiche d'aptitude, visite d'information et de prévention) : la date de la visite, au format AAAA-MM-JJ ;
 - mutuelle_adhesion / mutuelle_dispense : justificatif_de_dispense = true si le document est une demande de dispense accompagnée d'un motif ou d'un justificatif (mutuelle du conjoint, CSS, CDD court, contrat individuel…) ;
 - bulletin_paie : le montant du salaire de base mensuel brut (ligne « Salaire de base », colonne montant, en euros) ;
-- contrat_ou_avenant : la rémunération brute mensuelle de base en euros (pas un taux horaire, pas un montant annuel).
+- contrat_ou_avenant : la rémunération brute mensuelle de base en euros (pas un taux horaire, pas un montant annuel) ; le type de contrat (pour un avenant : le type après l'avenant), la date de début et, s'il y en a une, la date de fin du contrat ou du renouvellement (format AAAA-MM-JJ ; pas la date de signature ni de naissance) ;
+- fin_de_contrat (certificat de travail, solde de tout compte, attestation France Travail) : date_debut_contrat = date d'entrée et date_sortie = dernier jour du contrat (AAAA-MM-JJ).
 Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le salaire). N'invente rien.`;
   const AI_MIME = { 'image/jpeg': 'image', 'image/png': 'image', 'image/gif': 'image', 'image/webp': 'image', 'application/pdf': 'document' };
 
@@ -1445,6 +1555,14 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       else if (proof) out.push('mutuelle : justificatif de dispense reçu');
       emp.mutuelle = 'dispense'; emp.mutuelle_proof = emp.mutuelle_proof || proof;
     }
+    if (src?.id && ['contrat_ou_avenant', 'fin_de_contrat'].includes(t)) {
+      const d = q.get('SELECT id, company_id, employee_id, kind FROM documents WHERE id = ?', src.id);
+      if (d && d.employee_id === emp.id) {
+        const kind = t === 'fin_de_contrat' ? 'fin_contrat' : d.kind === 'avenant' ? 'avenant' : 'contrat';
+        saveContractRead({ ...d, kind }, { type: x.type_contrat || null, start: x.date_debut_contrat, end: x.date_fin_contrat, exit: x.date_sortie }, 'ia');
+        out.push(...syncContractDates(emp.id).map((y) => `${y} (à vérifier)`));
+      }
+    }
     const g = Number(x.salaire_base_mensuel_brut);
     if (emp.base_salary_cents == null && ['bulletin_paie', 'contrat_ou_avenant'].includes(t) && Number.isFinite(g) && g >= 400 && g <= 25000 && !(src && sharedDoc(emp.company_id, src.sha))) {
       setGross(emp, g, { doc_id: src?.id || null, title: src?.title || null, how: 'ia' });
@@ -1473,6 +1591,15 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       // Documents sans type (« Scan_0012.pdf ») : peut-être le RIB ou l'attestation qui manque
       if (need.rib || need.medecine || need.mutuelle) pick.push(...mine.filter((d) => ['autre', 'attestation', 'identite'].includes(d.kind) && !pick.includes(d)).slice(0, 3));
       for (const d of [...new Set(pick)].slice(0, 5)) out.push({ ...d, emp: e });
+    }
+    // Contrats et documents de fin de contrat scannés : dates illisibles sans l'IA (anciens salariés compris)
+    const seen = new Set(out.map((d) => d.id));
+    for (const d of q.all(`SELECT d.id, d.employee_id, d.kind, d.title, d.original_name, d.mime, d.storage_key, d.size_bytes, d.sha256 FROM documents d
+        JOIN doc_contract_reads r ON r.document_id = d.id WHERE d.company_id = ? AND r.how = 'scan' AND r.start IS NULL AND r.end_d IS NULL AND r.exit_d IS NULL
+        AND NOT EXISTS (SELECT 1 FROM doc_ai_reads a WHERE a.document_id = d.id)`, companyId)) {
+      if (seen.has(d.id) || !AI_MIME[d.mime || 'application/pdf'] || (d.size_bytes || 0) >= 15 * 1024 * 1024) continue;
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND COALESCE(hors_effectif, 0) = 0 AND dates_manual_at IS NULL', d.employee_id);
+      if (e) out.push({ ...d, emp: e });
     }
     return out;
   }
