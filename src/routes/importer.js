@@ -440,12 +440,26 @@ function register(app, ctx) {
     if (byFirst.length === 1 && emps.filter((e) => norm(e.first_name) === norm(byFirst[0].first_name)).length === 1) return { emp: byFirst[0], method: 'prénom' };
     return null;
   }
+  // Texte déjà lu, gardé chiffré (clé = empreinte du fichier) : chaque document n'est analysé qu'une fois,
+  // au lieu d'être relu à chaque redémarrage ou à chaque clic. Supprimé avec le document.
+  db.exec('CREATE TABLE IF NOT EXISTS doc_text_cache (sha256 TEXT PRIMARY KEY, text_enc TEXT, ai_name_enc TEXT, ai_tried INTEGER NOT NULL DEFAULT 0)');
+  const cacheGet = (h) => q.get('SELECT * FROM doc_text_cache WHERE sha256 = ?', h);
+  const cacheClean = () => { try { q.run('DELETE FROM doc_text_cache WHERE sha256 NOT IN (SELECT sha256 FROM documents WHERE sha256 IS NOT NULL)'); } catch { /* base fermée */ } };
+  setTimeout(cacheClean, 60000).unref(); { const t = setInterval(cacheClean, 6 * 3600000); t.unref(); }
   async function textOf(buf, mime) {
+    if (mime !== 'application/pdf' && mime !== TYPES.docx) return '';
+    const h = sha(buf);
+    const c = cacheGet(h);
+    if (c && c.text_enc != null) { try { return decrypt(c.text_enc); } catch { /* clé changée : relire */ } }
+    // Laisse passer les autres demandes entre deux analyses (le serveur reste réactif pendant les traitements de fond)
+    await new Promise((ok) => setImmediate(ok));
+    let text = '';
     try {
-      if (mime === 'application/pdf') return (await extractPages(buf)).map((p) => p.text).join(' ').slice(0, 20000);
-      if (mime === TYPES.docx) return (await require('../lib/modeles').docxToText(buf)).slice(0, 20000);
+      if (mime === 'application/pdf') text = (await extractPages(buf)).map((p) => p.text).join(' ').slice(0, 20000);
+      else text = (await require('../lib/modeles').docxToText(buf)).slice(0, 20000);
     } catch { /* document scanné ou illisible */ }
-    return '';
+    try { q.run('INSERT INTO doc_text_cache (sha256, text_enc) VALUES (?,?) ON CONFLICT(sha256) DO UPDATE SET text_enc = excluded.text_enc', h, encrypt(text)); } catch { /* sans cache */ }
+    return text;
   }
   /** Classification lue sur un bulletin ou un contrat : « Classification : … », « Niveau … », « Coefficient … ». */
   function classificationIn(text) {
@@ -529,6 +543,15 @@ function register(app, ctx) {
     if (!AI_MIME[mime] || buf.length > 20 * 1024 * 1024) return null;
     if (!q.get('SELECT ai_doc_reading FROM companies WHERE id = ?', companyId)?.ai_doc_reading) return null;
     const ai = getAi(); if (!ai) return null;
+    // Un scan n'est envoyé à l'IA qu'une seule fois
+    const h = sha(buf), c = cacheGet(h);
+    if (c?.ai_tried) { try { return c.ai_name_enc ? decrypt(c.ai_name_enc) : null; } catch { return null; } }
+    const name = await aiNameRead(ai, buf, mime);
+    if (name === undefined) return null;
+    try { q.run('INSERT INTO doc_text_cache (sha256, ai_name_enc, ai_tried) VALUES (?,?,1) ON CONFLICT(sha256) DO UPDATE SET ai_name_enc = excluded.ai_name_enc, ai_tried = 1', h, name ? encrypt(name) : null); } catch { /* sans cache */ }
+    return name;
+  }
+  async function aiNameRead(ai, buf, mime) {
     const kind = AI_MIME[mime];
     const block = kind === 'image' ? { type: 'image', source: { type: 'base64', media_type: mime, data: buf.toString('base64') } }
       : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } };
@@ -538,10 +561,10 @@ function register(app, ctx) {
       if (r.stop_reason === 'refusal') return null;
       const x = JSON.parse((r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('') || '{}');
       return String(x.nom_et_prenom || '').trim().slice(0, 120) || null;
-    } catch { return null; }
+    } catch { return undefined; } // panne réseau : on réessaiera plus tard
   }
   /** Personne désignée par le contenu : nom et matricule d'un bulletin, nom écrit dans le texte, sinon lecture du scan par l'IA. */
-  async function personInContent(companyId, emps, buf, mime, text) {
+  async function personInContent(companyId, emps, buf, mime, text, { noAi = false } = {}) {
     if (text) {
       const p = matchPage(text, emps);
       if (p.employee_id && !p.ambiguous) return { emp: emps.find((x) => x.id === p.employee_id), method: 'nom lu dans le document' };
@@ -549,7 +572,7 @@ function register(app, ctx) {
       if (n) return { emp: n, method: 'nom lu dans le document' };
       return null;
     }
-    const name = await aiNameOf(companyId, buf, mime);
+    const name = noAi ? null : await aiNameOf(companyId, buf, mime);
     if (!name) return null;
     const n = nameInText(emps, name) || (() => { const m = matchEmployee(emps, name); return m && m.method === 'nom et prénom' ? m.emp : null; })();
     return n ? { emp: n, method: 'nom lu sur le scan (IA)' } : null;
@@ -1083,7 +1106,7 @@ function register(app, ctx) {
     return m && ['nom', 'prénom', 'nom et prénom'].includes(m.method) ? { suggest_id: m.emp.id, suggest: empName(m.emp), suggest_how: m.method } : {};
   }
   // Par lots (budget de temps) : de gros scans ne font jamais attendre la page au-delà de quelques secondes
-  async function redistribute(companyId, e, { afterId = 0, budgetMs = Infinity } = {}) {
+  async function redistribute(companyId, e, { afterId = 0, budgetMs = Infinity, noAi = false } = {}) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', companyId, e.id).filter((x) => !bogus(x));
     const moved = [], left = [], t0 = Date.now();
     let next = null;
@@ -1096,7 +1119,7 @@ function register(app, ctx) {
         if (d.size_bytes <= 25 * 1024 * 1024) try {
           const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
           const mime = d.mime || 'application/pdf';
-          m = await personInContent(companyId, emps, buf, mime, await textOf(buf, mime));
+          m = await personInContent(companyId, emps, buf, mime, await textOf(buf, mime), { noAi });
         } catch { m = null; }
       }
       if (m?.emp) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp), method: m.method }); } else left.push({ id: d.id, title: d.title, ...suggestFor(emps, d.title) });
@@ -1128,7 +1151,7 @@ function register(app, ctx) {
   setTimeout(async () => {
     try {
       for (const e of q.all('SELECT * FROM employees').filter(bogus)) {
-        const r = await redistribute(e.company_id, e);
+        const r = await redistribute(e.company_id, e, { noAi: true }); // au démarrage : jamais d'appel payant à l'IA
         console.log(`[import] fiche « ${e.first_name} ${e.last_name} » : ${r.moved.length} document(s) remis, ${r.left.length} restant(s)${r.deleted ? ', fiche supprimée' : ''}`);
       }
     } catch (err) { console.error('[import] nettoyage des fausses fiches', err.message); }

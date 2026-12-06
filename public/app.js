@@ -256,7 +256,11 @@ async function router() {
   if (ME.employee && !ME.employee.ebulletin_info_at) return viewEbulletinInfo($('#view'));
   // Zone d'affichage neuve : un écran encore en chargement (clic rapide sur une autre page) écrit dans l'ancienne, invisible
   const fresh = $('#view').cloneNode(false); $('#view').replaceWith(fresh);
-  try { await ROUTES[hash].view($('#view')); } catch (err) { $('#view').innerHTML = `<div class="card">${esc(err.message)}</div>`; }
+  try { await ROUTES[hash].view(fresh); } catch (err) {
+    // Page quittée avant la fin du chargement : son erreur ne doit pas s'afficher sur la nouvelle page
+    if (gen !== ROUTE_GEN || !fresh.isConnected) return;
+    fresh.innerHTML = `<div class="card">${esc(err.message)}</div>`;
+  }
 }
 window.addEventListener('hashchange', router);
 
@@ -1159,9 +1163,9 @@ async function viewMonth(v, mgr) {
       <p class="small muted">Chacun voit qui est absent pour savoir qui contacter. Le motif n'est visible que des responsables (et de la personne elle-même).</p></div>`;
   const go = (mo) => { CAL_MONTH = mo; viewPlanning(v); };
   const shift = (n) => { const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
-  $('#mprev').addEventListener('click', () => go(shift(-1)));
-  $('#mnext').addEventListener('click', () => go(shift(1)));
-  $('#mnow')?.addEventListener('click', () => go(today().slice(0, 7)));
+  v.querySelector('#mprev').addEventListener('click', () => go(shift(-1)));
+  v.querySelector('#mnext').addEventListener('click', () => go(shift(1)));
+  v.querySelector('#mnow')?.addEventListener('click', () => go(today().slice(0, 7)));
   bindMode(v);
   v.querySelectorAll('.mday').forEach((c) => c.addEventListener('dblclick', () => { PLAN_MODE = 'semaine'; PLAN_WEEK = c.dataset.day; viewPlanning(v); }));
 }
