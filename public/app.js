@@ -4935,6 +4935,52 @@ async function placePanel(box) {
     placePanel(box);
   });
 }
+/** Ajout rapide : une personne par ligne (« Prénom Nom »), fiches créées d'un coup puis documents rangés chez elles. */
+function quickAdd(box, emps) {
+  const split = (line) => {
+    const w = line.trim().replace(/\s+/g, ' ').split(' ').filter(Boolean);
+    if (w.length < 2) return null;
+    // Mots en MAJUSCULES = nom de famille ; sinon le premier mot est le prénom
+    const caps = w.filter((x) => x.length > 1 && x === x.toUpperCase() && /[A-Z]/i.test(x));
+    if (caps.length && caps.length < w.length) return { first: w.filter((x) => !caps.includes(x)).join(' '), last: caps.join(' ') };
+    return { first: w[0], last: w.slice(1).join(' ') };
+  };
+  const cap = (x) => x.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (m, a, c) => a + c.toUpperCase());
+  box.innerHTML = `<div class="card"><h2>Ajout rapide</h2>
+    <p class="small">Tapez une personne par ligne, prénom puis nom (ex. « Enzo Romon »). Vous pourrez vérifier avant de créer. Leurs documents déjà importés seront rangés chez eux automatiquement.</p>
+    <textarea id="qatext" rows="6" placeholder="Prénom Nom&#10;Prénom Nom"></textarea>
+    <div class="row" style="margin-top:8px"><button type="button" id="qaprep">Vérifier la liste</button><button type="button" class="ghost" id="qax">Fermer</button></div><div id="qarows"></div></div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#qax').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#qaprep').addEventListener('click', () => {
+    const known = new Set(emps.map((e) => `${e.first_name} ${e.last_name}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()));
+    const rows = $('#qatext').value.split('\n').map(split).filter(Boolean).map((r) => ({ first: cap(r.first), last: r.last.toUpperCase() }));
+    if (!rows.length) return toast('Tapez au moins un prénom et un nom');
+    $('#qarows').innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Prénom</th><th>Nom</th><th>C'est</th><th>Date d'entrée</th><th></th></tr></thead><tbody>
+      ${rows.map((r, i) => { const dup = known.has(`${r.first} ${r.last}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()); return `<tr data-qa="${i}"><td><input name="first" value="${esc(r.first)}"></td><td><input name="last" value="${esc(r.last)}"></td>
+        <td><select name="statut"><option value="actuel">Salarié(e) en poste</option><option value="ancien">Ancien(ne) salarié(e)</option><option value="stagiaire">Stagiaire (en cours)</option><option value="stagiaire_fini">Stagiaire (terminé)</option></select></td>
+        <td><input type="date" name="start" data-allow-empty="1"></td><td class="small">${dup ? '<span class="pill warn">existe déjà</span>' : ''}</td></tr>`; }).join('')}
+      </tbody></table></div><p class="small muted">Date d'entrée inconnue ? Laissez vide : la date du jour est mise en attendant, à corriger sur la fiche.</p>
+      <button type="button" id="qago">Créer les ${rows.length} fiche(s) et ranger leurs documents</button> <span class="small muted" id="qares"></span>`;
+    $('#qago').addEventListener('click', async () => {
+      $('#qago').disabled = true; let n = 0; const errs = [];
+      const today = new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10);
+      for (const tr of $('#qarows').querySelectorAll('[data-qa]')) {
+        const g = (k) => tr.querySelector(`[name="${k}"]`).value.trim();
+        if (!g('first') || !g('last')) continue;
+        try {
+          await api('POST', '/api/import/fiche', { first_name: g('first'), last_name: g('last'), statut: g('statut'), start_date: g('start') || today });
+          n++; tr.remove();
+        } catch (e) { errs.push(`${g('first')} ${g('last')} : ${e.message}`); }
+        $('#qares').textContent = `${n} fiche(s) créée(s)…`;
+      }
+      AUTO_PLACED = { at: 0, p: null }; // relance du rangement automatique avec les nouvelles fiches
+      toast(`${n} fiche(s) créée(s)${errs.length ? ` · ${errs.length} non créée(s) : ${errs[0]}` : ''}`);
+      if (!errs.length) box.innerHTML = '';
+      router();
+    });
+  });
+}
 async function namesPanel(box) {
   const rows = await api('GET', '/api/employees/noms-a-verifier').catch(() => []);
   if (!rows.length) { box.innerHTML = ''; return; }
@@ -5142,6 +5188,7 @@ async function viewEmployees(v) {
       '<strong>Invitez</strong> les salariés à créer leur espace (badgeage, congés, coffre-fort) avec « Accès des salariés ».',
       'Le suivi au quotidien (intégration, matériel, entretiens, notes) se fait dans Suivi RH.']) : ''}
     ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
+      <button type="button" class="secondary" id="quickadd">Ajout rapide (plusieurs personnes)</button>
       <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
       <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
       <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
@@ -5190,6 +5237,7 @@ async function viewEmployees(v) {
   v.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => viewMyTime(v, b.dataset.t)));
   if (!admin) return;
   $('#add').addEventListener('click', () => employeeForm(null, sites, emps));
+  $('#quickadd')?.addEventListener('click', () => quickAdd($('#form'), emps));
   api('GET', '/api/inscription-lien').then((l) => { if (l.pending) { const b = $('#accbtn'); b.innerHTML += ` <span class="pill warn">${l.pending} demande(s)</span>`; } }).catch(() => {});
   $('#accbtn').addEventListener('click', () => accessPanel($('#impbox'), emps));
   $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
