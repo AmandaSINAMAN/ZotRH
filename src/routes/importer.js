@@ -567,13 +567,18 @@ function register(app, ctx) {
       let hit = null;
       for (const seg of [...new Set(segs)]) {
         const m = matchEmployee(emps, seg);
+        if (m && m.emp.id === owner.id) continue; // ce dossier ou titre désigne bien la personne (fautes de frappe comprises)
         if (m && m.emp.id !== owner.id && ['nom et prénom', 'matricule'].includes(m.method)) { hit = { suggest_id: m.emp.id, suggest: empName(m.emp), why: `« ${seg.trim()} » désigne ${empName(m.emp)}` }; break; }
         const w = new Set(norm(seg).split(' '));
         const f = norm(owner.first_name).split(' '), l = norm(owner.last_name).split(' ');
         if (f.every((x) => w.has(x)) && !l.every((x) => w.has(x))) {
           // Autre nom écrit en majuscules à côté du prénom (« Marion AUTRENOM »)
           const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x));
-          if (caps.length) { hit = { why: `« ${seg.trim()} » porte le prénom de ${empName(owner)} mais un autre nom (${caps.join(' ')})` }; break; }
+          if (caps.length) {
+            const firstAsWritten = String(seg).split(/\s+/).filter((x) => f.includes(norm(x))).join(' ') || owner.first_name;
+            hit = { why: `« ${seg.trim()} » porte le prénom de ${empName(owner)} mais un autre nom (${caps.join(' ')})`, other_first: capFirst(firstAsWritten), other_last: caps.join(' ') };
+            break;
+          }
         }
       }
       if (hit) out.push({ id: d.id, title: d.title, employee_id: owner.id, employee: empName(owner), ...hit });
@@ -1704,8 +1709,27 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
   };
 
   /** Fiche créée depuis l'import : stagiaire (en cours ou terminé), ancien salarié, salarié actuel. */
-  app.post('/api/import/fiche', auth, role('admin'), (req, res) => {
+  // Personne sans fiche repérée dans l'encadré « chez la mauvaise personne » : fiche créée (ou retrouvée) et ses documents rangés
+  app.post('/api/documents/creer-fiche-et-ranger', auth, role('admin'), (req, res) => {
     const b = req.body || {};
+    const ids = (Array.isArray(b.document_ids) ? b.document_ids : []).map(Number).filter(Boolean).slice(0, 2000);
+    if (!ids.length) throw bad('Aucun document');
+    const first = capFirst(String(b.first_name || '').trim().slice(0, 60)), last = String(b.last_name || '').trim().slice(0, 60).toUpperCase();
+    let e = q.all('SELECT * FROM employees WHERE company_id = ?', req.user.company_id).find((x) => norm(`${x.first_name} ${x.last_name}`) === norm(`${first} ${last}`));
+    if (!e) {
+      // Date d'entrée inconnue : le plus ancien bulletin rangé, sinon aujourd'hui (à vérifier sur la fiche)
+      const per = q.all(`SELECT MIN(period) AS p FROM documents WHERE company_id = ? AND period IS NOT NULL AND id IN (${ids.map(() => '?').join(',')})`, req.user.company_id, ...ids)[0]?.p;
+      const start = /^\d{4}-\d{2}-\d{2}$/.test(b.start_date || '') ? b.start_date : per ? `${per}-01` : null;
+      e = createFiche(req, { first_name: first, last_name: last, statut: b.statut, start_date: start || new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10), end_date: b.end_date });
+    }
+    let n = 0;
+    for (const id of ids) n += q.run('UPDATE documents SET employee_id = ?, place_ok = 1 WHERE id = ? AND company_id = ?', e.id, id, req.user.company_id).changes;
+    audit(req, 'document.move_new_fiche', { employee_id: e.id, n });
+    res.json({ employee_id: e.id, moved: n });
+  });
+
+  app.post('/api/import/fiche', auth, role('admin'), (req, res) => res.status(201).json(createFiche(req, req.body || {})));
+  function createFiche(req, b) {
     const first = capFirst(String(b.first_name || '').trim().slice(0, 60)), last = String(b.last_name || '').trim().slice(0, 60).toUpperCase();
     if (!first || !last) throw bad('Prénom et nom obligatoires');
     if (bogus({ first_name: first, last_name: last })) throw bad(`« ${first} ${last} » est un nom de dossier (type de document, site…), pas une personne : rangez plutôt ces fichiers dans les documents de l'entreprise ou sur la fiche du salarié`);
@@ -1724,8 +1748,8 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       VALUES (?,?,?,?,?,?,?,?,?,?)`, req.user.company_id, first, last, start, ct === 'CDI' ? null : end, ct, String(b.job_title || '').trim().slice(0, 120) || (ct === 'STAGE' ? 'Stagiaire' : null),
     st[1], st[1] ? null : end, st[1] ? null : 'Reprise des archives (import des dossiers)');
     audit(req, 'import.fiche', { employee_id: Number(r.lastInsertRowid), statut: b.statut });
-    res.status(201).json({ id: Number(r.lastInsertRowid), first_name: first, last_name: last, active: st[1], exit_date: st[1] ? null : end, contract_type: ct });
-  });
+    return { id: Number(r.lastInsertRowid), first_name: first, last_name: last, active: st[1], exit_date: st[1] ? null : end, contract_type: ct };
+  }
 
   app.post('/api/import/fichier', auth, role('admin'), express.raw({ type: () => true, limit: '60mb' }), async (req, res, next) => {
     try {

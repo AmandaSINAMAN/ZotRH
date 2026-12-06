@@ -200,5 +200,13 @@ test('import : fautes de frappe dans les noms tolérées ; rangement automatique
   await up(await pdf(['Fiche y']), 'Salaries/Paul EXEMPLO/Fiche.pdf', `&employee_id=${A.id}`);
   const auto = (await call('POST', '/api/rangement/auto')).data;
   assert.equal(auto.moved.length, 2);
+  // Personne sans fiche nommée dans le dossier : fiche créée et ses documents rangés en un clic
+  await up(await pdf(['Paie z']), 'Bulletins/Rosaline NOUVELLA/Paie.pdf', `&employee_id=${A.id}`);
+  const dd = (await call('GET', '/api/documents/rangements-douteux')).data;
+  assert.equal(dd.length, 1); assert.equal(dd[0].other_last, 'NOUVELLA'); assert.equal(dd[0].other_first, 'Rosaline');
+  const nf = await call('POST', '/api/documents/creer-fiche-et-ranger', { first_name: dd[0].other_first, last_name: dd[0].other_last, statut: 'actuel', document_ids: [dd[0].id] });
+  assert.equal(nf.status, 200, JSON.stringify(nf.data)); assert.equal(nf.data.moved, 1);
+  assert.equal(db.prepare('SELECT last_name FROM employees WHERE id = ?').get(nf.data.employee_id).last_name, 'NOUVELLA');
+  assert.equal((await call('GET', '/api/documents/rangements-douteux')).data.length, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 2);
 });

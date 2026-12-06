@@ -4875,6 +4875,7 @@ async function bogusPanel(box) {
 }
 // Documents peut-être rangés chez la mauvaise personne (deux salariés au même prénom…)
 const PLACE_CHOICE = {};
+let PLACE_NEW = [];
 async function placePanel(box) {
   await autoPlace();
   const list = await api('GET', '/api/documents/rangements-douteux').catch(() => []);
@@ -4887,6 +4888,19 @@ async function placePanel(box) {
   };
   box.innerHTML = `<div class="alert high" style="display:block;margin-bottom:12px"><strong>${list.length} document(s) peut-être chez la mauvaise personne</strong>
     <p class="small" style="margin:4px 0">Le titre ou le dossier d'origine porte un autre nom que celui du salarié. Cela arrive quand deux personnes ont le même prénom. Ouvrez le document si besoin, choisissez la bonne personne (ou « C'est bien … »), puis cliquez une seule fois sur « Appliquer mes choix ». Si la bonne personne n'a pas encore de fiche, créez-la d'abord : elle sera proposée ici.</p>
+    ${(() => {
+      // Personnes nommées dans les titres ou dossiers mais sans fiche : création de la fiche et rangement en un clic
+      const g = new Map();
+      for (const d of list.filter((x) => !x.suggest_id && x.other_last)) {
+        const k = `${d.other_first} ${d.other_last}`;
+        if (!g.has(k)) g.set(k, { first: d.other_first, last: d.other_last, ids: [] });
+        g.get(k).ids.push(d.id);
+      }
+      PLACE_NEW = [...g.values()];
+      return PLACE_NEW.map((x, i) => `<div class="card" style="margin:8px 0;padding:12px"><strong>${esc(x.first)} ${esc(x.last)}</strong> <span class="small muted">n'a pas de fiche · ${x.ids.length} document(s) à son nom</span>
+        <div class="row small" style="gap:6px;margin-top:6px;flex-wrap:wrap"><select data-pnst="${i}" style="width:auto"><option value="actuel">Salarié(e) en poste</option><option value="ancien">Ancien(ne) salarié(e)</option><option value="stagiaire_fini">Stagiaire (stage terminé)</option><option value="stagiaire">Stagiaire (en cours)</option></select>
+        <button type="button" class="small" data-pnew="${i}">Créer sa fiche et y ranger ses ${x.ids.length} document(s)</button><span class="muted">la date d'entrée est reprise du plus ancien bulletin : vérifiez-la ensuite sur la fiche</span></div></div>`).join('');
+    })()}
     ${list.map((d) => `<div class="row small" data-prow="${d.id}" style="gap:6px;margin:6px 0;flex-wrap:wrap;align-items:center">
       <a href="#" data-pv="${d.id}" data-t="${esc(d.title)}">${esc(d.title)}</a><span class="muted">chez <strong>${esc(d.employee)}</strong> · ${esc(d.why)}</span>
       <select data-psel="${d.id}" style="width:auto">${sel(d)}</select>${d.suggest_id ? '<span class="pill info">suggéré</span>' : ''}</div>`).join('')}
@@ -4894,6 +4908,13 @@ async function placePanel(box) {
   const count = () => { const n = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).length; $('#papply').disabled = !n; $('#papply').textContent = n ? `Appliquer mes choix (${n})` : 'Appliquer mes choix'; };
   box.querySelectorAll('[data-psel]').forEach((s) => s.addEventListener('change', () => { PLACE_CHOICE[s.dataset.psel] = s.value; count(); }));
   count();
+  box.querySelectorAll('[data-pnew]').forEach((b) => b.addEventListener('click', async () => {
+    const x = PLACE_NEW[Number(b.dataset.pnew)], statut = box.querySelector(`[data-pnst="${b.dataset.pnew}"]`).value;
+    if (!confirm(`Créer la fiche de ${x.first} ${x.last} et y ranger ses ${x.ids.length} document(s) ?`)) return;
+    b.disabled = true;
+    try { const r = await api('POST', '/api/documents/creer-fiche-et-ranger', { first_name: x.first, last_name: x.last, statut, document_ids: x.ids }); toast(`Fiche créée, ${r.moved} document(s) rangé(s)`); } catch (e) { toast(e.message); }
+    placePanel(box);
+  }));
   box.querySelectorAll('[data-pv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.pv}/file`, a.dataset.t); }));
   $('#papply').addEventListener('click', async () => {
     const todo = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).map((s) => ({ id: s.dataset.psel, v: s.value }));
