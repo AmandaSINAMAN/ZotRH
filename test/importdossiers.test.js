@@ -150,3 +150,23 @@ test('import : même prénom, autre nom → jamais rangé chez la mauvaise perso
   await call('PUT', `/api/documents/${id}/rangement-ok`);
   assert.equal((await call('GET', '/api/documents/rangements-douteux')).data.length, 0);
 });
+
+test('import : arborescence de processus numérotée recréée dans les documents de l\'entreprise', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos4-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  let r = (await up(await pdf(['Fiche de poste']), '07_Social/Fiche_de_poste_Assistant_v1.pdf')).data;
+  assert.equal(r.stored, true, r.reason); assert.equal(r.company, true); assert.equal(r.folder, 'Processus de la structure/07 Social');
+  r = (await up(await pdf(['Mails']), 'Procedures/03_Pedagogie/Suivi/Mails_Types_v6.pdf')).data;
+  assert.equal(r.folder, 'Processus de la structure/03 Pedagogie/Suivi');
+  // Hors arborescence numérotée : reconnu au nom
+  r = (await up(await pdf(['Mails 2']), 'Divers/Bibliotheque_Mails_Types.pdf')).data;
+  assert.equal(r.folder, 'Procédures et modèles/Modèles de mails et courriers');
+});

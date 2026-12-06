@@ -34,6 +34,10 @@ const DEFAULTS = [
   { path: 'Contrôles et contentieux', visibility: 'admin' },
   { path: 'Juridique et assurances', visibility: 'admin' },
   { path: 'Direction (confidentiel)', visibility: 'admin' },
+  { path: 'Processus de la structure', visibility: 'admin' },
+  { path: 'Procédures et modèles', visibility: 'staff' },
+  { path: 'Procédures et modèles/Modèles de mails et courriers', visibility: 'staff' },
+  { path: 'Procédures et modèles/Fiches de poste', visibility: 'staff' },
 ];
 
 /**
@@ -58,10 +62,25 @@ const RULES = [
   [/organigramme/, 'Vie de l\'entreprise/Organigramme'],
   [/note de service|note d.?information|note interne/, 'Notes de service'],
   [/consignes? (de securite|incendie)|plan d.?evacuation|registre (de securite|des accidents)|\bsst\b.{0,20}liste/, 'Santé et sécurité'],
+  [/mails? types?|modeles? (de |d.)?(mails?|e ?mails?|courriers?|lettres?)|bibliotheque.{0,20}(mails?|courriers?|modeles?)|courriers? types?|lettres? types?/, 'Procédures et modèles/Modèles de mails et courriers'],
+  [/fiches? de poste|description de poste|referentiel (de )?(competences|metiers?)/, 'Procédures et modèles/Fiches de poste'],
+  [/\bprocedures?\b|\bprocessus\b|\bprocess\b|mode operatoire|logigramme|workflow|check ?list/, 'Procédures et modèles'],
 ];
+/** Arborescence de processus numérotée (« 01_Direction », « 07_Social/Paie ») : recréée telle quelle. */
+const NUMBERED = /^\s*\d{1,3}\s*[_. )-]+\s*[A-Za-zÀ-ÿ]/;
+function processTree(relPath) {
+  const dirs = String(relPath || '').split('/').filter(Boolean);
+  const i = dirs.findIndex((d) => NUMBERED.test(d));
+  if (i < 0) return null;
+  const clean = (d) => d.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return ['Processus de la structure', ...dirs.slice(i).map(clean)].join('/');
+}
 const nrm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ');
 /** Dossier des documents de l'entreprise pour ce nom de fichier et ce chemin, ou null. */
 function folderFor(filename, relPath, text = '') {
+  // Arborescence de la structure (dossiers numérotés) : ses dossiers sont repris tels quels
+  const tree = processTree(relPath);
+  if (tree) return tree;
   const name = nrm(`${relPath || ''} ${filename || ''}`);
   for (const [re, folder] of RULES) if (re.test(name)) return folder;
   // Titre lu en tête du document (première page)
@@ -106,7 +125,7 @@ function kindOf(buf, name) {
 }
 
 const cleanPath = (p) => String(p || '').split('/').map((s) => s.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80))
-  .filter((s) => s && s !== '.' && s !== '..').slice(0, 4).join('/');
+  .filter((s) => s && s !== '.' && s !== '..').slice(0, 6).join('/');
 
 function register(app, ctx) {
   const { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express } = ctx;
