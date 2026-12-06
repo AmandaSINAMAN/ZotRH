@@ -9,7 +9,7 @@ if [[ ! -f "$ENV" ]]; then echo "Fichier de configuration introuvable : $ENV"; e
 echo "Changement des clés de chiffrement de ZotRH."
 echo "ZotRH sera arrêté environ une minute. Une sauvegarde de sécurité est faite avant toute modification."
 read -r -p "Tapez OUI pour continuer : " ANSWER
-[[ "$ANSWER" == "OUI" ]] || { echo "Annulé."; exit 1; }
+[[ "${ANSWER^^}" == "OUI" ]] || { echo "Annulé."; exit 1; }
 systemctl stop zotrh-update.timer zotrh-backup.timer 2>/dev/null || true
 systemctl stop zotrh
 cd "$APP"
