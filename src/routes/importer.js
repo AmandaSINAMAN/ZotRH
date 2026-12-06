@@ -580,13 +580,13 @@ function register(app, ctx) {
           const caps = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{2,}\b/g) || []).map((x) => norm(x)).filter((x) => !GENERIC.has(x.toLowerCase()) && !MONTHS.has(x) && !f.includes(x) && !notName.has(x.toUpperCase()));
           if (caps.length) {
             // Nom de famille = premier mot en majuscules (les suivants sont souvent des prénoms : « LAURET HELENE LYDIE »),
-            // en gardant les particules (« DE LA ROSA »).
-            const PART = new Set(['DE', 'DA', 'DU', 'DES', 'DOS', 'LA', 'LE', 'VAN', 'VON', 'DI', 'MC']);
-            const raw = (String(seg).match(/\b[A-ZÀ-Ý][A-ZÀ-Ý'-]{1,}\b/g) || []).map((x) => norm(x).toUpperCase());
-            let i = raw.indexOf(caps[0].toUpperCase()); const lastW = [];
-            while (i > 0 && PART.has(raw[i - 1])) i--;
-            for (; i < raw.length && (PART.has(raw[i]) || !lastW.some((x) => !PART.has(x))); i++) lastW.push(raw[i]);
-            const otherLast = lastW.join(' ');
+            // Particules gardées avec le nom (« DE LA ROSA », « BEN DAOUD », « AIT ALI ») ; le mot qui suit une particule est pris même en minuscules
+            const PART = new Set(['DE', 'DA', 'DU', 'DES', 'DOS', 'LA', 'LE', 'VAN', 'VON', 'DI', 'MC', 'BEN', 'BENT', 'BOU', 'ABD', 'EL', 'AL', 'AIT', 'OULD', 'DEL', 'DELLA', 'SAINT', 'ST', 'MAC', 'O']);
+            const tok = String(seg).split(/\s+/).filter(Boolean), up = tok.map((x) => norm(x).toUpperCase());
+            let i = up.indexOf(caps[0].toUpperCase()); const lastW = [];
+            while (i > 0 && PART.has(up[i - 1]) && tok[i - 1] === tok[i - 1].toUpperCase()) i--;
+            for (; i >= 0 && i < tok.length && (PART.has(up[i]) || !lastW.some((x) => !PART.has(x))); i++) { if (!PART.has(up[i]) && (GENERIC.has(up[i].toLowerCase()) || MONTHS.has(up[i]))) break; lastW.push(up[i]); }
+            const otherLast = (lastW.some((x) => !PART.has(x)) ? lastW : caps.slice(0, 1).map((x) => x.toUpperCase())).join(' ');
             const firstAsWritten = String(seg).split(/\s+/).filter((x) => f.includes(norm(x))).join(' ') || owner.first_name;
             const same = emps.find((e) => e.id !== owner.id && norm(e.last_name) === norm(otherLast) && norm(e.first_name).split(' ')[0] === norm(firstAsWritten).split(' ')[0]);
             hit = same
