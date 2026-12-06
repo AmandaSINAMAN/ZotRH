@@ -988,7 +988,7 @@ function register(app, ctx) {
       if (!e.medical_visit_date) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
       if (e.mutuelle === 'a_traiter') push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
-      if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB dans le coffre-fort. Demandez un RIB au salarié et importez-le (ZotRH lira l\'IBAN), ou saisissez-le dans la fiche.'));
+      if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB enregistré. Le salarié peut l\'indiquer lui-même dans son espace (Mes coordonnées, avec son RIB) : vous validez ensuite sa demande en haut de la page Salariés. Vous pouvez aussi le saisir dans la fiche.'));
       else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document : confirmez-le auprès du salarié (de vive voix) avant le prochain virement, puis cochez « IBAN vérifié » dans la fiche.' });
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
@@ -1047,6 +1047,12 @@ function register(app, ctx) {
   app.post('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
     try {
       const b = req.body || {};
+      if (b.action === 'clear_all') {
+        // Tous les salaires de base vidés (fiches en poste) : à ressaisir, bulletin ou contrat sous les yeux
+        const r = q.run('UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE company_id = ? AND active = 1 AND base_salary_cents IS NOT NULL', req.user.company_id);
+        audit(req, 'salaires.controle', { action: 'clear_all', n: Number(r.changes) });
+        return res.json({ done: Number(r.changes) });
+      }
       const ids = (Array.isArray(b.employee_ids) ? b.employee_ids : [b.employee_id]).map(Number).filter(Boolean);
       let done = 0;
       for (const id of ids) {

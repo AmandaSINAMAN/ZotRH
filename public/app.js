@@ -286,6 +286,7 @@ async function viewHome(v) {
       </div></header>
     <section class="home-hello"><h1>${hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir'}${e.first_name ? ` ${esc(e.first_name)}` : ''}</h1>
       <p class="muted">Que souhaitez-vous faire ?</p></section>
+    ${NAV_ROLE === 'employee' && ME.employee ? '<div class="card" id="hbank" hidden style="margin-bottom:16px"></div>' : ''}
     <div class="home-tiles">${doms.map((d, i) => {
       const go = d.items.find(([h]) => h === DOMAIN_PREF[d.name])?.[0] || d.items[0][0];
       const sub = few ? (SECTIONS.includes(sectionOf(d.items[0][1])) ? sectionOf(d.items[0][1]) : '') : d.items.slice(0, 3).map(([, r]) => r.label).join(' · ') + (d.items.length > 3 ? '…' : '');
@@ -296,6 +297,9 @@ async function viewHome(v) {
   v.querySelectorAll('[data-vw]').forEach((b) => b.addEventListener('click', () => { if (VIEW === b.dataset.vw) return; VIEW = b.dataset.vw; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } router(); }));
   $('#hcosel')?.addEventListener('change', async (ev) => { try { await api('POST', '/api/session/company', { company_id: Number(ev.target.value) }); ME = null; location.hash = '#/accueil'; router(); } catch (err) { toast(err.message); } });
   $('#hlogout').addEventListener('click', () => $('#logout').click());
+  // Salarié sans compte bancaire enregistré : il l'indique tout de suite, avec son RIB (validé ensuite par le service RH)
+  const hb = $('#hbank');
+  if (hb) api('GET', '/api/me/banque').then((b) => { if (!b.has_iban && !b.pending && document.body.contains(hb)) { hb.hidden = false; myBankCard(hb); } }).catch(() => {});
 }
 
 /** Carte de l'utilisateur (bas du menu) et fil d'Ariane en haut de page. */
@@ -4761,6 +4765,7 @@ async function salaryPanel(box) {
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Contrôler les salaires de base</h2><button type="button" class="ghost small" id="salclose">Fermer</button></div>
     <p class="small muted">Pour chaque salarié en poste : le salaire de la fiche, et celui lu sur son dernier bulletin (seulement si la ligne « Salaire de base » est complète : heures × taux = montant). ${r.suspects ? `<strong>${r.suspects} salaire(s) à regarder en priorité.</strong>` : ''}</p>
     ${sus.length ? `<p><button type="button" id="salsus">Vider les ${sus.length} salaire(s) signalé(s) en rouge ou orange</button> <small class="muted">puis saisissez le bon montant (bulletin ou contrat sous les yeux)</small></p>` : ''}
+    <p><button type="button" class="ghost danger" id="salall">Vider tous les salaires (repartir de zéro)</button> <small class="muted">le brut et le net estimé seront vides jusqu'à ce que vous saisissiez le bon salaire de base</small></p>
     ${auto.length ? `<p><button type="button" class="ghost" id="salclear">Vider les ${auto.length} salaire(s) remplis automatiquement</button> <small class="muted">vous les saisirez ensuite à la main, ou avec « Prendre le bulletin »</small></p>` : ''}
     <div class="table-wrap"><table><thead><tr><th>Salarié</th><th class="num">Fiche</th><th class="num">Dernier bulletin</th><th>Remarque</th><th>Corriger</th></tr></thead><tbody>
     ${r.rows.map((x) => `<tr><td><strong>${esc(x.employee)}</strong>${x.src?.title ? `<small class="muted" style="display:block">lu dans « ${esc(x.src.title)} »${x.src.how === 'ia' ? ' (IA)' : ''}</small>` : ''}</td>
@@ -4776,6 +4781,7 @@ async function salaryPanel(box) {
   const act = async (body) => { await api('POST', '/api/salaires/controle', body); toast('Enregistré'); await router(); if ($('#impbox')) salaryPanel($('#impbox')); };
   $('#salclose').addEventListener('click', () => { box.innerHTML = ''; });
   $('#salsus')?.addEventListener('click', () => { if (confirm(`Vider les ${sus.length} salaire(s) signalé(s) ? Ces fiches n'auront plus de salaire de base tant que vous ne l'aurez pas saisi.`)) act({ action: 'clear', employee_ids: sus }); });
+  $('#salall')?.addEventListener('click', () => { if (confirm('Vider le salaire de base de TOUS les salariés en poste ? Le brut et le net estimé seront vides jusqu\'à ce que vous saisissiez chaque salaire (bulletin ou contrat sous les yeux).')) act({ action: 'clear_all' }); });
   $('#salclear')?.addEventListener('click', () => { if (confirm(`Vider les ${auto.length} salaire(s) remplis automatiquement ? Les salaires saisis à la main ne sont pas touchés.`)) act({ action: 'clear', employee_ids: auto }); });
   box.querySelectorAll('[data-salv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.salv}/file`, a.dataset.t); }));
   box.querySelectorAll('.salf').forEach((f) => f.addEventListener('submit', (ev) => { ev.preventDefault(); const v = f.v.value.trim(); if (!v) return toast('Indiquez un montant'); act({ action: 'set', employee_id: Number(f.dataset.id), value: v }); }));
@@ -4797,7 +4803,7 @@ async function todoPanel(box, emps, sites) {
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan, sans texte lisible par la machine. Ouvrez-le (bouton « Voir ») et recopiez l'information.</li>` : ''}
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
       ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}
-      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN lus dans un RIB, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanall">J'ai vérifié les ${ibanIds.length} IBAN</button>` : ''}</li>` : ''}</ul>
+      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN lus dans un RIB, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanall">J'ai vérifié les ${ibanIds.length} IBAN</button> <button type="button" class="ghost small" id="tdibanask">Les effacer et les demander aux salariés</button>` : ''}</li>` : ''}</ul>
     ${ia && ia.available ? `<details class="alert low" id="iabox" style="display:block;margin:10px 0"${ia.available && ia.enabled ? ' open' : ''}><summary style="cursor:pointer"><strong>Lecture des scans par l'intelligence artificielle</strong> <small class="muted">${!ia.available ? 'non configurée' : ia.enabled ? 'activée' : 'désactivée'} (facultatif)</small></summary>
       <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
       ${!ia.available ? '<p class="small"><span class="pill bad">non configurée</span> La clé de l\'intelligence artificielle (ANTHROPIC_API_KEY) est absente du serveur : ajoutez-la dans /etc/zotrh/zotrh.env puis redémarrez ZotRH.</p>' : `
@@ -4813,6 +4819,10 @@ async function todoPanel(box, emps, sites) {
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
   const ibanOk = async (ids, how) => { for (const id of ids) await api('POST', `/api/employees/${id}/iban-confirme`, { how }); toast(`${ids.length} IBAN confirmé(s)`); todoPanel(box, emps, sites); };
   box.querySelectorAll('[data-tdiban]').forEach((x) => x.addEventListener('click', () => { if (confirm('Avez-vous vérifié cet IBAN avec le salarié (de vive voix, ou sur le RIB qu\'il vous a remis lui-même) ?')) ibanOk([Number(x.dataset.tdiban)], 'liste reste à faire'); }));
+  $('#tdibanask')?.addEventListener('click', async () => {
+    if (!confirm(`Effacer les ${ibanIds.length} IBAN non vérifiés ? Chaque salarié sera invité à indiquer son compte dans son espace (Mes coordonnées), avec son RIB ; vous validerez ensuite chaque demande en haut de la page Salariés. Les salariés sans compte ZotRH devront d'abord être invités.`)) return;
+    try { const x = await api('POST', '/api/banque/iban-a-demander'); toast(`${x.cleared} IBAN effacé(s) : les salariés sont invités à indiquer leur compte`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); }
+  });
   $('#tdibanall')?.addEventListener('click', () => { if (confirm(`Confirmer les ${ibanIds.length} IBAN ? Faites-le seulement si ces RIB vous ont été remis par les salariés eux-mêmes (dossiers d'embauche). Un IBAN modifié plus tard devra de nouveau être confirmé.`)) ibanOk(ibanIds, 'confirmation groupée (RIB des dossiers)'); });
   $('#iaon')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: true }); toast('Lecture par l\'IA activée'); todoPanel(box, emps, sites); });
   $('#iaoff')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: false }); toast('Lecture par l\'IA désactivée'); todoPanel(box, emps, sites); });

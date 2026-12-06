@@ -530,3 +530,21 @@ test('RIB : le salarié demande le changement depuis son espace, le service RH v
   b = await (await s('GET', '/api/me/banque')).json();
   assert.match(b.iban_masked, /0189|189/); assert.equal(b.last.status, 'refused');
 });
+
+test('repartir de zéro : tous les salaires vidés ; IBAN non vérifiés effacés et demandés aux salariés', async (t) => {
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const x = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', iban: 'FR7630006000011234567890189' })).json();
+  const y = await (await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Payet', start_date: '2020-01-06', iban: 'FR1420041010050500013M02606' })).json();
+  await a('PUT', `/api/employees/${x.id}`, { base_salary: 2100 });
+  await a('POST', `/api/employees/${y.id}/iban-confirme`, {});
+  const before = (await (await a('GET', '/api/employees')).json());
+  assert.ok(before.some((e) => e.iban_masked || e.has_iban || e.iban), 'IBAN présents');
+  assert.equal((await a('POST', '/api/salaires/controle', { action: 'clear_all' })).status, 200);
+  const cleared = await (await a('POST', '/api/banque/iban-a-demander')).json();
+  assert.equal(cleared.cleared, 1, 'seul l\'IBAN non vérifié est effacé');
+  const todo = await (await a('GET', '/api/employees/a-completer')).json();
+  const lea = todo.employees.find((e) => e.employee_id === x.id);
+  assert.ok(lea.items.some((i) => i.field === 'iban'), 'IBAN redevenu à demander');
+  assert.ok(!todo.employees.find((e) => e.employee_id === y.id)?.items.some((i) => /iban/.test(i.field)), 'IBAN vérifié gardé');
+});

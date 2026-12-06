@@ -93,6 +93,17 @@ function register(app, ctx) {
   });
 
   // ---------- Côté service RH ----------
+  /** IBAN lus automatiquement et jamais vérifiés : effacés, et demandés aux salariés (qui les saisissent avec leur RIB). */
+  app.post('/api/banque/iban-a-demander', auth, role('admin'), (req, res) => {
+    const emps = q.all('SELECT id, first_name FROM employees WHERE company_id = ? AND active = 1 AND iban_enc IS NOT NULL AND iban_checked_at IS NULL', req.user.company_id);
+    for (const e of emps) {
+      q.run('UPDATE employees SET iban_enc = NULL, bic = NULL, iban_changed_at = NULL WHERE id = ?', e.id);
+      push?.toEmployee(e.id, { title: 'Votre RIB', body: 'Indiquez le compte sur lequel votre salaire doit être versé (Mes coordonnées), avec votre RIB.', url: '/#/mes-coordonnees', tag: 'securite' });
+    }
+    audit(req, 'banque.iban_demandes', { n: emps.length });
+    res.json({ cleared: emps.length });
+  });
+
   app.get('/api/banque/demandes', auth, role('admin'), (req, res) => {
     res.json(q.all(`SELECT r.id, r.employee_id, r.iban_enc, r.bic, r.document_id, r.created_at, e.first_name, e.last_name, e.iban_enc AS cur_enc
       FROM iban_requests r JOIN employees e ON e.id = r.employee_id WHERE r.company_id = ? AND r.status = 'pending' ORDER BY r.created_at`, req.user.company_id)
