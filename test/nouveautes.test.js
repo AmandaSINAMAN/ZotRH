@@ -538,7 +538,7 @@ test('lecture des scans par l\'IA : une erreur (clé refusée) est expliquée et
   assert.equal(tst.ok, false); assert.match(tst.message, /clé/);
 });
 
-test('RIB : le salarié demande le changement depuis son espace, le service RH valide après vérification', async (t) => {
+test('RIB : le salarié enregistre lui-même son IBAN, appliqué tout de suite après son mot de passe', async (t) => {
   const client = setup(t); const a = client(); const s = client();
   await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
   const lea = await (await a('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06' })).json();
@@ -546,24 +546,24 @@ test('RIB : le salarié demande le changement depuis son espace, le service RH v
   await s('POST', '/api/login', { email: 'lea@d.re', password: 'Zt-essai-2026!' });
   let b = await (await s('GET', '/api/me/banque')).json();
   assert.equal(b.has_iban, false);
-  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 188' })).status, 400, 'clé de contrôle fausse');
-  const r = await (await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189' })).json();
+  const pw = 'Zt-essai-2026!';
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189' })).status, 401, 'mot de passe obligatoire');
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189', password: 'faux' })).status, 401);
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 188', password: pw })).status, 400, 'clé de contrôle fausse');
+  const r = await (await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189', password: pw })).json();
+  assert.match(r.iban_masked, /189/);
   assert.equal((await s('POST', `/api/me/banque/${r.id}/rib`, null, Buffer.from('%PDF-1.4 rib'))).status, 201);
   b = await (await s('GET', '/api/me/banque')).json();
-  assert.ok(b.pending && b.pending.has_document); assert.equal(b.has_iban, false, 'pas appliqué avant validation');
-  // Le salarié ne peut pas valider lui-même
-  assert.equal((await s('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve', verified: true })).status, 403);
-  const list = await (await a('GET', '/api/banque/demandes')).json();
-  assert.equal(list.length, 1); assert.equal(list[0].iban, 'FR7630006000011234567890189');
-  assert.equal((await a('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve' })).status, 400, 'vérification obligatoire');
-  assert.equal((await a('POST', `/api/banque/demandes/${r.id}`, { decision: 'approve', verified: true })).status, 200);
+  assert.equal(b.has_iban, true, 'appliqué tout de suite'); assert.equal(b.pending, null);
+  // Le virement n'est pas bloqué : le salarié a confirmé avec son mot de passe
+  const emp = (await (await a('GET', '/api/employees')).json()).find((e) => e.id === lea.id);
+  assert.equal(emp.has_iban, true);
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189', password: pw })).status, 400, 'déjà enregistré');
+  // Deux changements au plus en 30 jours
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR14 2004 1010 0505 0001 3M02 606', password: pw })).status, 201);
+  assert.equal((await s('POST', '/api/me/banque', { iban: 'FR76 3000 6000 0112 3456 7890 189', password: pw })).status, 400, 'limite atteinte');
   b = await (await s('GET', '/api/me/banque')).json();
-  assert.equal(b.has_iban, true); assert.equal(b.checked, true); assert.equal(b.pending, null);
-  // Nouvelle demande refusée : le compte reste le même
-  const r2 = await (await s('POST', '/api/me/banque', { iban: 'FR14 2004 1010 0505 0001 3M02 606' })).json();
-  await a('POST', `/api/banque/demandes/${r2.id}`, { decision: 'refuse', note: 'Non confirmée' });
-  b = await (await s('GET', '/api/me/banque')).json();
-  assert.match(b.iban_masked, /0189|189/); assert.equal(b.last.status, 'refused');
+  assert.match(b.iban_masked, /606/);
 });
 
 test('repartir de zéro : tous les salaires vidés ; IBAN non vérifiés effacés et demandés aux salariés', async (t) => {

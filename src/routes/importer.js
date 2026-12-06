@@ -408,7 +408,9 @@ function register(app, ctx) {
     return 'application/octet-stream';
   }
   // Mots des dossiers de classement (jamais un nom de personne)
-  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations'.split(' '));
+  const GENERIC = new Set('documents document docs doc bulletin bulletins de du des la le les paie paies contrat contrats avenant avenants autres autre stage stages stagiaire stagiaires salaries salarie anciens ancien archives archive administratif administratifs mutuelle visite visites medicale medicales formation formations diplome diplomes entretien entretiens rh dossier dossiers personnel personnels fpa cv divers scan scans pieces piece identite et a sortis sortie sorties convention conventions attestation attestations elements element variables variable arret arrets maladie maladies certificat certificats conge conges absence absences note notes frais fiche fiches poste postes reglement interieur signe signes accident travail medecine nord sud est ouest centre siege agence antenne site sites equipe equipes service services pole poles direction comptabilite factures facture courrier courriers'.split(' '));
+  /** Dossier qui ne nomme qu'un type de document, un site ou l'entreprise (« Eléments variables », « DISCIPLINA SUD ») : jamais une personne. */
+  const genericDir = (d, companyKey) => { const w = key(d).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return !w.length || w.every((x) => GENERIC.has(x) || x === companyKey || x.length < 2); };
   /** Dossier du chemin qui ressemble à « Prénom NOM » : 2 à 4 mots, sans chiffre, pas un dossier de classement. */
   function personDir(dirs) {
     for (let i = dirs.length - 1; i >= 0; i--) {
@@ -523,7 +525,8 @@ function register(app, ctx) {
         if (depth < 0 && opts.depth !== undefined && opts.depth !== '' && Number(opts.depth) >= -1) depth = Math.min(dirs.length - 1, Number(opts.depth));
         if (depth < 0 && opts.depth === undefined) depth = dirs.length - 1; // fichier rangé seul : pas de dossiers de classement repris
       }
-      for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) { const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
+      const coKey = key(q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id)?.name || '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ')[0] || '';
+      for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) { if (genericDir(dirs[i], coKey)) continue; const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
       if (!found && !opts.company_folder) found = matchEmployee(emps, clean);
       // Document de l'entreprise (livret d'accueil, charte, règlement, plan de formation, DSN…) : rangé dans « Documents de l'entreprise »
@@ -543,12 +546,15 @@ function register(app, ctx) {
         const g = personDir(dirs);
         return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
       }
-      const emp = found.emp;
+      let emp = found.emp;
       // Contrôle : le nom du fichier désigne clairement une autre personne (nom et prénom, ou matricule) que le
       // dossier où il se trouve → non rangé, à vérifier (évite un document glissé dans le dossier d'un collègue)
       if (/^dossier/.test(found.method || '')) {
         const byFile = matchEmployee(emps, clean);
-        if (byFile && byFile.emp.id !== emp.id && ['nom et prénom', 'matricule'].includes(byFile.method)) {
+        // Le nom du fichier et un dossier plus haut désignent la même personne (« Alice NATIVEL/…/Alice NATIVEL - arrêt.pdf ») : ils l'emportent
+        const upper = byFile && byFile.emp.id !== emp.id ? dirs.findIndex((d) => matchEmployee([byFile.emp], d.replace(/[_\-.]+/g, ' '))) : -1;
+        if (upper >= 0 && ['nom et prénom', 'matricule'].includes(byFile.method)) { found = { emp: byFile.emp, method: `dossier « ${dirs[upper]} » et nom du fichier` }; depth = upper; emp = found.emp; }
+        else if (byFile && byFile.emp.id !== emp.id && ['nom et prénom', 'matricule'].includes(byFile.method)) {
           return ({ stored: false, filename, path: relPath, employee_id: byFile.emp.id, reason: `Le nom du fichier désigne ${empName(byFile.emp)} (${byFile.method}), mais il se trouve dans le dossier de ${empName(emp)} : non rangé, à vérifier puis à déposer en choisissant le bon salarié.` });
         }
       }
@@ -1008,6 +1014,25 @@ function register(app, ctx) {
     const count = (r) => out.reduce((n, x) => n + x.items.filter((i) => i.reason === r).length, 0);
     return { employees: out, total: out.reduce((n, x) => n + x.items.length, 0), by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check') } };
   }
+  // ---------- Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») ----------
+  const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };
+  app.get('/api/employees/fiches-suspectes', auth, role('admin'), (req, res) => {
+    res.json(q.all('SELECT id, first_name, last_name FROM employees WHERE company_id = ?', req.user.company_id).filter(bogus)
+      .map((e) => ({ id: e.id, name: `${e.first_name} ${e.last_name}`, docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?', e.id).n })));
+  });
+  /** Remet chaque document de la fausse fiche sur le salarié que désigne son titre (nom et prénom ou matricule). */
+  app.post('/api/employees/:id/redistribuer', auth, role('admin'), (req, res) => {
+    const e = ownEmployee(req, req.params.id);
+    if (!bogus(e)) throw bad('Cette fiche porte un vrai nom : utilisez plutôt « Fusionner »');
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', req.user.company_id, e.id).filter((x) => !bogus(x));
+    const moved = [], left = [];
+    for (const d of q.all('SELECT id, title FROM documents WHERE employee_id = ?', e.id)) {
+      const m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+      if (m && ['nom et prénom', 'matricule', 'nom'].includes(m.method)) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); moved.push({ title: d.title, employee: empName(m.emp) }); } else left.push({ id: d.id, title: d.title });
+    }
+    audit(req, 'documents.redistribues', { from: e.id, moved: moved.length, left: left.length });
+    res.json({ moved, left });
+  });
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });

@@ -604,7 +604,7 @@ async function myBankCard(box) {
   const viewHdr = () => { const h = {}; if (NAV_ROLE === 'employee' && ME && ME.user.role !== 'employee') h['X-ZotRH-View'] = 'perso'; return h; };
   box.innerHTML = `<h2>Mes coordonnées bancaires</h2>
     <p>Compte sur lequel votre salaire est versé : <strong>${b.has_iban ? esc(b.iban_masked) : 'aucun compte enregistré'}</strong>
-      ${b.has_iban ? (b.checked ? ' <span class="pill ok">vérifié</span>' : ' <span class="pill warn">à confirmer par le service RH</span>') : ''}</p>
+      ${b.has_iban && b.changed_at ? ` <small class="muted">enregistré le ${fr(b.changed_at.slice(0, 10))}</small>` : ''}</p>
     ${b.pending ? `<div class="alert low" style="display:block"><strong>Demande en cours</strong> : nouveau compte ${esc(b.pending.iban_masked)}, envoyée le ${fr(b.pending.created_at.slice(0, 10))}.
         ${b.pending.has_document ? '' : '<br><span class="small">Pensez à joindre votre RIB : sans lui, le service RH ne pourra pas valider.</span>'}
         <br><span class="small">Le service RH va la vérifier avec vous avant de l'appliquer. D'ici là, votre salaire reste versé sur le compte actuel.</span>
@@ -614,20 +614,25 @@ async function myBankCard(box) {
       <form id="mbf" class="grid" style="margin-top:8px">
         <label>Nouvel IBAN<input name="iban" required autocomplete="off" placeholder="FR76 …" style="text-transform:uppercase"></label>
         <label>BIC (facultatif)<input name="bic" autocomplete="off" style="text-transform:uppercase"></label>
-        <label style="grid-column:1/-1">Votre RIB (PDF ou photo)<input type="file" name="rib" accept="application/pdf,image/png,image/jpeg" required></label>
-        <p class="small muted" style="grid-column:1/-1">Par sécurité, le changement n'est pas immédiat : le service RH le vérifie avec vous avant le prochain virement, et vous recevez un e-mail de confirmation. Si vous recevez un jour un e-mail de changement de RIB que vous n'avez pas demandé, prévenez tout de suite le service RH.</p>
-        <div><button type="submit">Envoyer ma demande</button></div></form></details>`;
+        <label style="grid-column:1/-1">Votre RIB (PDF ou photo, conseillé)<input type="file" name="rib" accept="application/pdf,image/png,image/jpeg"></label>
+        <label style="grid-column:1/-1">Votre mot de passe ZotRH <small class="muted">(par sécurité, pour confirmer que c'est bien vous)</small><input type="password" name="password" required autocomplete="current-password"></label>
+        <p class="small muted" style="grid-column:1/-1">Recopiez l'IBAN depuis votre RIB : la clé de contrôle est vérifiée, une faute de frappe est refusée. Le compte est enregistré tout de suite et utilisé pour le prochain salaire ; vous recevez un e-mail de confirmation. Si vous recevez un jour cet e-mail sans avoir rien changé, prévenez immédiatement le service RH et changez votre mot de passe.</p>
+        <div><button type="submit">Enregistrer mon compte</button></div></form></details>`;
   $('#mbcancel')?.addEventListener('click', async () => { if (!confirm('Annuler votre demande de changement de RIB ?')) return; await api('DELETE', '/api/me/banque/demande'); toast('Demande annulée'); myBankCard(box); });
   $('#mbf')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target, file = f.rib.files[0];
-    if (!file || !['application/pdf', 'image/png', 'image/jpeg'].includes(file.type) || file.size > 10 * 1024 * 1024) return toast('Joignez votre RIB en PDF, PNG ou JPEG (10 Mo maximum)');
+    if (file && (!['application/pdf', 'image/png', 'image/jpeg'].includes(file.type) || file.size > 10 * 1024 * 1024)) return toast('RIB : PDF, PNG ou JPEG, 10 Mo maximum');
+    const shown = String(f.iban.value).replace(/\s/g, '').toUpperCase().replace(/(.{4})/g, '$1 ').trim();
+    if (!confirm(`Vérifiez votre IBAN avant d'enregistrer :\n\n${shown}\n\nVotre prochain salaire sera versé sur ce compte.`)) return;
     const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      const r = await api('POST', '/api/me/banque', { iban: f.iban.value, bic: f.bic.value });
-      const up = await fetch(`/api/me/banque/${r.id}/rib`, { method: 'POST', headers: { 'Content-Type': file.type, ...viewHdr() }, body: file });
-      if (!up.ok) throw new Error((await up.json().catch(() => ({}))).error || 'Envoi du RIB impossible');
-      toast('Demande envoyée au service RH'); myBankCard(box);
+      const r = await api('POST', '/api/me/banque', { iban: f.iban.value, bic: f.bic.value, password: f.password.value });
+      if (file) {
+        const up = await fetch(`/api/me/banque/${r.id}/rib`, { method: 'POST', headers: { 'Content-Type': file.type, ...viewHdr() }, body: file });
+        if (!up.ok) toast('Compte enregistré, mais le RIB n\'a pas pu être joint');
+      }
+      toast(`Compte enregistré : ${r.iban_masked}`); myBankCard(box);
     } catch (err) { btn.disabled = false; toast(err.message); }
   });
 }
@@ -4752,6 +4757,26 @@ async function dupPanel(box, reload) {
   }));
 }
 /** Prénom et nom inversés (tableaux « NOM PRÉNOM » tout en majuscules) : correction en une fois. */
+/** Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») : documents remis aux bons salariés. */
+async function bogusPanel(box) {
+  const list = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="alert medium" style="display:block;margin-bottom:12px"><strong>${list.length} fiche(s) qui ne sont pas des personnes</strong>
+    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). ZotRH remet chaque document sur le salarié dont le nom figure dans le titre, puis supprime la fiche.</p>
+    ${list.map((e) => `<div class="row" style="margin-top:6px"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
+      <button type="button" class="small" data-bog="${e.id}" data-n="${esc(e.name)}">Redistribuer les documents et supprimer la fiche</button></div>`).join('')}<div id="bogres"></div></div>`;
+  box.querySelectorAll('[data-bog]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Remettre les documents de « ${b.dataset.n} » sur les bons salariés, puis supprimer cette fiche ?`)) return;
+    try {
+      const r = await api('POST', `/api/employees/${b.dataset.bog}/redistribuer`);
+      let msg = `${r.moved.length} document(s) remis sur le bon salarié.`;
+      if (!r.left.length) { try { await api('DELETE', `/api/employees/${b.dataset.bog}/fiche`); msg += ' Fiche supprimée.'; } catch (x) { msg += ` Fiche non supprimée : ${x.message}`; } }
+      else msg += ` ${r.left.length} document(s) sans nom reconnu restent sur la fiche : ouvrez-la pour les déplacer (coffre-fort › Changer de salarié), puis recommencez.`;
+      toast(msg); await router();
+      const res = $('#bogres'); if (res) res.innerHTML = `<p class="small">${esc(msg)}</p>${r.left.length ? `<ul class="small">${r.left.slice(0, 15).map((d) => `<li>${esc(d.title)}</li>`).join('')}</ul>` : ''}`;
+    } catch (x) { toast(x.message); }
+  }));
+}
 async function namesPanel(box) {
   const rows = await api('GET', '/api/employees/noms-a-verifier').catch(() => []);
   if (!rows.length) { box.innerHTML = ''; return; }
@@ -4966,7 +4991,7 @@ async function viewEmployees(v) {
       <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
-      <div id="bankbox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
+      <div id="bankbox"></div><div id="susbox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="tabs" id="emptabs"><button type="button" class="btnlike small" data-tab="cur">Salariés en poste (${cur.length})</button><button type="button" class="btnlike small ghost" data-tab="old">Anciens salariés (${old.length})</button></div>
     <div class="card" id="curcard"><div class="table-wrap"><table id="emptab">
       <thead><tr class="grp"><th colspan="4">Professionnel</th><th colspan="${admin ? 8 : 5}" class="conf">Confidentiel — service RH</th></tr>
@@ -5011,6 +5036,7 @@ async function viewEmployees(v) {
   $('#coordbtn')?.addEventListener('click', () => coordGrid($('#impbox'), emps));
   if (admin) dupPanel($('#dupbox'), () => router());
   if (admin) namesPanel($('#nombox'));
+  if (admin) bogusPanel($('#susbox'));
   if (admin) bankRequestsBox($('#bankbox'));
   v.querySelectorAll('[data-gobank]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); $('#bankbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   $('#dosbtn').addEventListener('click', () => {

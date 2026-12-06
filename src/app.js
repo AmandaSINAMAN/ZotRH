@@ -655,20 +655,22 @@ function createApp(db, opts = {}) {
   ].filter(Boolean).map((x) => x.toLowerCase()))];
   const whoIs = (req) => { const e = req.user.employee_id ? q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id) : null; return e ? `${e.first_name} ${e.last_name}` : req.user.email; };
   const nowRe = () => new Date().toLocaleString('fr-FR', { timeZone: 'Indian/Reunion', dateStyle: 'long', timeStyle: 'short' });
-  function ibanChanged(req, empId, oldIban, newIban) {
+  // self = saisi par le salarié lui-même dans son espace, après avoir retapé son mot de passe : appliqué tout de suite
+  function ibanChanged(req, empId, oldIban, newIban, self = false) {
     if ((oldIban || null) === (newIban || null)) return;
-    q.run("UPDATE employees SET iban_changed_at = datetime('now'), iban_changed_by = ?, iban_checked_at = NULL WHERE id = ?", req.user.id, empId);
+    q.run(`UPDATE employees SET iban_changed_at = datetime('now'), iban_changed_by = ?, iban_checked_at = ${self ? "datetime('now')" : 'NULL'} WHERE id = ?`, req.user.id, empId);
     const e = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', empId);
     audit(req, 'employee.iban_change', { id: empId, avant: oldIban ? maskIban(oldIban) : null, apres: newIban ? maskIban(newIban) : null });
     const who = whoIs(req), name = `${e.first_name} ${e.last_name}`;
     for (const to of adminEmails(req.user.company_id)) {
       mail.send(req.user.company_id, { to, subject: `RIB modifié : ${name}`, title: 'Coordonnées bancaires modifiées', category: 'securite', force: true,
-        lines: [`Le RIB de ${name} a été ${oldIban ? 'modifié' : 'ajouté'} par ${who}, le ${nowRe()}.`, `Nouveau compte : ${newIban ? maskIban(newIban) : 'supprimé'}.`,
+        lines: self ? [`${name} a ${oldIban ? 'modifié' : 'indiqué'} son RIB depuis son espace salarié, le ${nowRe()}, après avoir saisi son mot de passe.`, `Nouveau compte : ${maskIban(newIban)}. Il est utilisé dès le prochain virement.`,
+          'Le salarié a reçu un e-mail de confirmation. Rien à faire de votre côté, sauf si ce changement vous paraît anormal.'] : [`Le RIB de ${name} a été ${oldIban ? 'modifié' : 'ajouté'} par ${who}, le ${nowRe()}.`, `Nouveau compte : ${newIban ? maskIban(newIban) : 'supprimé'}.`,
           'Avant le prochain virement, confirmez ce changement directement auprès du salarié (de vive voix ou au numéro que vous connaissez déjà, jamais à un numéro donné dans un e-mail).',
           'Si vous n\'êtes pas à l\'origine de ce changement, vérifiez-le sans attendre : la fraude au changement de RIB est fréquente.'] }).catch(() => {});
     }
     const u = q.get('SELECT email FROM users WHERE employee_id = ? AND company_id = ?', empId, req.user.company_id);
-    if (u && oldIban) {
+    if (u && (oldIban || self)) {
       mail.send(req.user.company_id, { to: u.email, subject: 'Votre RIB a été modifié dans ZotRH', title: 'Vos coordonnées bancaires ont changé', category: 'securite', force: true,
         lines: [`Bonjour ${e.first_name},`, `Le compte sur lequel votre salaire est versé a été modifié le ${nowRe()} (nouveau compte : ${newIban ? maskIban(newIban) : 'supprimé'}).`,
           'Si vous êtes à l\'origine de cette demande, il n\'y a rien à faire.', 'Sinon, prévenez immédiatement votre service RH.'] }).catch(() => {});
@@ -2382,7 +2384,7 @@ function createApp(db, opts = {}) {
   docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
   fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
   demandes.register(app, { q, auth, bad });
-  banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged });
+  banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged, verifyPassword });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
