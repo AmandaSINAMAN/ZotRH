@@ -170,3 +170,35 @@ test('import : arborescence de processus numérotée recréée dans les document
   r = (await up(await pdf(['Mails 2']), 'Divers/Bibliotheque_Mails_Types.pdf')).data;
   assert.equal(r.folder, 'Procédures et modèles/Modèles de mails et courriers');
 });
+
+test('import : fautes de frappe dans les noms tolérées ; rangement automatique de ce qui est sûr', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos5-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}${extra}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Rosaline', last_name: 'Bertoliano', start_date: '2024-01-08' })).data;
+  const B = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2024-01-08' })).data;
+  // Lettres inversées dans le nom, une lettre changée dans le prénom : reconnue
+  let r = (await up(await pdf(['Contrat']), 'Salaries/Rosaleine BERTOLIANO/Contrat.pdf')).data;
+  assert.equal(r.employee_id, A.id, r.reason);
+  r = (await up(await pdf(['Avenant']), 'Salaries/Rosaline BERTOILANO/Avenant.pdf')).data;
+  assert.equal(r.employee_id, A.id, r.reason);
+  // Trop d'écart : pas deviné
+  r = (await up(await pdf(['Autre']), 'Salaries/Rosa BARTALINO/Autre.pdf')).data;
+  assert.notEqual(r.employee_id, A.id);
+
+  // Fausse fiche : le nom de famille seul (unique) suffit, rangé automatiquement à l'ouverture
+  const bog = (await call('POST', '/api/employees', { first_name: 'Eléments', last_name: 'VARIABLES', start_date: '2024-01-08' })).data;
+  await up(await pdf(['Arret x']), 'x/Arret EXEMPLO mars.pdf', `&employee_id=${bog.id}`);
+  // Document chez la mauvaise personne, la bonne étant reconnue par nom et prénom
+  await up(await pdf(['Fiche y']), 'Salaries/Paul EXEMPLO/Fiche.pdf', `&employee_id=${A.id}`);
+  const auto = (await call('POST', '/api/rangement/auto')).data;
+  assert.equal(auto.moved.length, 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM documents WHERE employee_id = ?').get(B.id).n, 2);
+});

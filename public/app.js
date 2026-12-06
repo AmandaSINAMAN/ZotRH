@@ -4789,7 +4789,15 @@ async function dupPanel(box, reload) {
 /** Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») : documents remis aux bons salariés. */
 // Choix faits dans la liste (gardés si la liste est réaffichée)
 const BOG_CHOICE = {};
+// Ce que ZotRH a trouvé avec certitude est rangé tout seul à l'ouverture (une fois par affichage de la page)
+let AUTO_PLACED = { at: 0, p: null };
+function autoPlace() {
+  if (Date.now() - AUTO_PLACED.at < 20000) return AUTO_PLACED.p;
+  AUTO_PLACED = { at: Date.now(), p: api('POST', '/api/rangement/auto').catch(() => ({ moved: [] })).then((r) => { if (r.moved.length) toast(`${r.moved.length} document(s) rangé(s) automatiquement chez la bonne personne`); }) };
+  return AUTO_PLACED.p;
+}
 async function bogusPanel(box) {
+  await autoPlace();
   const list = await api('GET', '/api/employees/fiches-suspectes').catch(() => []);
   if (!list.length) { box.innerHTML = ''; return; }
   const emps = (await api('GET', '/api/employees').catch(() => [])).filter((e) => !list.some((b) => b.id === e.id));
@@ -4868,6 +4876,7 @@ async function bogusPanel(box) {
 // Documents peut-être rangés chez la mauvaise personne (deux salariés au même prénom…)
 const PLACE_CHOICE = {};
 async function placePanel(box) {
+  await autoPlace();
   const list = await api('GET', '/api/documents/rangements-douteux').catch(() => []);
   if (!list.length) { box.innerHTML = ''; return; }
   const emps = await api('GET', '/api/employees').catch(() => []);

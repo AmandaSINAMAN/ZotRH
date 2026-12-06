@@ -422,6 +422,19 @@ function register(app, ctx) {
     return null;
   }
   /** Salarié reconnu dans un texte (nom de dossier ou de fichier). */
+  /** Écart entre deux mots : lettres remplacées, ajoutées, retirées ou inversées (« HIVANHOE » / « HIVANOHE » = 1). */
+  function typoDist(a, b) {
+    if (a === b) return 0;
+    if (Math.abs(a.length - b.length) > 2) return 9;
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+      const c = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+    return d[a.length][b.length];
+  }
   const MONTHS = new Set('JANVIER FEVRIER MARS AVRIL MAI JUIN JUILLET AOUT SEPTEMBRE OCTOBRE NOVEMBRE DECEMBRE JANV FEV AVR JUIL SEPT OCT NOV DEC AU DU LE PDF SCAN COPIE SIGNE SIGNEE'.split(' '));
   function matchEmployee(emps, text) {
     const words = new Set(norm(text).split(' ').filter(Boolean));
@@ -434,6 +447,12 @@ function register(app, ctx) {
     // Nom et prénom en mots entiers (évite qu'un nom très court soit trouvé dans un autre mot)
     const byName = one(emps.filter((e) => has(e.last_name) && has(e.first_name)));
     if (byName) return { emp: byName, method: 'nom et prénom' };
+    // Faute de frappe (« Madelaine » pour « Madeleine », lettres inversées) : nom et prénom tous deux présents,
+    // 1 lettre d'écart par mot (2 pour un mot long), 2 au total au plus, et une seule personne possible
+    const nearCost = (name) => { let tot = 0; for (const t of norm(name).split(' ').filter(Boolean)) { if (words.has(t)) continue; const c = Math.min(...[...words].map((w) => typoDist(t, w))); if (c > (t.length >= 9 ? 2 : t.length >= 5 ? 1 : 0)) return Infinity; tot += c; } return tot; };
+    const fuzzy = emps.filter((e) => { const c = nearCost(e.first_name) + nearCost(e.last_name); return c > 0 && c <= 2; });
+    const byNear = one(fuzzy);
+    if (byNear) return { emp: byNear, method: 'nom et prénom', typo: true };
     // Mots qui restent une fois retirés ceux de la personne et les mots de classement (« arrêt », dates…) :
     // s'il reste un autre nom (« Marion AUTRENOM » pour la fiche « Marion NOMFICHE »), ce n'est pas elle.
     const rest = (e, part) => [...words].filter((w) => !norm(part).split(' ').includes(w) && !GENERIC.has(w.toLowerCase()) && !MONTHS.has(w) && !/\d/.test(w) && w.length > 2);
@@ -1164,6 +1183,28 @@ function register(app, ctx) {
     return m && ['nom', 'prénom', 'nom et prénom'].includes(m.method) ? { suggest_id: m.emp.id, suggest: empName(m.emp), suggest_how: m.method } : {};
   }
   // Par lots (budget de temps) : de gros scans ne font jamais attendre la page au-delà de quelques secondes
+  const AUTO_METHODS = ['nom et prénom', 'matricule', 'nom'];
+  /** Rangement automatique de ce que ZotRH a trouvé avec certitude : fausses fiches et documents chez la mauvaise personne. */
+  function autoPlace(companyId) {
+    const out = [];
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter((x) => !bogus(x));
+    for (const f of q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter(bogus)) {
+      for (const d of q.all('SELECT id, title FROM documents WHERE employee_id = ?', f.id)) {
+        const m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+        if (m && AUTO_METHODS.includes(m.method)) { q.run('UPDATE documents SET employee_id = ? WHERE id = ?', m.emp.id, d.id); out.push({ title: d.title, employee: empName(m.emp) }); }
+      }
+    }
+    for (const d of doubtful(companyId).filter((x) => x.suggest_id)) {
+      q.run('UPDATE documents SET employee_id = ?, place_ok = 1 WHERE id = ?', d.suggest_id, d.id);
+      out.push({ title: d.title, employee: d.suggest, from: d.employee });
+    }
+    return out;
+  }
+  app.post('/api/rangement/auto', auth, role('admin'), (req, res) => {
+    const moved = autoPlace(req.user.company_id);
+    if (moved.length) audit(req, 'document.auto_place', { n: moved.length });
+    res.json({ moved });
+  });
   async function redistribute(companyId, e, { afterId = 0, budgetMs = Infinity, noAi = false } = {}) {
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND id != ?', companyId, e.id).filter((x) => !bogus(x));
     const moved = [], left = [], t0 = Date.now();
@@ -1171,8 +1212,9 @@ function register(app, ctx) {
     for (const d of q.all('SELECT id, title, mime, storage_key, size_bytes FROM documents WHERE employee_id = ? AND id > ? ORDER BY id', e.id, afterId)) {
       if (Date.now() - t0 > budgetMs) { next = d.id - 1; break; }
       let m = matchEmployee(emps, String(d.title).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
-      // Titre : nom et prénom ou matricule seulement (un nom de famille seul peut désigner deux personnes)
-      if (!(m && ['nom et prénom', 'matricule'].includes(m.method))) {
+      // Titre : nom et prénom (fautes de frappe comprises), matricule, ou nom de famille porté par une seule personne
+      // sans autre prénom écrit. Un prénom seul reste une suggestion (deux personnes peuvent le porter).
+      if (!(m && AUTO_METHODS.includes(m.method))) {
         m = null;
         if (d.size_bytes <= 25 * 1024 * 1024) try {
           const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
