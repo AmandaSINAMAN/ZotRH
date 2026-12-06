@@ -150,7 +150,10 @@ async function rotate({ envFile = '/etc/zotrh/zotrh.env', log = console.log, ski
   // 5. Sauvegardes existantes rechiffrées avec la nouvelle clé de sauvegarde
   let ok = 0; const bad = [];
   if (backups && fs.existsSync(backups)) {
-    for (const f of fs.readdirSync(backups).filter((x) => /\.zrb$/.test(x))) {
+    const list = fs.readdirSync(backups).filter((x) => /\.zrb$/.test(x));
+    log(`5/5 Rechiffrement des ${list.length} sauvegarde(s) en cours, cela peut prendre plusieurs minutes : ne fermez pas cette fenêtre…`);
+    for (const f of list) {
+      if (ok && ok % 5 === 0) log(`    ${ok} / ${list.length}…`);
       try { reencryptBackup(path.join(backups, f), oldBackup, newBackup); ok++; } catch (e) { bad.push(`${f} (${e.message})`); }
     }
   }
