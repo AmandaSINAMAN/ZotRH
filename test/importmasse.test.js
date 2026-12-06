@@ -134,6 +134,7 @@ test('import de dossiers : salarié reconnu par le dossier, sous-dossiers, forma
   if (manual) db.prepare('UPDATE employees SET base_salary_cents = 210000, base_salary_src = NULL WHERE id = ?').run(manual.id);
   const all = (await call('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: 'SUPPRIMER', fiches: true })).data;
   assert.equal(all.salaries_cleared, 1);
+  assert.equal(typeof all.ibans_cleared, 'number');
   assert.equal(db.prepare('SELECT base_salary_cents AS v FROM employees WHERE id = ?').get(K.id).v, null);
   if (manual) assert.equal(db.prepare('SELECT base_salary_cents AS v FROM employees WHERE id = ?').get(manual.id).v, 210000);
   assert.equal((await call('GET', '/api/import/documents')).data.all, 0);

@@ -4404,7 +4404,7 @@ async function bulkImportPanel(box, onDone) {
       ${c.others?.length ? `<div class="alert info">Vos autres structures ont aussi des documents : ${c.others.map((o) => `${esc(o.name)} (${o.n})`).join(', ')}. La suppression ne concerne que la structure affichée : changez de structure en haut du menu pour les traiter.</div>` : ''}
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="importes" checked style="width:auto"> Les documents importés seulement (${c.imported})</label>
       <label class="row" style="gap:6px"><input type="radio" name="brscope" value="tous" style="width:auto"> Tous les documents du coffre-fort (${c.all - c.signed}), y compris ceux importés avant le journal des imports</label>
-      <label class="row" style="gap:6px"><input type="checkbox" id="brfiches" checked style="width:auto"> Vider aussi les salaires remplis automatiquement à partir des documents (ceux saisis à la main ou venus de l'import Excel sont gardés)</label>
+      <label class="row" style="gap:6px"><input type="checkbox" id="brfiches" checked style="width:auto"> Effacer aussi ce qui a été lu dans les documents : salaires remplis automatiquement et IBAN jamais vérifiés (ce qui a été saisi à la main, venu de l'import Excel ou vérifié est gardé)</label>
       <p class="muted">Les fiches salariés (hors option ci-dessus), le Suivi RH saisi à la main et les paramètres ne sont pas touchés. Le journal des imports est remis à zéro. Cette suppression est définitive.</p>
       <div class="row"><input id="brconf" placeholder="Tapez SUPPRIMER" style="max-width:220px" autocomplete="off"><button type="button" class="danger" id="brgo" disabled>Supprimer les documents</button></div>`;
     const conf = rb.querySelector('#brconf'), go = rb.querySelector('#brgo');
@@ -4414,7 +4414,7 @@ async function bulkImportPanel(box, onDone) {
       go.disabled = true;
       try {
         const r = await api('POST', '/api/import/documents/supprimer', { scope, confirm: conf.value, fiches: rb.querySelector('#brfiches').checked });
-        toast(`${r.deleted} document(s) supprimé(s).${r.salaries_cleared ? ` ${r.salaries_cleared} salaire(s) lu(s) automatiquement vidé(s).` : ''}${r.remaining ? ` Il reste ${r.remaining} document(s)${r.kept_signed ? `, dont ${r.kept_signed} signé(s) (preuves)` : ''}${scope === 'importes' ? ' : choisissez « Tous les documents » pour les retirer aussi' : ''}.` : ' Le coffre-fort est vide : vous pouvez relancer l\'import.'}`);
+        toast(`${r.deleted} document(s) supprimé(s).${r.salaries_cleared ? ` ${r.salaries_cleared} salaire(s) lu(s) automatiquement vidé(s).` : ''}${r.ibans_cleared ? ` ${r.ibans_cleared} IBAN non vérifié(s) effacé(s).` : ''}${r.remaining ? ` Il reste ${r.remaining} document(s)${r.kept_signed ? `, dont ${r.kept_signed} signé(s) (preuves)` : ''}${scope === 'importes' ? ' : choisissez « Tous les documents » pour les retirer aussi' : ''}.` : ' Le coffre-fort est vide : vous pouvez relancer l\'import.'}`);
         results.length = 0; render(); reset(); journal();
       } catch (e) { toast(e.message); go.disabled = false; }
     });
@@ -4857,8 +4857,9 @@ async function todoPanel(box, emps, sites) {
   const b = r.by_reason;
   const ibanIds = r.employees.filter((e) => e.items.some((i) => i.field === 'iban_check')).map((e) => e.employee_id);
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
-    ${r.total ? `<p class="small muted">ZotRH a d'abord relu tous les documents des coffres-forts et rempli ce qu'il a pu. Voici ce qu'il ne peut pas faire seul, et pourquoi :</p>
-    <ul class="small">${b.none ? `<li><strong>${b.none} document(s) manquant(s)</strong> : rien dans le coffre-fort pour cette information. Importez le document, ou saisissez l'information.</li>` : ''}
+    ${r.vault_docs === 0 ? `<div class="alert info" style="display:block"><strong>Votre coffre-fort est vide.</strong> Cette liste ne compte pas des documents : ce sont les informations qui manquent sur les fiches de vos salariés en poste (visite médicale, mutuelle, IBAN, salaire…). Elle se videra au fur et à mesure : quand vous réimporterez vos dossiers (« Importer des dossiers »), ZotRH remplira lui-même ce qu'il trouve, et quand les salariés compléteront leur espace.</div>` : ''}
+    ${r.total ? `<p class="small muted">${r.vault_docs === 0 ? 'Informations manquantes sur les fiches :' : 'ZotRH a d\'abord relu tous les documents des coffres-forts et rempli ce qu\'il a pu. Voici ce qu\'il ne peut pas faire seul, et pourquoi :'}</p>
+    <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Importez le document, ou saisissez l'information.</li>` : ''}
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan, sans texte lisible par la machine. Ouvrez-le (bouton « Voir ») et recopiez l'information.</li>` : ''}
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a été lu, mais l'information n'y est pas écrite clairement.</li>` : ''}
       ${b.employee ? `<li><strong>${b.employee} action(s) du salarié</strong> : le bulletin électronique ne vient pas d'un document, le salarié doit se connecter et le confirmer.</li>` : ''}

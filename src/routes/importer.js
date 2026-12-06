@@ -668,13 +668,17 @@ function register(app, ctx) {
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     for (const d of docs) { try { fs.rmSync(vaultPath(d.storage_key), { force: true }); } catch { /* fichier déjà absent */ } }
     // Option : salaires remplis automatiquement à partir des documents (lecture ou IA) vidés aussi, pour repartir de zéro
-    let cleared = 0;
+    let cleared = 0, ibans = 0;
+    if (req.body?.fiches && !empId) {
+      // IBAN lus dans les documents et jamais vérifiés : effacés aussi (les salariés les indiquent depuis leur espace)
+      ibans = Number(q.run('UPDATE employees SET iban_enc = NULL, bic = NULL, iban_changed_at = NULL WHERE company_id = ? AND iban_enc IS NOT NULL AND iban_checked_at IS NULL', c).changes);
+    }
     if (req.body?.fiches) {
       cleared = Number(q.run(`UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE company_id = ? AND base_salary_src IS NOT NULL
         AND json_extract(base_salary_src, '$.how') IN ('lecture', 'ia')${empId ? ' AND id = ?' : ''}`, c, ...(empId ? [empId] : [])).changes);
     }
-    audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept, salaries_cleared: cleared });
-    res.json({ deleted: docs.length, kept_signed: kept, salaries_cleared: cleared, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
+    audit(req, 'import.purge', { scope, employee_id: empId, deleted: docs.length, kept_signed: kept, salaries_cleared: cleared, ibans_cleared: ibans });
+    res.json({ deleted: docs.length, kept_signed: kept, salaries_cleared: cleared, ibans_cleared: ibans, remaining: q.get(`SELECT COUNT(*) AS n FROM documents WHERE company_id = ?${empId ? ' AND employee_id = ?' : ''}`, c, ...(empId ? [empId] : [])).n });
   });
 
   // ---------- Vérification du classement des bulletins (d'après leur contenu) ----------
@@ -1005,7 +1009,7 @@ function register(app, ctx) {
     return { employees: out, total: out.reduce((n, x) => n + x.items.length, 0), by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check') } };
   }
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
-    try { res.json(await todoFiches(req.user.company_id)); } catch (err) { next(err); }
+    try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });
   // ---------- Contrôle des salaires de base ----------
   // Compare le salaire de la fiche au bulletin le plus récent du salarié (lecture stricte : base × taux = montant),
