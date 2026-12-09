@@ -2366,7 +2366,7 @@ async function viewMyTime(v, employeeId) {
       <label>Motif<input name="note" required minlength="5" value="Oubli de badgeage"></label>
       <div><button type="submit">Ajouter</button></div></form></details>` : ''}
     ${row ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>
-      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? `<p class="small muted">${row.draft_shifts ? `Votre planning de cette semaine est enregistré mais <strong>pas encore publié</strong> par le service RH : il apparaîtra ici une fois publié. En attendant, les heures badgées sont comparées au contrat.` : 'Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.'}</p>` : ''}${attendanceDays(row, false)}
+      <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? `<p class="small muted">${row.draft_shifts ? `Votre planning de cette semaine est enregistré mais <strong>pas encore publié</strong> par le service RH : il apparaîtra ici une fois publié. En attendant, les heures badgées sont comparées au contrat.` : 'Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.'}</p>` : ''}${attendanceDays(row, false, employeeId && employeeId !== ME.employee?.id && ['admin', 'manager'].includes(NAV_ROLE || ME.user.role) ? employeeId : null)}
       ${row.days.flatMap((d) => d.requests).filter((r) => r.status === 'to_justify').length && !employeeId ? '<p class="small">Des retards ou dépassements attendent votre justification : rendez-vous sur « Badger ».</p>' : ''}</div>` : ''}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>Historique : ${esc(monthLabel2)}</h2>
       <span class="row"><input type="month" id="mtmonth" value="${MT.month}" max="${today().slice(0, 7)}" style="width:auto"><button type="button" class="ghost small" id="mtcsv">Exporter le mois (CSV)</button></span></div>
@@ -2389,6 +2389,7 @@ async function viewMyTime(v, employeeId) {
       ${rcc.adjustments.map((a) => `<div class="small row">${fr(a.date)} : <strong>${hmSigned(a.minutes)}</strong> — ${esc(a.note)} <button type="button" class="linkbtn" data-adjdel="${a.id}">annuler</button></div>`).join('')}</details>` : ''}`;
   const go = (w) => { MT.week = w; viewMyTime(v, employeeId); };
   regPanel($('#regbox'), employeeId, mStart, mTo, () => viewMyTime(v, employeeId));
+  v.querySelectorAll('[data-edemp] [data-edday]').forEach((b) => b.addEventListener('click', () => editDayPunches(employeeId, b.dataset.edday, () => viewMyTime(v, employeeId))));
   v.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => {
     const f = $('#fixf'), d = new Date(b.dataset.fix);
     const loc = new Date(d.getTime() + 4 * 3600000).toISOString(); // heure de La Réunion
@@ -2441,8 +2442,8 @@ const ATT_STATUS = { ok: '<span class="pill ok">conforme</span>', valide: '<span
   a_venir: '<span class="muted small">à venir</span>', en_cours: '<span class="pill">en cours</span>' };
 
 /** Détail jour par jour : prévu, réalisé, écart. */
-function attendanceDays(row, mgr) {
-  return `<div class="table-wrap"><table class="att"><thead><tr><th>Jour</th><th>Prévu</th><th>Réalisé</th><th class="num">Écart</th><th>Statut</th><th>Demandes</th></tr></thead><tbody>
+function attendanceDays(row, mgr, editEmp) {
+  return `<div class="table-wrap"><table class="att" ${editEmp ? `data-edemp="${editEmp}"` : ''}><thead><tr><th>Jour</th><th>Prévu</th><th>Réalisé</th><th class="num">Écart</th><th>Statut</th><th>Demandes</th>${editEmp ? '<th></th>' : ''}</tr></thead><tbody>
     ${row.days.filter((d) => d.status !== 'repos' || d.date <= today()).map((d, i) => `<tr class="${d.date === today() ? 'today' : ''}">
       <td>${DAYS[(new Date(d.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${d.date.slice(8)}</td>
       <td>${d.status === 'absence' ? `<strong>${esc(LEAVE_TYPES[d.leave] || 'Absence')}</strong>${d.leave_pending ? ' <small class="muted">(déclaré, à valider)</small>' : ''}${d.planned.length ? `<br><small class="muted">prévu ${d.planned.join(', ')}</small>` : ''}`
@@ -2450,8 +2451,46 @@ function attendanceDays(row, mgr) {
       <td>${[...d.actual, ...(d.live_since ? [`${d.live_since}–<em>en cours</em>`] : [])].join('<br>') || (d.status === 'absence' ? '' : '<span class="muted">—</span>')}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}</td>
       <td class="num">${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<span class="${Math.abs(d.diff_minutes) > 5 ? (d.diff_minutes > 0 ? 'warn-t' : 'bad-t') : ''}">${hmSigned(d.diff_minutes)}</span>` : ''}</td>
       <td>${ATT_STATUS[d.status]}</td>
-      <td style="white-space:normal">${d.requests.map((r) => `<div class="small">${esc(r.label)}${r.minutes ? ` (${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''} ${REQ_STATUS[r.status]}${r.reason ? `<br><span class="muted">« ${esc(r.reason)} »</span>` : ''}</div>`).join('')}</td></tr>`).join('')}
+      <td style="white-space:normal">${d.requests.map((r) => `<div class="small">${esc(r.label)}${r.minutes ? ` (${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''} ${REQ_STATUS[r.status]}${r.reason ? `<br><span class="muted">« ${esc(r.reason)} »</span>` : ''}</div>`).join('')}</td>${editEmp ? `<td>${d.date <= today() ? `<button type="button" class="ghost small" data-edday="${d.date}">Modifier</button>` : ''}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>`;
+}
+/** Administrateur ou responsable : modifier tous les badgeages d'une journée (heure, arrivée/départ, suppression, ajout). Tout est tracé avec le motif. */
+async function editDayPunches(empId, date, reload) {
+  const list = (await api('GET', `/api/punches?employee_id=${empId}&from=${date}&to=${date}`)).filter((p) => ['in', 'out'].includes(p.type));
+  const hmOf = (ts) => new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Indian/Reunion' });
+  const box = document.createElement('div'); box.className = 'overlay';
+  const typeSel = (t) => `<select data-k="type" style="width:auto"><option value="in" ${t === 'in' ? 'selected' : ''}>Arrivée</option><option value="out" ${t === 'out' ? 'selected' : ''}>Départ</option></select>`;
+  const newRow = (t = 'in') => `<div class="row ed-row" data-new="1">${typeSel(t)}<input type="time" data-k="time" style="width:auto" required><button type="button" class="ghost small" data-rm="1">Retirer</button></div>`;
+  box.innerHTML = `<div class="card dialog"><h2>Badgeages du ${fr(date)}</h2>
+    <p class="small muted">Modifiez une heure, changez une arrivée en départ, supprimez un badgeage en trop ou ajoutez celui qui manque. Les heures d'origine restent dans l'historique.</p>
+    <div id="edrows">${list.map((p) => `<div class="row ed-row" data-id="${p.id}" data-t="${hmOf(p.ts)}" data-ty="${p.type}">${typeSel(p.type)}<input type="time" data-k="time" value="${hmOf(p.ts)}" style="width:auto">
+      <label class="small row" style="gap:4px"><input type="checkbox" data-k="del" style="width:auto"> Supprimer</label>${p.source === 'correction' || p.edited_from ? '<small class="muted">déjà corrigé</small>' : ''}</div>`).join('') || '<p class="small muted">Aucun badgeage ce jour-là.</p>'}</div>
+    <div class="row"><button type="button" class="ghost small" id="edaddin">+ Arrivée</button><button type="button" class="ghost small" id="edaddout">+ Départ</button></div>
+    <label>Motif<input id="ednote" value="Oubli de badgeage" maxlength="300" required></label>
+    <div class="row"><button type="button" id="edsave">Enregistrer</button><button type="button" class="ghost" id="edx">Annuler</button></div></div>`;
+  document.body.appendChild(box);
+  const rows = box.querySelector('#edrows');
+  const add = (t) => { rows.querySelector('p')?.remove(); rows.insertAdjacentHTML('beforeend', newRow(t)); rows.lastElementChild.querySelector('[data-rm]').addEventListener('click', (e) => e.target.closest('.ed-row').remove()); rows.lastElementChild.querySelector('input').focus(); };
+  box.querySelector('#edaddin').addEventListener('click', () => add('in'));
+  box.querySelector('#edaddout').addEventListener('click', () => add('out'));
+  box.querySelector('#edx').addEventListener('click', () => box.remove());
+  box.querySelector('#edsave').addEventListener('click', async (ev) => {
+    const note = box.querySelector('#ednote').value.trim();
+    if (note.length < 3) return toast('Indiquez un motif');
+    const g = (r, k) => r.querySelector(`[data-k="${k}"]`);
+    ev.target.disabled = true;
+    let n = 0;
+    try {
+      for (const r of rows.querySelectorAll('.ed-row[data-id]')) {
+        if (g(r, 'del').checked) { await api('DELETE', `/api/punches/${r.dataset.id}`, { note }); n++; continue; }
+        const time = g(r, 'time').value, type = g(r, 'type').value;
+        if (time !== r.dataset.t || type !== r.dataset.ty) { await api('PUT', `/api/punches/${r.dataset.id}`, { time, type, note }); n++; }
+      }
+      const adds = [...rows.querySelectorAll('.ed-row[data-new]')].filter((r) => g(r, 'time').value).map((r) => ({ kind: 'add', date, type: g(r, 'type').value, time: g(r, 'time').value }));
+      if (adds.length) { await api('POST', '/api/regularisations/appliquer', { employee_id: empId, actions: adds, note }); n += adds.length; }
+      box.remove(); toast(n ? `${n} modification(s) enregistrée(s)` : 'Aucun changement'); if (n) reload();
+    } catch (e) { toast(e.message); ev.target.disabled = false; if (n) reload(); }
+  });
 }
 
 // ---------------- Prévu / réalisé (responsables) ----------------
