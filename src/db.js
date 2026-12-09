@@ -821,6 +821,7 @@ function migrate(db) {
   add('employee_records', 'returned_at', 'TEXT');
   add('employee_records', 'ack_at', 'TEXT');
   add('employee_records', 'ack_ip', 'TEXT');
+  add('companies', 'import_keep_tree', 'INTEGER NOT NULL DEFAULT 0'); // import : dossiers et sous-dossiers du Drive gardés à l'identique
   add('companies', 'var_share', "TEXT NOT NULL DEFAULT 'all'"); // variables : all | no_hours (sans les heures badgées) | internal (suivi interne, rien n'est transmis)
   add('companies', 'punch_both', 'INTEGER NOT NULL DEFAULT 0'); // les deux modes de pointage utilisés, répartis par salarié
   db.exec('UPDATE companies SET punch_both = 1 WHERE punch_both = 0 AND EXISTS (SELECT 1 FROM employees e WHERE e.company_id = companies.id AND e.punch_mode_override IS NOT NULL)');

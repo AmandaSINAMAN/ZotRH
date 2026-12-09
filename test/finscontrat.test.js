@@ -68,3 +68,26 @@ test('fin de contrat : jamais pris pour un bulletin, noms d\'origine gardés, co
   assert.equal((await fetch(`${base}/api/documents/${r.id}/file`, { headers: { Cookie: cookie } })).status, 200);
   assert.equal((await call('GET', '/api/documents-corbeille')).data.items.length, 0);
 });
+
+test('recommencer à zéro : tout est vidé (coffres, corbeille, documents de l\'entreprise, compte rendu)', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-fz-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'DEMO Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const L = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08' })).data;
+  const up = (name, p, extra = '') => call('POST', `/api/import/fichier?filename=${encodeURIComponent(name)}&path=${encodeURIComponent(p)}${extra}`, Buffer.from(`%PDF-1.4\n%${p}\n`), 'application/octet-stream');
+  const a = (await up('Contrat CDI.pdf', 'Lina Testa/Contrat CDI.pdf')).data; assert.equal(a.stored, true);
+  await up('Avenant.pdf', 'Lina Testa/Avenant.pdf');
+  await up('Livret.pdf', 'X/Livret.pdf', '&company_folder=Livret');
+  await call('DELETE', `/api/documents/${a.document_id}`);
+  await call('POST', '/api/documents/verification');
+  const r = (await call('POST', '/api/import/documents/supprimer', { scope: 'tous', confirm: 'SUPPRIMER', entreprise: true })).data;
+  assert.equal(r.remaining, 0); assert.equal(r.company_docs, 1);
+  for (const tb of ['documents', 'document_trash', 'company_docs', 'import_log', 'repair_reports']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${tb}`).get().n, 0, tb);
+  assert.ok(L.id);
+});
