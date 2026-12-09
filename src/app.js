@@ -2476,7 +2476,7 @@ function createApp(db, opts = {}) {
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   // RGPD : registre des traitements (Excel pré-rempli) et durées de conservation appliquées automatiquement
-  rgpdRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, noTimer: Boolean(opts.noTimers), readDocument: (d) => {
+  rgpdRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, push, noTimer: Boolean(opts.noTimers), readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
     return { bytes, ext: (d.mime && MIME_EXT[d.mime]) || fileType(bytes).ext };
   } });

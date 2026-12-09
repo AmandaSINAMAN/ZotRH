@@ -5064,6 +5064,7 @@ async function viewRgpd(v) {
   const d = await api('GET', '/api/rgpd');
   const emps = await api('GET', '/api/employees');
   const done = d.checks.filter((c) => c.ok).length;
+  const geo = d.checks.some((c) => c.key === 'geoloc' && /^Badgeage avec/.test(c.label));
   const dem = d.items.filter((x) => x.kind === 'demande'), vio = d.items.filter((x) => x.kind === 'violation');
   const due = (x) => addDaysStr(x.data.date, 30);
   v.innerHTML = `<h1>RGPD</h1>
@@ -5075,14 +5076,15 @@ async function viewRgpd(v) {
       ${d.checks.map((c) => `<div class="absent"><span><strong>${esc(c.label)}</strong><small class="muted" style="display:block">${esc(c.help)}</small></span><span class="pill ${c.ok ? 'ok' : c.partial ? 'warn' : 'bad'}">${c.ok ? 'Fait' : c.partial ? 'En cours' : 'À faire'}</span></div>`).join('')}
       <h3 style="margin-top:18px">Ce qui reste à faire, ici même</h3>
       <div class="rg-todo">
-        ${d.checks.find((c) => c.key === 'note' && !c.ok) ? `<div class="rg-step"><strong>Note d'information aux salariés</strong><span class="small muted">ZotRH l'envoie dans le coffre-fort de chaque salarié qui ne l'a pas encore reçue, avec accusé de lecture.</span><button type="button" id="rgnote">Envoyer la note maintenant</button></div>` : ''}
+        ${d.checks.find((c) => c.key === 'note' && !c.ok) ? `<div class="rg-step"><strong>Note d'information aux salariés</strong><span class="small muted">ZotRH l'envoie dans le coffre-fort de chaque salarié qui ne l'a pas encore reçue, avec accusé de lecture.</span><button type="button" id="rgnote">Envoyer la note maintenant</button>${d.checks.find((c) => c.key === 'note' && c.partial) ? '<button type="button" class="ghost" id="rgrel" style="margin-top:6px">Relancer ceux qui n\'ont pas encore lu</button>' : ''}</div>` : ''}
         <div class="rg-step" id="rg2fa"></div>
       </div>
       <form id="rgset" class="rg-form">
-        <label>Contact RGPD : nom ou service, et e-mail<input name="contact" value="${esc(d.settings.contact || '')}" placeholder="ex. Service RH, rh@monentreprise.re" data-allow-empty="1"></label>
-        <label class="rg-check"><input type="checkbox" name="geoloc_ok" ${d.settings.geoloc_ok ? 'checked' : ''}><span><strong>Badgeage avec position justifié et annoncé</strong><small class="muted">Cochez si les salariés sont informés que le badgeage vérifie la distance au site.</small></span></label>
-        <label class="rg-check"><input type="checkbox" name="dpa_ok" ${d.settings.dpa_ok ? 'checked' : ''}><span><strong>Contrats des sous-traitants conservés</strong><small class="muted">Conditions RGPD d'OVH (hébergeur), de Brevo (e-mails), de votre expert-comptable et de la mutuelle, classées dans vos dossiers.</small></span></label>
-        <label class="rg-check"><input type="checkbox" name="ia_ok" ${d.settings.ia_ok ? 'checked' : ''}><span><strong>Accord de traitement de l'assistant IA conservé</strong><small class="muted">Seulement si l'assistant est activé ; sinon, rien à faire.</small></span></label>
+        <label>Contact RGPD : nom ou service, et e-mail<span class="row" style="gap:6px;flex-wrap:nowrap"><input name="contact" value="${esc(d.settings.contact || '')}" placeholder="ex. Service RH, rh@monentreprise.re" data-allow-empty="1"><button type="button" class="ghost small" id="rgme" style="white-space:nowrap">Me désigner</button></span></label>
+        ${geo ? `<label>Pourquoi le badgeage vérifie la position (pour votre registre)<textarea name="geoloc_raison" rows="3" data-allow-empty="1" placeholder="Expliquez pourquoi un autre moyen n'est pas possible">${esc(d.settings.geoloc_raison || '')}</textarea><button type="button" class="ghost small" id="rggeo" style="margin-top:4px">Proposer un texte</button></label>
+        <label class="rg-check"><input type="checkbox" name="geoloc_ok" ${d.settings.geoloc_ok ? 'checked' : ''}><span><strong>Badgeage avec position justifié et annoncé</strong><small class="muted">Se coche tout seul quand la raison est notée et la note d'information envoyée (elle explique le badgeage aux salariés).</small></span></label>` : ''}
+        <label class="rg-check"><input type="checkbox" name="dpa_ok" ${d.settings.dpa_ok ? 'checked' : ''}><span><strong>Contrats des sous-traitants conservés</strong><small class="muted">Pour OVH (hébergeur) et Brevo (e-mails), la clause RGPD (« DPA », article 28) fait partie des conditions acceptées à l'inscription : téléchargez-la depuis votre espace client (rubrique contrats ou conformité) et gardez le PDF. Pour l'expert-comptable et la mutuelle, vérifiez que leur lettre de mission ou contrat contient une clause sur les données personnelles ; sinon, demandez-la. Rangez tout dans Documents de l'entreprise › Direction (confidentiel), puis cochez.</small></span></label>
+        ${d.checks.some((c) => c.key === 'ia' && !/désactivé/.test(c.label)) || d.checks.some((c) => c.key === 'lecture_ia') ? `<label class="rg-check"><input type="checkbox" name="ia_ok" ${d.settings.ia_ok ? 'checked' : ''}><span><strong>Accord de traitement de l'IA (Anthropic) conservé</strong><small class="muted">L'accord de traitement des données d'Anthropic fait partie de ses conditions commerciales (Commercial Terms), acceptées avec la clé d'accès : téléchargez-le sur le site d'Anthropic, rangez-le avec les autres contrats, puis cochez. La note d'information envoyée par ZotRH mentionne déjà l'IA.</small></span></label>` : ''}
         <div><button type="submit">Enregistrer</button></div></form></div>
     <div class="grid2">
       <div class="card"><h2>Demandes des salariés sur leurs données</h2><p class="small muted">Réponse obligatoire sous 1 mois.</p>
@@ -5098,13 +5100,17 @@ async function viewRgpd(v) {
     </div>`;
   const reload = () => viewRgpd(v);
   if ($('#rg2fa')) twoFaCard($('#rg2fa'));
+  $('#rgrel')?.addEventListener('click', async () => { try { const r = await api('POST', '/api/rgpd/relancer-note', {}); toast(r.n ? `${r.n} salarié(s) relancé(s) par notification` : 'Tout le monde a déjà lu la note'); } catch (e) { toast(e.message); } });
+  $('#rgme')?.addEventListener('click', () => { $('#rgset').contact.value = `${ME.employee ? `${ME.employee.first_name} ${ME.employee.last_name}` : 'Service RH'}, ${ME.user.email}`; });
+  $('#rggeo')?.addEventListener('click', () => { $('#rgset').geoloc_raison.value = "Les salariés travaillent sur un ou plusieurs sites sans badgeuse fixe : le badgeage sur téléphone est le seul moyen simple de décompter le temps de travail. ZotRH vérifie seulement la proximité du site au moment du badgeage (pas de suivi continu, coordonnées GPS non enregistrées, seule la distance est gardée). Un salarié qui ne peut pas badger avec son téléphone se voit proposer une autre solution."; });
   $('#rgnote')?.addEventListener('click', async (ev) => {
     if (!confirm("Envoyer la note d'information RGPD à chaque salarié qui ne l'a pas encore reçue (avec accusé de lecture) ?")) return;
     ev.target.disabled = true;
     try {
-      const m = await api('GET', '/api/modeles');
-      const title = m.galerie.info_rgpd?.title || 'Information des salariés sur leurs données (RGPD)';
-      const id = m.templates.find((t) => t.title === title)?.id || (await api('POST', '/api/modeles', { preset: 'info_rgpd' })).id;
+      // Enregistre d'abord le contact (et la raison du badgeage) : ils remplissent la note
+      const f = $('#rgset');
+      await api('PUT', '/api/rgpd/reglages', { contact: f.contact.value, ...(f.geoloc_raison ? { geoloc_raison: f.geoloc_raison.value } : {}) });
+      const { id } = await api('POST', '/api/rgpd/preparer-note', {});
       const docs = await api('GET', '/api/documents?scope=all');
       const have = new Set(docs.filter((x) => String(x.title || '').startsWith('Information des salariés sur leurs données')).map((x) => x.employee_id));
       const ids = emps.filter((e) => e.active !== 0 && !e.hors_effectif && !have.has(e.id)).map((e) => e.id);
@@ -5113,7 +5119,13 @@ async function viewRgpd(v) {
       toast(`Note envoyée à ${r.sent} salarié(s)`); reload();
     } catch (e) { toast(e.message); ev.target.disabled = false; }
   });
-  onSubmit($('#rgset'), async (x) => { await api('PUT', '/api/rgpd/reglages', { contact: x.contact, geoloc_ok: Boolean(x.geoloc_ok), ia_ok: Boolean(x.ia_ok), dpa_ok: Boolean(x.dpa_ok) }); toast('Enregistré'); reload(); });
+  onSubmit($('#rgset'), async (x) => {
+    const f = $('#rgset'), b = { contact: x.contact, dpa_ok: Boolean(x.dpa_ok) };
+    if (f.geoloc_ok) b.geoloc_ok = Boolean(x.geoloc_ok);
+    if (f.geoloc_raison) b.geoloc_raison = x.geoloc_raison || '';
+    if (f.ia_ok) b.ia_ok = Boolean(x.ia_ok);
+    await api('PUT', '/api/rgpd/reglages', b); toast('Enregistré'); reload();
+  });
   onSubmit($('#rgdem'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'demande', ...x }); reload(); });
   onSubmit($('#rgvio'), async (x) => { await api('POST', '/api/rgpd/items', { kind: 'violation', ...x, cnil: Boolean(x.cnil), info_personnes: Boolean(x.info_personnes) }); reload(); });
   v.querySelectorAll('[data-rgclose]').forEach((b) => b.addEventListener('click', async () => { const rep = prompt('Réponse apportée (facultatif) :') ?? null; if (rep === null) return; await api('PUT', `/api/rgpd/items/${b.dataset.rgclose}`, { status: 'clos', reponse: rep }); reload(); }));

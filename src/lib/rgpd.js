@@ -120,4 +120,16 @@ Vous pouvez demander l'accès à vos données, leur rectification, leur effaceme
 
 Fait le {{date_du_jour}}.`;
 
-module.exports = { TRAITEMENTS, SECURITE, registre, NOTE_RGPD };
+/** Note d'information remplie selon l'entreprise : contact, paragraphes gardés ou retirés selon les options activées. */
+function noteFor({ contact = '', geoloc = false, assistant = false, lectureIa = false } = {}) {
+  let t = NOTE_RGPD;
+  const section = (title) => new RegExp(`# ${title}\\n[\\s\\S]*?(?=\\n# )`);
+  if (contact) t = t.replace('[à compléter : nom ou service, e-mail]', contact).replace('contactez [à compléter]', `contactez ${contact}`);
+  t = geoloc ? t.replace(' [à compléter : si une autre façon de badger est possible, indiquez-la.]', ' Si vous ne pouvez pas ou ne souhaitez pas badger avec votre téléphone, signalez-le au contact indiqué plus haut : une autre façon de badger vous sera proposée.')
+    : t.replace(section('Le badgeage sur téléphone'), '');
+  t = assistant ? t.replace(' [à compléter ou supprimer selon que l\'assistant est activé.]', '') : t.replace(section('L\'assistant RH'), '');
+  t = lectureIa ? t.replace(' [à compléter ou supprimer selon que cette option est activée.]', '') : t.replace(section('La lecture des documents scannés'), '');
+  return t.replace(/\n{3,}/g, '\n\n');
+}
+
+module.exports = { TRAITEMENTS, SECURITE, registre, NOTE_RGPD, noteFor };
