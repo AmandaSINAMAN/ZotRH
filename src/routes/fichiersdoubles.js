@@ -6,6 +6,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const Corbeille = require('../lib/corbeille');
 
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const baseName = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -68,8 +69,7 @@ function register(app, ctx) {
         if (!d || (d.action === 'sign' && d.action_done_at)) continue;
         // Une copie qui attend une action du salarié : l'action passe sur l'exemplaire gardé s'il n'en a pas
         if (d.action && !d.action_done_at) q.run('UPDATE documents SET action = COALESCE(action, ?) WHERE id = ?', d.action, g.keep.id);
-        fs.rmSync(vaultPath(d.storage_key), { force: true });
-        q.run('DELETE FROM documents WHERE id = ?', d.id); removed++;
+        Corbeille.trash(q, d, req.user.id, 'copie identique'); removed++;
       }
     }
     for (const g of r.company) {

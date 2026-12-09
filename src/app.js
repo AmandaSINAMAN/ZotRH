@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib/secret');
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
+const Corbeille = require('./lib/corbeille');
 const { matchSite, reverseGeocode } = require('./lib/geo');
 const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
 const { splitRcc, forEmployee } = require('./lib/timepolicy');
@@ -2015,8 +2016,9 @@ function createApp(db, opts = {}) {
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
     audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
     const t = d.mime ? { mime: d.mime, ext: MIME_EXT[d.mime] || 'bin' } : fileType(bytes);
-    // Nom d'origine conservé (accents compris) ; à défaut, intitulé + extension
-    const name = d.original_name || `${d.title}.${t.ext}`;
+    // Bulletin de paie : téléchargé sous son intitulé « Paie mois année ». Autres documents : nom d'origine du fichier
+    // (accents compris) ; à défaut, intitulé + extension
+    const name = d.kind === 'bulletin' && /^Paie /.test(d.title || '') ? `${d.title}.${t.ext}` : d.original_name || `${d.title}.${t.ext}`;
     const ascii = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w .()-]/g, '_');
     res.set('Content-Type', t.mime).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff')
       .set('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`).send(bytes);
@@ -2038,11 +2040,21 @@ function createApp(db, opts = {}) {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     if (!d) throw new HttpError(404, 'Document introuvable');
     if (d.action === 'sign' && d.action_done_at) throw bad('Un document signé est une preuve : il ne peut pas être retiré');
-    fs.rmSync(vaultPath(d.storage_key), { force: true });
-    q.run('DELETE FROM documents WHERE id = ?', d.id);
-    audit(req, 'document.delete', { id: d.id, employee_id: d.employee_id, period: d.period });
-    res.json({ ok: true });
+    Corbeille.trash(q, d, req.user.id, 'retiré à la main');
+    audit(req, 'document.delete', { id: d.id, employee_id: d.employee_id, period: d.period, corbeille: true });
+    res.json({ ok: true, trash: true });
   });
+  // Corbeille : documents retirés depuis moins de 30 jours, remis à l'identique sur demande
+  Corbeille.ensure(db);
+  app.get('/api/documents-corbeille', auth, role('admin'), (req, res) => res.json({ days: Corbeille.DAYS, items: Corbeille.list(q, req.user.company_id) }));
+  app.post('/api/documents-corbeille/:id/remettre', auth, role('admin'), (req, res) => {
+    const id = Corbeille.restore(q, vaultPath, req.user.company_id, Number(req.params.id));
+    if (!id) throw bad('Ce document ne peut pas être remis (fiche du salarié supprimée ou fichier effacé)');
+    audit(req, 'document.restore', { id });
+    res.json({ ok: true, id });
+  });
+  setTimeout(() => { try { Corbeille.purge(q, vaultPath); } catch { /* base fermée */ } }, 6000).unref();
+  setInterval(() => { try { Corbeille.purge(q, vaultPath); } catch { /* base fermée */ } }, 24 * 3600 * 1000).unref();
 
   // ---------- Espace Équipe ----------
   // Informations, réunions, événements et résultats, avec traçabilité de lecture et

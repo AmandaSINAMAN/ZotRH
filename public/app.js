@@ -1718,7 +1718,7 @@ async function dupFiles(box) {
       r.company.map((g) => `<div class="absent" style="display:block"><div>Gardé : <strong>${esc(g.keep.title)}</strong> <small class="muted">${esc(g.keep.folder)}</small></div>${g.copies.map((c) => `<div class="small">Copie : ${esc(c.title)} <small class="muted">${esc(c.folder)}</small></div>`).join('')}</div>`).join('')) : ''}`;
   box.querySelectorAll('[data-dupv]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/documents/${b.dataset.dupv}/file`, b.dataset.t)));
   box.querySelectorAll('[data-dupdel]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Retirer ce document ? Il sera supprimé du coffre-fort.')) return;
+    if (!confirm('Retirer ce document ? Il part dans la corbeille du coffre-fort (30 jours pour le remettre).')) return;
     try { await api('DELETE', `/api/documents/${b.dataset.dupdel}`); toast('Document retiré'); dupFiles(box); } catch (e) { toast(e.message); }
   }));
   box.querySelector('#dupclean')?.addEventListener('click', async () => {
@@ -1727,33 +1727,57 @@ async function dupFiles(box) {
   });
 }
 
+/** Corbeille du coffre-fort : documents retirés depuis moins de 30 jours, remis à l'identique en un clic. */
+async function trashBox(box) {
+  box.innerHTML = '<p class="muted small">Chargement…</p>';
+  const r = await api('GET', '/api/documents-corbeille');
+  box.innerHTML = r.items.length ? `<p class="small muted">Un document retiré reste ici ${r.days} jours, puis il est effacé pour de bon.</p>
+    <table class="tbl small"><thead><tr><th>Document</th><th>Salarié</th><th>Retiré le</th><th>Effacé le</th><th></th></tr></thead><tbody>
+    ${r.items.map((t) => `<tr><td>${esc(t.title || '')}${t.original_name && t.original_name.replace(/\.[a-z0-9]{2,5}$/i, '') !== t.title ? `<br><small class="muted">fichier d'origine : ${esc(t.original_name)}</small>` : ''}${t.reason ? `<br><small class="muted">${esc(t.reason)}</small>` : ''}</td>
+      <td>${esc(t.employee || '')}</td><td>${dateTime(`${t.deleted_at.replace(' ', 'T')}Z`)}</td><td>${fr(t.purge_on)}</td><td><button type="button" class="small" data-trr="${t.id}">Remettre</button></td></tr>`).join('')}</tbody></table>`
+    : '<p class="small muted">La corbeille est vide.</p>';
+  box.querySelectorAll('[data-trr]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', `/api/documents-corbeille/${b.dataset.trr}/remettre`); toast('Document remis à sa place'); trashBox(box); } catch (e) { toast(e.message); }
+  }));
+}
+
 async function vaultCheck(v, data) {
   const box = $('#vcheck'); if (!box) return;
   const { report: r, my_fiche: me } = data || await api('GET', '/api/documents/verification');
   const li = (arr, fmt) => `<ul class="small">${arr.slice(0, 30).map((x) => `<li>${fmt(x)}</li>`).join('')}${arr.length > 30 ? `<li class="muted">… et ${arr.length - 30} autre(s)</li>` : ''}</ul>`;
   if (!r) { box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" id="vcrun">Tout vérifier et ranger</button></div><p class="small muted">Pas encore faite : elle se lance aussi seule après chaque mise à jour.</p>`; }
   else {
-    const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed + (f.refiled || 0) + (f.dpae || 0);
+    const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed + (f.refiled || 0) + (f.dpae || 0) + (f.fin_contrat || 0);
     // Bulletins manquants regroupés par salarié (plus lisible qu'une liste par mois)
     const missBy = new Map(); for (const m of [...L.missing].reverse()) for (const n of m.names) { if (!missBy.has(n)) missBy.set(n, []); missBy.get(n).push(m.label); }
     const help = (what, todo2) => `<p class="small" style="margin:4px 0"><strong>Ce que ça veut dire :</strong> ${what}</p><p class="small" style="margin:4px 0"><strong>Que faire :</strong> ${todo2}</p>`;
     const todo = [
       L.never.length && [`${L.never.length} fichier(s) jamais rangé(s)`, help('à l\'import, ZotRH n\'a pas reconnu à qui appartenaient ces fichiers (nom illisible ou absent du fichier) : ils ne sont dans aucun coffre-fort. Les bulletins « manquants » plus bas sont souvent parmi eux.', 'onglet « Déposer » : redéposez chaque fichier en choisissant vous-même le salarié. Si un fichier ne sert à rien, ignorez-le.') + li(L.never, (x) => `${esc(x.path || x.filename)}${x.reason ? ` <span class="muted">· ${esc(x.reason)}</span>` : ''}`)],
-      L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s)`, help('ces fichiers ont été rangés lors d\'un import, puis supprimés du coffre-fort (par vous ou lors d\'un nettoyage).', 'si vous les avez supprimés volontairement, rien à faire. Sinon, redéposez-les depuis l\'onglet « Déposer ».') + li(L.lost, (x) => esc(x.path || x.filename))],
+      L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s)`, help('ces fichiers ont été rangés lors d\'un import, puis supprimés du coffre-fort (par vous ou lors d\'un nettoyage).', 'si vous les avez supprimés volontairement, rien à faire. Sinon, ouvrez la « Corbeille » (plus bas sur cette page) : un document retiré depuis moins de 30 jours s\'y remet en un clic. Au-delà, ou s\'il a été retiré avant la mise en place de la corbeille, redéposez le fichier d\'origine depuis l\'onglet « Déposer ».') + li(L.lost, (x) => esc(x.path || x.filename))],
       missBy.size && [`Bulletins manquants : ${missBy.size} salarié(s)`, help('le salarié était en poste ce mois-là, mais aucun bulletin n\'est dans son coffre-fort. Le plus souvent, les bulletins de ces mois n\'ont pas encore été importés, ou ils font partie des fichiers « jamais rangés » ci-dessus. Les stagiaires ne sont pas comptés.', 'importez les bulletins des mois concernés (Importer des dossiers ou onglet « Déposer »). Si un salarié n\'était en réalité pas payé ce mois-là, vérifiez ses dates d\'entrée et de sortie sur sa fiche.') + li([...missBy], ([n, months]) => `<strong>${esc(n)}</strong> : ${months.map(esc).join(', ')}`)],
-      L.duplicates.length && [`${L.duplicates.length} mois avec deux bulletins pour la même personne`, help('pour le même salarié et le même mois, il y a deux bulletins différents (par exemple un bulletin et sa version corrigée).', 'ouvrez le salarié dans « Par salarié », regardez les deux bulletins du mois et supprimez celui qui est faux ou en trop.') + li(L.duplicates, (x) => `${esc(x.employee)} · ${esc(x.label)} (${x.n})`)],
-      L.homonyms.length && [`${L.homonyms.length} bulletin(s) au nom de plusieurs fiches`, help('le nom sur le bulletin correspond à deux fiches salarié : la même personne a sans doute été créée deux fois.', 'Salariés › « Fiches en double » : fusionnez les deux fiches, le bulletin ira sur la bonne.') + li(L.homonyms, (x) => `${esc(x.title)} · ${esc(x.employee)}`)],
+      L.duplicates.length && [`${L.duplicates.length} mois avec deux documents classés en bulletin pour la même personne`, help('pour le même salarié et le même mois, deux documents sont classés en « bulletin de paie ». Ce n\'est pas forcément un doublon : ce peut être un bulletin et sa version corrigée, ou un document de fin de contrat (reçu pour solde de tout compte, attestation France Travail, certificat de travail) classé à tort en bulletin. Le nom d\'origine de chaque fichier est indiqué entre parenthèses.', 'ouvrez chaque document (clic sur son nom). Si l\'un n\'est pas un bulletin, cliquez « Ce n\'est pas un bulletin » : il retrouve son nom d\'origine et passe dans « Documents de fin de contrat ». Ne supprimez rien sans l\'avoir ouvert. Un document retiré reste 30 jours dans la corbeille.') + li(L.duplicates, (x) => `<strong>${esc(x.employee)} · ${esc(x.label)}</strong>${(x.files || []).map((f) => `<br><a href="#" data-vcv="${f.id}" data-t="${esc(f.title)}">${esc(f.title)}</a>${f.original_name && f.original_name.replace(/\.[a-z0-9]{2,5}$/i, '') !== f.title ? ` <span class="muted">(fichier d'origine : ${esc(f.original_name)})</span>` : ''} <button type="button" class="ghost small" data-vcfin="${f.id}" data-orig="${esc((f.original_name || '').replace(/\.[a-z0-9]{2,5}$/i, ''))}">Ce n'est pas un bulletin</button>`).join('')}`)],
+      L.homonyms.length && [`${L.homonyms.length} bulletin(s) au nom de plusieurs fiches`, help('le nom lu sur le bulletin correspond à plusieurs fiches salarié (deux personnes au nom proche, ou la même personne créée deux fois).', 'pour chaque bulletin, cliquez sur le nom de la bonne personne : il est rangé chez elle. Si c\'est la même personne créée deux fois, fusionnez ensuite les fiches (Salariés › Fiches en double).') + li(L.homonyms, (x) => `<a href="#" data-vcv="${x.document_id}" data-t="${esc(x.title)}">${esc(x.title)}</a> · actuellement chez ${esc(x.employee)}${(x.candidates || []).length ? `<br>C'est le bulletin de : ${x.candidates.map((c) => `<button type="button" class="ghost small" data-vchom="${x.document_id}" data-emp="${c.id}">${esc(c.name)}</button>`).join(' ')}` : ''}`)],
       L.hidden.length && ['Documents restés sur une fiche masquée', help('des documents sont sur une fiche qui n\'apparaît plus (doublon, ancien compte), et ZotRH ne sait pas sur quelle fiche en poste les mettre.', '« Retrouver un document », puis « Déplacer vers… » le bon salarié.') + li(L.hidden, (x) => `${esc(x.employee)} : ${x.n} document(s)`)],
       L.no_month.length && [`${L.no_month.length} bulletin(s) dont le mois est illisible`, help('le bulletin est bien chez le bon salarié, mais ZotRH n\'arrive pas à lire de quel mois il s\'agit.', '« Retrouver un document », cherchez le fichier et indiquez le mois.') + li(L.no_month, esc)],
       L.no_matricule?.length && [`${L.no_matricule.length} salarié(s) sans matricule de paie`, help('le numéro de matricule (celui du logiciel de paie) n\'a été trouvé sur aucun bulletin de ce salarié.', 'ouvrez sa fiche et saisissez le matricule (il est écrit sur ses bulletins). Ce n\'est pas urgent.') + li(L.no_matricule, esc)],
     ].filter(Boolean);
     box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></div>
       <p class="small muted">Faite par ZotRH le ${dateTime(r.at)} : ${r.checked} document(s) dont ${r.bulletins} bulletin(s) relus un par un.</p>
-      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} document(s) reclassé(s) dans leur dossier (« Bulletins de paie », « Contrats et avenants »…)`, f.dpae && `${f.dpae} DPAE remise(s) dans le bon type (elles étaient classées en « médecine du travail » ou « autre »)`].filter(Boolean).join(' · ')}${(r.medical_to_check || []).length ? `<br><span class="pill warn">à vérifier</span> Date de visite médicale effacée car lue par erreur dans une DPAE : ${r.medical_to_check.map(esc).join(', ')}. Ressaisissez la vraie date dans la fiche.` : ''}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
+      <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.fin_contrat && `${f.fin_contrat} document(s) de fin de contrat (solde de tout compte, France Travail, certificat de travail) qui étaient classés à tort en bulletin : remis avec leur nom d'origine`, f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} document(s) reclassé(s) dans leur dossier (« Bulletins de paie », « Contrats et avenants »…)`, f.dpae && `${f.dpae} DPAE remise(s) dans le bon type (elles étaient classées en « médecine du travail » ou « autre »)`].filter(Boolean).join(' · ')}${(r.medical_to_check || []).length ? `<br><span class="pill warn">à vérifier</span> Date de visite médicale effacée car lue par erreur dans une DPAE : ${r.medical_to_check.map(esc).join(', ')}. Ressaisissez la vraie date dans la fiche.` : ''}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
       ${todo.length ? `<h3 style="margin:12px 0 4px">Ce qui demande votre décision</h3><p class="small muted" style="margin:0 0 6px">Cliquez sur une ligne pour voir l'explication, ce qu'il faut faire et la liste. Le plus important est en haut.</p>${todo.map(([t, body]) => `<details class="small vcd"><summary><strong>${t}</strong></summary>${body}</details>`).join('')}` : ''}
       ${me && me.hidden ? `<p class="alert warn small">Votre compte est relié à une fiche masquée (${esc(me.name)}) : « Mon espace » n'affiche donc pas vos documents. Utilisez Salariés › Fiches en double pour la fusionner avec votre fiche en poste.</p>` : ''}
       ${!me ? '<p class="small muted">Votre compte administrateur n\'est relié à aucune fiche salarié : vos propres bulletins se consultent ici, dans « Par salarié », pas dans « Mon espace ».</p>' : ''}`;
   }
+  box.querySelectorAll('[data-vcv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.vcv}/file`, a.dataset.t); }));
+  box.querySelectorAll('[data-vcfin]').forEach((b) => b.addEventListener('click', async () => {
+    const def = b.dataset.orig && !/^Paie /.test(b.dataset.orig) ? b.dataset.orig : 'Reçu pour solde de tout compte';
+    const title = prompt('Nom du document (le nom d\'origine du fichier est proposé) :', def);
+    if (!title) return;
+    try { await api('PUT', `/api/documents/${b.dataset.vcfin}/titre`, { title, kind: 'fin_contrat', period: null }); toast('Document remis en « Documents de fin de contrat »'); b.replaceWith(Object.assign(document.createElement('span'), { className: 'pill ok', textContent: 'reclassé' })); } catch (e) { toast(e.message); }
+  }));
+  box.querySelectorAll('[data-vchom]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', '/api/employees/a-completer/ranger', { doc_id: Number(b.dataset.vchom), employee_id: Number(b.dataset.emp) }); toast(`Bulletin rangé chez ${b.textContent}`); b.closest('li').innerHTML = `<span class="pill ok">rangé</span> chez ${esc(b.textContent)}`; } catch (e) { toast(e.message); }
+  }));
   box.querySelector('#vcrun')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true; ev.target.textContent = 'Vérification en cours (quelques minutes possibles)…';
     try { await api('POST', '/api/documents/verification'); toast('Vérification terminée'); viewVault(v); } catch (e) { toast(e.message); ev.target.disabled = false; }
@@ -1807,6 +1831,7 @@ async function viewVault(v) {
     <details class="card" id="vdup"><summary><strong>Fichiers en double</strong> <small class="muted">copies identiques, même fichier chez deux salariés, bulletins du même mois, versions d'un même document</small></summary><div id="vdupbox" style="margin-top:10px"><p class="muted small">Recherche…</p></div></details>
     <details class="card vfind" id="vfind"><summary><strong>Retrouver un document</strong> <small class="muted">cherche partout, y compris sur les fiches masquées, sorties ou en double, et dans le journal des imports</small></summary>
       <form id="vfindf" class="row" style="margin-top:10px"><input type="search" name="q" placeholder="ex. Amanda novembre 2026" style="flex:1;min-width:200px" required><button type="submit">Chercher</button></form><div id="vfindres"></div></details>
+    <details class="card" id="vtrash"><summary><strong>Corbeille</strong> <small class="muted">documents retirés depuis moins de 30 jours : ils peuvent être remis à l'identique</small></summary><div id="vtrashbox" style="margin-top:10px"></div></details>
     <div class="tabs vtabs">${[['salaries', `${ICO.users} Par salarié`], ['signatures', `${ICO.pen} Signatures en attente <span class="nbadge" id="vsigc" hidden></span>`], ['deposer', `${ICO.upload} Déposer`], ['tous', `${ICO.file} Tous les documents`]].map(([k, l]) => `<button type="button" class="btnlike small ${VAULT_TAB === k ? '' : 'ghost'}" data-vt="${k}">${l}</button>`).join('')}</div>
       <div class="vpane" data-vp="salaries" ${VAULT_TAB === 'salaries' ? '' : 'hidden'}><div class="card" id="vsal"><p class="muted small">Chargement…</p></div></div>
       <div class="vpane" data-vp="signatures" ${VAULT_TAB === 'signatures' ? '' : 'hidden'}><div class="card" id="vsig"><p class="muted small">Chargement…</p></div></div>
@@ -1885,6 +1910,7 @@ async function viewVault(v) {
   vaultFinder(v).catch(() => {});
   vaultCheck(v).catch(() => {});
   $('#vdup')?.addEventListener('toggle', (ev) => { if (ev.target.open) dupFiles($('#vdupbox')); });
+  $('#vtrash')?.addEventListener('toggle', (ev) => { if (ev.target.open) trashBox($('#vtrashbox')); });
   const loadFolders = async () => {
     const fl = await api('GET', '/api/vault/folders');
     VAULT_FOLDERS = [...new Set([...Object.values(DEFAULT_FOLDER), ...fl])].sort((a, b) => a.localeCompare(b, 'fr'));
@@ -1972,7 +1998,7 @@ async function viewVault(v) {
     $('#alldocs').querySelectorAll('[data-proof]').forEach((b) => b.addEventListener('click', () => showProof(b.dataset.proof)));
     if ($('#vpurgeall')) { $('#vpurgeall').hidden = !all.length; $('#vpurgeall').onclick = async () => { if (await purgeVault(null, `Supprimer tous les documents du coffre-fort (${all.length}) ?`)) viewVault(v); }; }
     $('#alldocs').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm('Retirer ce bulletin du coffre-fort du salarié ?')) return;
+      if (!confirm('Retirer ce bulletin du coffre-fort du salarié ? Il reste 30 jours dans la corbeille.')) return;
       await api('DELETE', `/api/documents/${b.dataset.del}`); toast('Bulletin retiré'); loadAllDocs();
     }));
   }
@@ -2067,7 +2093,7 @@ async function viewVault(v) {
       try { await api('PUT', `/api/documents/${b.dataset.vhr}/reserve-rh`, { hr_only: on }); toast(on ? 'Document réservé au service RH' : 'Document visible par le salarié'); loadAllDocs(); } catch (e) { toast(e.message); }
     }));
     box.querySelectorAll('[data-vdel]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm('Retirer ce document du coffre-fort du salarié ?')) return;
+      if (!confirm('Retirer ce document du coffre-fort du salarié ? Il reste 30 jours dans la corbeille.')) return;
       try { await api('DELETE', `/api/documents/${b.dataset.vdel}`); toast('Document retiré'); loadAllDocs(); } catch (e) { toast(e.message); }
     }));
   }
@@ -5264,7 +5290,7 @@ async function bogusPanel(box) {
   $('#bogapply').addEventListener('click', async () => {
     const todo = [...box.querySelectorAll('[data-bogsel]')].filter((s) => s.value).map((s) => ({ id: s.dataset.bogsel, f: s.dataset.f, v: s.value }));
     const n = count();
-    if (n.del && !confirm(`${n.del} document(s) seront supprimés définitivement. Continuer ?`)) return;
+    if (n.del && !confirm(`${n.del} document(s) seront retirés (30 jours dans la corbeille pour les remettre). Continuer ?`)) return;
     const btn = $('#bogapply'); btn.disabled = true;
     let ok = 0; const errs = [];
     for (const [i, x] of todo.entries()) {
@@ -5331,7 +5357,7 @@ async function placePanel(box) {
   $('#papply').addEventListener('click', async () => {
     const todo = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).map((s) => ({ id: s.dataset.psel, v: s.value }));
     const del = todo.filter((x) => x.v === 'del').length;
-    if (del && !confirm(`${del} document(s) seront supprimés définitivement. Continuer ?`)) return;
+    if (del && !confirm(`${del} document(s) seront retirés (30 jours dans la corbeille pour les remettre). Continuer ?`)) return;
     $('#papply').disabled = true; let ok = 0; const errs = [];
     for (const [i, x] of todo.entries()) {
       $('#pres').textContent = `En cours : ${i + 1} / ${todo.length}…`;

@@ -96,10 +96,9 @@ function register(app, ctx) {
       q.run('UPDATE employees SET iban_enc = NULL, bic = NULL, iban_changed_at = NULL WHERE id = ?', e.id);
       // RIB importés qui n'ont pas permis de confirmer le compte (pas au nom du salarié, ou illisibles) : supprimés.
       // Ceux que le salarié a envoyés lui-même avec sa demande sont gardés.
-      for (const d of q.all(`SELECT id, storage_key FROM documents WHERE employee_id = ? AND kind = 'rib' AND (action IS NULL OR action_done_at IS NULL)
+      for (const d of q.all(`SELECT * FROM documents WHERE employee_id = ? AND kind = 'rib' AND (action IS NULL OR action_done_at IS NULL)
           AND id NOT IN (SELECT document_id FROM iban_requests WHERE document_id IS NOT NULL)`, e.id)) {
-        try { require('node:fs').rmSync(ctx.vaultPath(d.storage_key), { force: true }); } catch { /* déjà absent */ }
-        q.run('DELETE FROM documents WHERE id = ?', d.id); removed++;
+        require('../lib/corbeille').trash(q, d, req.user.id, 'RIB non vérifié, redemandé au salarié'); removed++;
       }
       try { q.run("INSERT OR IGNORE INTO employee_requests (company_id, employee_id, field) VALUES (?, ?, 'iban')", req.user.company_id, e.id); } catch { /* table créée au démarrage */ }
       push?.toEmployee(e.id, { title: 'Votre RIB', body: 'Indiquez le compte sur lequel votre salaire doit être versé (Mes coordonnées), avec votre RIB.', url: '/#/mes-coordonnees', tag: 'securite' });

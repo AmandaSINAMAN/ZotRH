@@ -144,6 +144,6 @@ test("import : bulletins renommés « Paie mois année » d'après le nom du fic
   const r = await call('POST', `/api/import/fichier?filename=${encodeURIComponent('Juillet 2026 - Quentin HIVANHOE.pdf')}&path=${encodeURIComponent('STAGES/Quentin HIVANOHE/Bulletin de paie/Juillet 2026 - Quentin HIVANHOE.pdf')}`, null, Buffer.from('%PDF-1.4\n%x\n'));
   assert.equal(r.data.stored, true, JSON.stringify(r.data)); assert.equal(r.data.kind, 'bulletin'); assert.equal(r.data.folder, null);
   const d = db.prepare('SELECT title, period, original_name FROM documents WHERE id = ?').get(r.data.document_id);
-  assert.deepEqual({ ...d }, { title: 'Paie juillet 2026', period: '2026-07', original_name: 'Paie juillet 2026.pdf' });
+  assert.deepEqual({ ...d }, { title: 'Paie juillet 2026', period: '2026-07', original_name: 'Juillet 2026 - Quentin HIVANHOE.pdf' });
   assert.equal((await call('POST', '/api/import/bulletins/renommer')).data.renamed, 0, 'déjà renommé');
 });

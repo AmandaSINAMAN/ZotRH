@@ -73,7 +73,7 @@ function matchPage(text, employees) {
   // (en poste, dans l'effectif) s'il n'y en a qu'une ; sinon, choix laissé à l'administrateur
   const live = found.filter((e) => e.active !== 0 && !e.hors_effectif && !e.exit_date);
   if (found.length > 1 && live.length === 1) return { employee_id: live[0].id, method: 'nom', ambiguous: false, matricule: mat };
-  return { employee_id: null, method: null, ambiguous: found.length > 1, matricule: mat };
+  return { employee_id: null, method: null, ambiguous: found.length > 1, matricule: mat, candidates: found.map((e) => e.id) };
 }
 
 /**

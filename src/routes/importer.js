@@ -309,8 +309,11 @@ function register(app, ctx) {
   });
 
   // ---------- Documents en lot : un PDF par appel, rapproché d'après son nom ----------
+  // Fin de contrat testée AVANT bulletin et contrat : « reçu pour solde de tout compte », « attestation France Travail »
+  // ne sont pas des bulletins de paie, même quand le nom du fichier contient « paie » ou « contrat ».
+  const FIN_CONTRAT = /certificat de travail|solde de tout compte|\bstc\b|france travail|pole emploi|attestation (d.)?employeur|fin de contrat|rupture conventionnelle/;
   const KIND_WORDS = [
-    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['fin_contrat', /certificat de travail|solde de tout compte|\bstc\b|france travail|pole emploi|attestation employeur/], ['medecine', /medecin|visite|aptitude|vip/],
+    ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['fin_contrat', FIN_CONTRAT], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
     ['mutuelle', /mutuelle|dispense|complementaire sante|refus d.?adhesion/], ['attestation', /attestation/],
@@ -318,9 +321,9 @@ function register(app, ctx) {
   // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
   // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
   const TEXT_WORDS = [
-    ['dpae', /declaration prealable a l.?embauche|\bdpae\b/], ['rib', /releve d.?identite bancaire/], ['bulletin', /bulletin de (paie|salaire)/], ['avenant', /avenant (n.? ?\d+ )?au contrat/],
+    ['dpae', /declaration prealable a l.?embauche|\bdpae\b/], ['rib', /releve d.?identite bancaire/],
+    ['fin_contrat', /certificat de travail|solde de tout compte|attestation (d.)?employeur destinee a (france travail|pole emploi)/], ['bulletin', /bulletin de (paie|salaire)/], ['avenant', /avenant (n.? ?\d+ )?au contrat/],
     ['contrat', /contrat de travail a duree|contrat d.apprentissage|contrat de professionnalisation/],
-    ['fin_contrat', /certificat de travail|solde de tout compte|attestation (d.)?employeur destinee a france travail/],
     ['medecine', /attestation de suivi (individuel )?(de l.etat de sante)?|avis d.aptitude|avis d.inaptitude|fiche d.aptitude/],
     ['mutuelle', /dispense d.adhesion|demande de dispense|refus d.adhesion|renonce a (l.)?adherer/], ['droit_image', /droit a l.image/],
   ];
@@ -805,10 +808,9 @@ function register(app, ctx) {
       // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
       const original = filename.normalize('NFC');
       // Bulletin de paie dont le mois est connu : renommé « Paie avril 2026 » (le nom d'origine reste dans le journal)
-      const ext = (/\.([a-z0-9]{2,5})$/i.exec(original) || [])[1];
       const title = kind === 'bulletin' && period ? paieTitle(period) : (original.replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 200) || 'Document importé');
       const id = storeDocument(req, emp.id, kind, period, title, buf, { notify: false }); // reprise d'historique : pas de notification
-      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, (kind === 'bulletin' && period && ext ? `${title}.${ext}` : original).slice(0, 250), id);
+      q.run('UPDATE documents SET mime = ?, folder = COALESCE(?, folder), original_name = ?, imported = 1 WHERE id = ?', mime, sub, original.slice(0, 250), id);
       const filled = mime === 'application/pdf' ? await fillFromDocument(emp, kind, buf, low) : [];
       if (CONTRACT_KINDS.includes(kind) && text) {
         saveContractRead({ id, company_id: req.user.company_id, employee_id: emp.id, kind }, readContract(text, kind), 'texte');
@@ -939,7 +941,7 @@ function register(app, ctx) {
     const companyId = req.user.company_id;
     const emps = q.all('SELECT id, first_name, last_name, matricule, active, start_date, end_date, exit_date, hors_effectif FROM employees WHERE company_id = ?', companyId);
     const byId = new Map(emps.map((e) => [e.id, e]));
-    const docs = q.all("SELECT id, employee_id, period, title, original_name, storage_key, sha256, mime FROM documents WHERE company_id = ? AND kind = 'bulletin' ORDER BY employee_id, period", companyId);
+    const docs = q.all("SELECT id, employee_id, period, title, original_name, storage_key, sha256, mime, COALESCE(place_ok, 0) AS place_ok FROM documents WHERE company_id = ? AND kind = 'bulletin' ORDER BY employee_id, period", companyId);
     const problems = []; let fixed = 0, matricules = 0, unreadable = 0;
     for (const d of docs) {
       const text = await bulletinText(d);
@@ -950,7 +952,8 @@ function register(app, ctx) {
       const sure = m.employee_id && !m.ambiguous;
       const issues = [];
       if (sure && m.employee_id !== d.employee_id) issues.push({ type: 'salarie', text: `rangé chez ${empName(cur)}, mais le bulletin est celui de ${empName(byId.get(m.employee_id))} (${m.method === 'matricule' ? 'matricule' : 'nom et prénom'} lus sur le bulletin)` });
-      if (!m.employee_id && m.ambiguous) issues.push({ type: 'homonyme', text: 'plusieurs fiches portent le nom lu sur ce bulletin : fiche en double à fusionner (Salariés → Fiche en double)' });
+      // Choix déjà fait par l'administrateur (bulletin rangé à la main chez l'une des fiches possibles) : plus rien à signaler
+      if (!m.employee_id && m.ambiguous && !(d.place_ok && (m.candidates || []).includes(d.employee_id))) issues.push({ type: 'homonyme', text: 'plusieurs fiches portent le nom lu sur ce bulletin : choisissez la bonne fiche', candidates: (m.candidates || []).map((id) => ({ id, name: empName(byId.get(id)) })) });
       if (cPeriod && cPeriod !== d.period) issues.push({ type: 'mois', text: `classé en ${d.period ? paieTitle(d.period).slice(5) : 'mois inconnu'}, mais le bulletin indique ${paieTitle(cPeriod).slice(5)}` });
       const owner = sure ? m.employee_id : d.employee_id;
       if (fix) {
@@ -964,7 +967,10 @@ function register(app, ctx) {
     if (fix && fixed) audit(req, 'bulletins.verification', { fixed, matricules });
     // Après correction : doublons (même salarié, même mois) et mois manquants
     const after = q.all("SELECT employee_id, period, COUNT(*) AS n FROM documents WHERE company_id = ? AND kind = 'bulletin' AND period IS NOT NULL GROUP BY employee_id, period", companyId);
-    const duplicates = after.filter((x) => x.n > 1).map((x) => ({ employee: empName(byId.get(x.employee_id)), period: x.period, label: paieTitle(x.period).slice(5), n: x.n }));
+    // Chaque exemplaire est listé avec le nom d'origine de son fichier : un reçu pour solde de tout compte ou une
+    // attestation France Travail rangés par erreur en bulletin se reconnaissent ainsi avant toute suppression
+    const duplicates = after.filter((x) => x.n > 1).map((x) => ({ employee: empName(byId.get(x.employee_id)), employee_id: x.employee_id, period: x.period, label: paieTitle(x.period).slice(5), n: x.n,
+      files: q.all("SELECT id, title, original_name, uploaded_at FROM documents WHERE company_id = ? AND kind = 'bulletin' AND employee_id = ? AND period = ? ORDER BY id", companyId, x.employee_id, x.period) }));
     const periods = [...new Set(after.map((x) => x.period))].sort();
     const last = periods.at(-1);
     const missing = [];
@@ -986,8 +992,56 @@ function register(app, ctx) {
     return { checked: docs.length, unreadable, problems, duplicates, missing, not_filed: tried, matricules, fixed: fix ? fixed : 0 };
   }
   app.get('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, false)); } catch (err) { next(err); } });
-  app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { const r = await checkBulletins(req, true); const n = await renameBulletins(req.user.company_id); res.json({ ...r, renamed: n.renamed }); } catch (err) { next(err); } });
+  app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { await fixFinContrat(req.user.company_id); const r = await checkBulletins(req, true); const n = await renameBulletins(req.user.company_id); res.json({ ...r, renamed: n.renamed }); } catch (err) { next(err); } });
 
+  /**
+   * Documents de fin de contrat (reçu pour solde de tout compte, certificat de travail, attestation France Travail)
+   * pris à tort pour des bulletins de paie : remis en « Documents de fin de contrat » avec leur nom d'origine
+   * (repris du journal des imports). Le nom du fichier fait foi ; à défaut, pour deux « bulletins » du même mois
+   * chez la même personne, l'en-tête du document est lu.
+   */
+  async function fixFinContrat(companyId) {
+    const docs = q.all("SELECT id, employee_id, period, title, original_name, folder, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin'", companyId);
+    const per = new Map();
+    for (const d of docs) if (d.period) per.set(`${d.employee_id}|${d.period}`, (per.get(`${d.employee_id}|${d.period}`) || 0) + 1);
+    const noExt = (x) => String(x).replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+    const fixed = [];
+    for (const d of docs) {
+      let logs = [];
+      try { logs = q.all('SELECT filename FROM import_log WHERE company_id = ? AND document_id = ? AND filename IS NOT NULL ORDER BY id', companyId, d.id).map((l) => l.filename); } catch { /* journal absent */ }
+      const names = [...logs, d.original_name, d.title].filter(Boolean);
+      const hit = names.find((nm) => FIN_CONTRAT.test(key(nm).replace(/[_\-.]+/g, ' ')));
+      let title = hit ? noExt(hit).slice(0, 200) : null;
+      if (!title && d.period && per.get(`${d.employee_id}|${d.period}`) > 1 && (d.mime || 'application/pdf') === 'application/pdf') {
+        try {
+          const head = key((await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf')).slice(0, 500));
+          if (!/bulletin de (paie|salaire)/.test(head)) {
+            if (/solde de tout compte/.test(head)) title = 'Reçu pour solde de tout compte';
+            else if (/certificat de travail/.test(head)) title = 'Certificat de travail';
+            else if (/attestation (d.)?employeur|france travail|pole emploi/.test(head)) title = 'Attestation employeur France Travail';
+          }
+        } catch { /* fichier illisible */ }
+      }
+      if (!title) continue;
+      const original = logs[0] || (d.original_name && !/^Paie /.test(d.original_name) ? d.original_name : null);
+      if (logs[0] && !hit) title = noExt(logs[0]).slice(0, 200) || title; // nom d'origine du fichier, s'il est connu
+      const folder = d.folder && /paie|bulletin|salaire/.test(key(d.folder)) ? null : d.folder;
+      q.run("UPDATE documents SET kind = 'fin_contrat', period = NULL, title = ?, original_name = COALESCE(?, original_name), folder = ? WHERE id = ?", title, original, folder, d.id);
+      fixed.push({ id: d.id, title });
+    }
+    return fixed;
+  }
+  /** Bulletins dont l'intitulé a été remplacé par « Paie mois année » avant que le nom d'origine soit conservé : nom d'origine repris du journal. */
+  function restoreOriginalNames(companyId) {
+    let n = 0;
+    try {
+      for (const d of q.all(`SELECT d.id, (SELECT l.filename FROM import_log l WHERE l.document_id = d.id AND l.company_id = d.company_id AND l.filename IS NOT NULL ORDER BY l.id LIMIT 1) AS filename
+          FROM documents d WHERE d.company_id = ? AND d.original_name LIKE 'Paie %'`, companyId)) {
+        if (d.filename && !/^Paie /.test(d.filename)) { q.run('UPDATE documents SET original_name = ? WHERE id = ?', d.filename.slice(0, 250), d.id); n++; }
+      }
+    } catch { /* journal absent */ }
+    return n;
+  }
   /** Bulletins déjà dans le coffre-fort sans mois ou mal nommés : mois retrouvé (nom, dossier, contenu) et renommés « Paie mois année ». */
   async function renameBulletins(companyId) {
     const docs = q.all("SELECT id, title, original_name, folder, period, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')", companyId);
@@ -998,14 +1052,19 @@ function register(app, ctx) {
         try { const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); const txt = await textOf(buf, 'application/pdf'); period = findPeriod(txt) || periodInText(txt); } catch { /* fichier illisible */ }
       }
       if (!period) { missing.push(d.original_name || d.title); continue; }
-      const title = paieTitle(period), ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || 'pdf';
-      q.run('UPDATE documents SET period = ?, title = ?, original_name = ? WHERE id = ?', period, title, `${title}.${ext}`, d.id);
+      // Seul l'intitulé change : le nom d'origine du fichier est conservé
+      q.run('UPDATE documents SET period = ?, title = ? WHERE id = ?', period, paieTitle(period), d.id);
       renamed++;
     }
     return { renamed, missing };
   }
   // Au démarrage : tous les bulletins renommés « Paie mois année » et rattachés à leur mois (en arrière-plan)
-  setTimeout(async () => { try { for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')")) await renameBulletins(c.company_id); } catch { /* base fermée */ } }, 4000).unref();
+  setTimeout(async () => {
+    try {
+      for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin'")) { await fixFinContrat(c.company_id); restoreOriginalNames(c.company_id); }
+      for (const c of q.all("SELECT DISTINCT company_id FROM documents WHERE kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')")) await renameBulletins(c.company_id);
+    } catch { /* base fermée */ }
+  }, 4000).unref();
   app.post('/api/import/bulletins/renommer', auth, role('admin'), async (req, res, next) => {
     try { const r = await renameBulletins(req.user.company_id); audit(req, 'import.bulletins_renommes', { renamed: r.renamed, missing: r.missing.length }); res.json(r); } catch (err) { next(err); }
   });
@@ -2266,6 +2325,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;
     try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
+    const fin = await fixFinContrat(companyId); restoreOriginalNames(companyId);
     const chk = await checkBulletins(req, true);
     const ren = await renameBulletins(companyId);
     const refiled = refileBulletins(companyId);
@@ -2290,17 +2350,17 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed },
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length },
       medical_to_check: dpae.medical_cleared,
       left: {
-        homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee })),
+        homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee, candidates: p.issues.find((i) => i.type === 'homonyme').candidates || [] })),
         duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
         no_month: ren.missing,
         no_matricule: q.all("SELECT first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND contract_type <> 'STAGE' AND (matricule IS NULL OR matricule = '') ORDER BY last_name", companyId).map(empName),
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
+    const total = fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
@@ -2316,7 +2376,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
   /** Lancée par le serveur après chaque démarrage (donc après chaque mise à jour), pour toutes les entreprises. */
   app.locals.repairAll = async () => {
     for (const c of q.all('SELECT DISTINCT company_id FROM documents')) {
-      try { const r = await fullRepair(c.company_id); const f = r.fixed; if (f.moved_from_hidden + f.bulletins + f.renamed + f.refiled) console.log(`Entreprise ${c.company_id} : ${f.moved_from_hidden} document(s) replacé(s), ${f.bulletins} bulletin(s) corrigé(s), ${f.renamed} renommé(s), ${f.refiled} reclassé(s)`); } catch (e) { console.error('Vérification des documents :', e.message); }
+      try { const r = await fullRepair(c.company_id); const f = r.fixed; if (f.moved_from_hidden + f.bulletins + f.renamed + f.refiled + (f.fin_contrat || 0)) console.log(`Entreprise ${c.company_id} : ${f.fin_contrat || 0} document(s) de fin de contrat reclassé(s), ${f.moved_from_hidden} document(s) replacé(s), ${f.bulletins} bulletin(s) corrigé(s), ${f.renamed} renommé(s), ${f.refiled} reclassé(s)`); } catch (e) { console.error('Vérification des documents :', e.message); }
     }
   };
 
