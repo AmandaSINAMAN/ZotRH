@@ -2198,6 +2198,48 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
   });
   setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) await affichageFromDocs(c.id); } catch { /* base fermée */ } }, 12000).unref();
 
+  /**
+   * Reprise depuis le règlement intérieur (remplace ce qui était saisi) : horaires collectifs, et congés payés s'ils y figurent.
+   * Cherche le règlement dans les documents de l'entreprise, puis dans les documents mal rangés sur une fiche.
+   */
+  app.post('/api/affichage/depuis-reglement', auth, role('admin'), async (req, res, next) => {
+    try {
+      const { horairesReglement, conges, referent } = require('../lib/affichageextract');
+      const companyId = req.user.company_id;
+      const isRi = (x) => /r[eè]glement[\s_-]*int[eé]rieur/i.test(String(x || '').normalize('NFC'));
+      const cands = [];
+      try {
+        for (const d of q.all('SELECT title, folder, ext, storage_key, uploaded_at FROM company_docs WHERE company_id = ? ORDER BY uploaded_at DESC', companyId)) {
+          if ((isRi(d.title) || /Règlement intérieur/.test(d.folder)) && AFF_MIME[d.ext]) cands.push({ title: d.title, mime: AFF_MIME[d.ext], storage_key: d.storage_key });
+        }
+      } catch { /* table absente */ }
+      for (const d of q.all('SELECT title, original_name, mime, storage_key FROM documents WHERE company_id = ? ORDER BY uploaded_at DESC', companyId)) {
+        if (isRi(d.title) || isRi(d.original_name)) cands.push({ title: d.title, mime: d.mime || 'application/pdf', storage_key: d.storage_key });
+      }
+      if (!cands.length) throw bad('Aucun règlement intérieur trouvé : déposez-le dans Documents de l\'entreprise › Obligations légales › Règlement intérieur');
+      const c = q.get('SELECT affichage_info FROM companies WHERE id = ?', companyId);
+      let info = {}; try { info = JSON.parse(c.affichage_info || '{}') || {}; } catch { info = {}; }
+      for (const d of cands) {
+        let text = '';
+        try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime); } catch { continue; }
+        if (!text || text.replace(/\s/g, '').length < 200) continue;
+        const flatT = text.replace(/\s+/g, ' ');
+        const changed = [];
+        const h = horairesReglement(flatT).horaires;
+        if (h) { info.horaires = { ...(info.horaires || {}), horaires: h.slice(0, 600) }; changed.push({ label: 'Horaires collectifs et repos', value: info.horaires.horaires }); }
+        const cg = conges(flatT);
+        for (const [k, l] of [['periode', 'Congés payés : période de prise'], ['ordre', 'Congés payés : ordre des départs']]) if (cg[k]) { info.conges = { ...(info.conges || {}), [k]: cg[k] }; changed.push({ label: l, value: cg[k] }); }
+        const rf = referent(flatT);
+        if (rf.nom && !info.referent?.nom) { info.referent = { ...(info.referent || {}), ...rf }; changed.push({ label: 'Référent harcèlement', value: rf.nom }); }
+        if (!changed.length) continue;
+        q.run('UPDATE companies SET affichage_info = ? WHERE id = ?', JSON.stringify(info), companyId);
+        audit(req, 'affichage.reglement', { n: changed.length });
+        return res.json({ source: d.title, changed });
+      }
+      res.json({ source: cands[0].title, changed: [], message: 'Le règlement intérieur a été lu, mais aucun paragraphe sur les horaires n\'y a été trouvé (ou c\'est un scan). Recopiez le passage à la main dans la case.' });
+    } catch (err) { next(err); }
+  });
+
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;

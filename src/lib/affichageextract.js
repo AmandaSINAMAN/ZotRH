@@ -93,6 +93,28 @@ function horaires(t) {
   return parts.length ? { horaires: parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('. ').slice(0, 600) } : {};
 }
 
+/**
+ * Horaires tels qu'écrits dans le règlement intérieur : le paragraphe sous l'intitulé « Horaires (de travail) »
+ * ou « Durée du travail », jusqu'à l'article suivant. À défaut, la lecture générale (« du lundi au vendredi… »).
+ */
+function horairesReglement(t) {
+  const head = /(?:article\s*\d+[a-z]?\s*[-–:.]?\s*)?(?:les\s+)?(?:horaires?(?:\s+(?:de\s+travail|collectifs?|d['’]ouverture))?|dur[ée]e(?:\s+et\s+horaires?)?\s+du\s+travail)\s*[:.\-–]?\s*/gi;
+  let best = null;
+  for (const m of t.matchAll(head)) {
+    const start = m.index + m[0].length;
+    let body = t.slice(start, start + 900);
+    const end = body.search(/\b(?:article|chapitre|titre)\s+(?:\d|[IVX]+\b)|\bsection\s+\d/i);
+    if (end > 0) body = body.slice(0, end);
+    body = cut(body, 700);
+    // Un vrai paragraphe : au moins une phrase, et qui parle d'heures, de jours ou de l'horaire
+    if (body.length < 25 || !/\d{1,2}\s*[h:]|\bheures?\b|lundi|horaire|affich|repos|pause/i.test(body)) continue;
+    const score = (/\d{1,2}\s*[h:]\s*\d{0,2}/.test(body) ? 2 : 0) + (/lundi|vendredi|samedi/i.test(body) ? 1 : 0) + (/^article/i.test(m[0]) ? 1 : 0);
+    if (!best || score > best.score) best = { score, text: body };
+  }
+  if (best) return { horaires: best.text.charAt(0).toUpperCase() + best.text.slice(1) };
+  return horaires(t);
+}
+
 /** Congés payés : période de prise et ordre des départs. */
 function conges(t) {
   const out = {};
@@ -119,4 +141,4 @@ function extractAffichage(text, { kind } = {}) {
   return r;
 }
 
-module.exports = { extractAffichage, medecine, inspection, referent, convention, horaires, conges, addressIn, phoneIn };
+module.exports = { extractAffichage, medecine, inspection, referent, convention, horaires, horairesReglement, conges, addressIn, phoneIn };

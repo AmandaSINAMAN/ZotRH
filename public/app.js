@@ -8615,7 +8615,7 @@ async function viewAffichage(v) {
     <div class="card"><h2>Contacts et informations utiles</h2>
       ${admin ? `<form id="aff-info">${infos.map((x) => `<fieldset class="affset"><legend>${esc(x.label)} ${pill(x.status)}</legend>${meta(x)}
           <div class="grid">${x.fields.map(([k, l]) => `<label>${esc(l)}<input data-ik="${x.key}" data-if="${k}" value="${esc(x.values[k] || '')}" maxlength="600"></label>`).join('')}</div></fieldset>`).join('')}
-        <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="aff-auto">Compléter depuis les documents importés</button></div>
+        <div class="row"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="aff-auto">Compléter depuis les documents importés</button><button type="button" class="ghost" id="aff-ri">Reprendre du règlement intérieur</button></div>
         <p class="small muted">ZotRH lit vos documents (règlement intérieur, documents de l'entreprise, attestations de la médecine du travail, DPAE, bulletins, contrats) et remplit seulement les cases vides. Vérifiez ensuite et corrigez si besoin.</p></form>`
       : infos.map((x) => `<div class="affinfo"><strong>${esc(x.label)}</strong>${x.fields.map(([k, l]) => x.values[k] ? `<div>${x.fields.length > 1 ? `<span class="muted">${esc(l)} : </span>` : ''}${esc(x.values[k])}</div>` : '').join('')}</div>`).join('') || '<p class="muted">Rien pour le moment.</p>'}</div>
     ${!admin && !docs.length ? '' : `<div class="card"><h2>Documents à porter à la connaissance des salariés</h2>
@@ -8678,6 +8678,18 @@ async function viewAffichage(v) {
         <button type="button" id="cx">Fermer</button></div>`;
       document.body.appendChild(box); box.querySelector('#cx').addEventListener('click', () => { box.remove(); viewAffichage(v); });
     } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Compléter depuis les documents importés'; }
+  });
+  $('#aff-ri')?.addEventListener('click', async (ev) => {
+    if (!confirm('Remplacer les horaires collectifs (et les congés payés s\'ils y figurent) par ce qui est écrit dans votre règlement intérieur ?')) return;
+    const btn = ev.target; btn.disabled = true; btn.textContent = 'Lecture du règlement…';
+    try {
+      const r = await api('POST', '/api/affichage/depuis-reglement', {});
+      const box = document.createElement('div'); box.className = 'overlay';
+      box.innerHTML = `<div class="card dialog"><h2>Repris du règlement intérieur</h2><p class="small muted">Lu dans : ${esc(r.source)}</p>
+        ${r.changed.length ? r.changed.map((x) => `<div class="absent" style="display:block"><strong>${esc(x.label)}</strong><div>${esc(x.value)}</div></div>`).join('') + '<p class="small">Relisez, corrigez si besoin dans la case, puis réimprimez le panneau.</p>' : `<p class="small">${esc(r.message)}</p>`}
+        <button type="button" id="cx">Fermer</button></div>`;
+      document.body.appendChild(box); box.querySelector('#cx').addEventListener('click', () => { box.remove(); viewAffichage(v); });
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = 'Reprendre du règlement intérieur'; }
   });
   $('#aff-up').addEventListener('submit', (ev) => {
     ev.preventDefault();
