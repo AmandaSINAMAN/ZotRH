@@ -8470,7 +8470,7 @@ async function openChat(v, id) {
   const c = await api('GET', `/api/discussions/${id}`);
   let lastId = c.messages.length ? c.messages[c.messages.length - 1].id : 0;
   pane.innerHTML = `<header class="chat-head"><button type="button" class="ghost small chat-back" id="chback">‹</button>${avatar(c.name)}<span><strong>${esc(c.name)}</strong>
-      <small class="muted">${c.kind === 'direct' ? 'Message privé' : Array.isArray(c.members) ? esc(c.members.join(', ')) : `${c.members} membre(s)`}</small></span>
+      <small class="muted">${c.kind === 'direct' ? 'Message privé' : `<button type="button" class="linkbtn" id="chmembers">${c.member_list?.length ?? c.members} membre(s) · voir</button>`}</small></span>
       ${c.can_add ? '<span class="row" style="margin-left:auto"><button type="button" class="ghost small" id="chadd">Ajouter</button><button type="button" class="ghost small" id="chleave">Quitter</button></span>' : ''}</header>
     <div class="chat-msgs" id="chmsgs"></div>
     <form class="chat-form" id="chform"><textarea name="text" rows="1" maxlength="2000" placeholder="Écrire un message" required></textarea><button type="submit" aria-label="Envoyer">${ICO.send}</button></form>`;
@@ -8509,6 +8509,14 @@ async function openChat(v, id) {
     if (r && r.messages.length) { add(r.messages); lastId = r.messages[r.messages.length - 1].id; }
   };
   CHAT_TIMER = setInterval(() => { if (!document.hidden) poll(); }, 4000);
+  $('#chmembers')?.addEventListener('click', () => {
+    const d = document.createElement('div'); d.className = 'overlay';
+    d.innerHTML = `<div class="card dialog"><h2>Membres : ${esc(c.name)}</h2>
+      ${(c.member_list || []).map((m) => `<div class="absent"><span class="row" style="gap:8px">${avatar(m.name)}<span><strong>${esc(m.name)}</strong>${m.me ? ' <small class="muted">(vous)</small>' : ''}${m.job ? `<br><small class="muted">${esc(m.job)}</small>` : ''}</span></span></div>`).join('')}
+      ${c.kind !== 'group' ? `<p class="small muted" style="margin-top:10px">Seules les personnes qui ont créé leur espace ZotRH font partie des discussions.${ME.user.role === 'admin' ? ' Pour ajouter les autres, invitez-les depuis Salariés › « Accès des salariés ».' : ''}</p>` : ''}
+      <button type="button" id="cmx">Fermer</button></div>`;
+    document.body.appendChild(d); d.querySelector('#cmx').addEventListener('click', () => d.remove());
+  });
   $('#chback').addEventListener('click', () => { CHAT_OPEN = null; viewDiscussions(v); });
   $('#chleave')?.addEventListener('click', async () => { if (!confirm('Quitter ce groupe ?')) return; await api('POST', `/api/discussions/${id}/leave`); CHAT_OPEN = null; viewDiscussions(v); });
   $('#chadd')?.addEventListener('click', () => pickPeople('Ajouter au groupe', false, async (ids) => { await api('POST', `/api/discussions/${id}/members`, { user_ids: ids }); viewDiscussions(v); }));

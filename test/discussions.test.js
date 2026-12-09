@@ -34,6 +34,7 @@ test('discussions : fil d\'équipe, fil de site, messages privés, groupes, conf
   assert.equal(rooms.find((r) => r.kind === 'team').unread, 1);
   assert.equal(rooms.find((r) => r.kind === 'team').last.author, 'Léa Hoarau');
   const msgs = (await kev('GET', `/api/discussions/${team.id}`)).data;
+  assert.ok(msgs.member_list.length >= 2 && msgs.member_list.every((m) => m.name), 'liste des membres visible');
   assert.deepEqual(msgs.messages.map((m) => [m.author, m.text]), [['Léa Hoarau', 'Bonjour à tous !']]);
   assert.equal((await kev('GET', '/api/discussions/unread')).data.unread, 0, 'lu');
   const raw = db.prepare('SELECT body_enc FROM messages').get().body_enc;

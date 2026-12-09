@@ -113,6 +113,7 @@ function register(app, ctx) {
     res.json({ id: c.id, kind: c.kind, name: c.kind === 'direct' ? map.get(ids.find((i) => i !== req.user.id))?.name || 'Ancien collègue' : c.name,
       members: c.kind === 'team' || c.kind === 'site' ? ids.length : ids.map((i) => map.get(i)?.name).filter(Boolean),
       can_add: c.kind === 'group',
+      member_list: ids.map((i) => map.get(i)).filter(Boolean).map((p) => ({ name: p.name, job: p.job, me: p.id === req.user.id })).sort((a, b) => a.name.localeCompare(b.name, 'fr')),
       messages: rows.map((m) => ({ id: m.id, at: m.created_at, mine: m.user_id === req.user.id, author: m.user_id === req.user.id ? 'Vous' : map.get(m.user_id)?.name || 'Ancien collègue',
         author_id: m.user_id, text: text(m), deleted: Boolean(m.deleted_at) })) });
   });
