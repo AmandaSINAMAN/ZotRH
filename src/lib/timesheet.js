@@ -49,13 +49,17 @@ function weeklySummary(punches, contractHours = 35, rules = {}) {
   const legal = rules.legal ?? 35, tier1Hours = rules.tier1Hours ?? 8;
   const { intervals, anomalies } = pairPunches(punches);
   const deducted = deductBreaks(intervals, rules.breakByDate || {});
+  // Temps hors planning sans accord : enregistré, mais pas compté au-delà du plafond du jour
+  const caps = rules.capByDate || null, used = {};
   const weeks = new Map();
   for (const it of deducted) {
     const w = weekStart(it.date);
-    if (!weeks.has(w)) weeks.set(w, { week: w, minutes: 0, days: {} });
+    if (!weeks.has(w)) weeks.set(w, { week: w, minutes: 0, days: {}, uncounted: 0 });
     const wk = weeks.get(w);
-    wk.minutes += it.minutes;
-    wk.days[it.date] = (wk.days[it.date] || 0) + it.minutes;
+    let m = it.minutes;
+    if (caps && caps[it.date] != null) { const room = Math.max(0, caps[it.date] - (used[it.date] || 0)); if (m > room) { wk.uncounted += m - room; m = room; } used[it.date] = (used[it.date] || 0) + m; }
+    wk.minutes += m;
+    wk.days[it.date] = (wk.days[it.date] || 0) + m;
   }
   const out = [];
   for (const wk of [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week))) {
@@ -72,6 +76,7 @@ function weeklySummary(punches, contractHours = 35, rules = {}) {
       overtime50: round2(Math.max(0, overLegal - tier1Hours)),
       complementary: round2(complementary),
       deficit: round2(Math.max(0, contractHours - hours)),
+      uncounted_minutes: wk.uncounted,
     });
   }
   return { weeks: out, anomalies };

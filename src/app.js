@@ -356,7 +356,7 @@ function createApp(db, opts = {}) {
       qualiopi: c.qualiopi == null ? String(c.idcc) === '1516' : Boolean(c.qualiopi),
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
-      overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), punch_mode: c.punch_mode,
+      overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), overtime_approval_only: Boolean(c.overtime_approval_only), punch_mode: c.punch_mode,
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
@@ -404,6 +404,7 @@ function createApp(db, opts = {}) {
     if (b.qr_mode) q.run('UPDATE companies SET qr_mode = ? WHERE id = ?', b.qr_mode, c.id);
     if (b.punch_reminders !== undefined) q.run('UPDATE companies SET punch_reminders = ? WHERE id = ?', b.punch_reminders ? 1 : 0, c.id);
     if (b.rh_alerts !== undefined) q.run('UPDATE companies SET rh_alerts = ? WHERE id = ?', b.rh_alerts ? 1 : 0, c.id);
+    if (b.overtime_approval_only !== undefined) q.run('UPDATE companies SET overtime_approval_only = ? WHERE id = ?', b.overtime_approval_only ? 1 : 0, c.id);
     const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
     const cpm = b.cp_per_month ?? c.cp_per_month;
     if (!(Number.isInteger(tol) && tol >= 0 && tol <= 30)) throw bad('Tolérance : entre 0 et 30 minutes');
@@ -1130,12 +1131,42 @@ function createApp(db, opts = {}) {
     return out;
   }
 
+  /**
+   * Règle « temps hors planning compté seulement après accord » : plafond de minutes comptées par jour
+   * = temps planifié + dépassements / arrivées en avance acceptés. Aucun plafond si la règle est désactivée,
+   * si la journée a été validée, si une arrivée anticipée a été autorisée sans durée, ou si la semaine n'a aucun planning publié.
+   */
+  function capsBetween(employeeId, from, to) {
+    const e = q.get('SELECT company_id FROM employees WHERE id = ?', employeeId);
+    const c = e && q.get('SELECT overtime_approval_only FROM companies WHERE id = ?', e.company_id);
+    if (!c?.overtime_approval_only) return null;
+    const shifts = q.all('SELECT date, start_time, end_time, break_minutes FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ?', employeeId, R.addDays(from, -7), R.addDays(to, 7));
+    const reqs = q.all("SELECT date, kind, minutes, until_time FROM time_requests WHERE employee_id = ? AND status = 'approved' AND date BETWEEN ? AND ?", employeeId, from, to);
+    const vals = new Set(q.all("SELECT ref FROM time_validations WHERE employee_id = ? AND scope = 'day' AND ref BETWEEN ? AND ?", employeeId, from, to).map((v) => v.ref));
+    const wk = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+    const plannedWeeks = new Set(shifts.map((x) => wk(x.date)));
+    const out = {};
+    for (let d = from; d <= to; d = R.addDays(d, 1)) {
+      if (vals.has(d) || !plannedWeeks.has(wk(d))) continue;
+      const sh = shifts.filter((x) => x.date === d);
+      const rq = reqs.filter((r) => r.date === d);
+      if (rq.some((r) => r.kind === 'EARLY_START' && !r.minutes)) continue;
+      const toM = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+      const planned = sh.reduce((sum, x) => { let len = toM(x.end_time) - toM(x.start_time); if (len <= 0) len += 1440; return sum + len - (x.break_minutes || 0); }, 0);
+      const lastEnd = sh.length ? Math.max(...sh.map((x) => toM(x.end_time))) : null;
+      const extra = rq.reduce((sum, r) => sum + (['OVERRUN', 'EARLY_START'].includes(r.kind) ? r.minutes || 0 : 0)
+        + (r.kind === 'EXTEND' && r.until_time && lastEnd != null ? Math.max(0, toM(r.until_time) - lastEnd) : 0), 0);
+      out[d] = planned + extra;
+    }
+    return out;
+  }
+
   app.get('/api/timesheet', auth, (req, res) => {
     const emp = canSeeEmployee(req, req.query.employee_id || req.user.employee_id);
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const to = isDate(req.query.to) ? req.query.to : R.localDate(clock());
     const from = isDate(req.query.from) ? req.query.from : R.addDays(to, -27);
-    const out = weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, from, to) });
+    const out = weeklySummary(punchesBetween(emp.id, from, to), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, from, to), capByDate: capsBetween(emp.id, from, to) });
     // Arrivée badgée aujourd'hui sans départ : journée en cours, pas un oubli
     const todayL = R.localDate(clock());
     const last = q.get('SELECT ts, type FROM punches WHERE employee_id = ? ORDER BY ts DESC LIMIT 1', emp.id);
@@ -1232,7 +1263,7 @@ function createApp(db, opts = {}) {
         const ce = forEmployee(c, e); // exception individuelle (heures sup payées ou en repos)
         // Semaines rattachées à la période selon leur dimanche.
         const ts = weeklySummary(punchesBetween(e.id, R.addDays(start, -6), end), e.weekly_hours,
-          { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, R.addDays(start, -6), end) });
+          { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, R.addDays(start, -6), end), capByDate: capsBetween(e.id, R.addDays(start, -6), end) });
         const weeks = ts.weeks.filter((w) => w.weekEnd >= start && w.weekEnd <= end);
         const sum = (k) => Math.round(weeks.reduce((s, w) => s + w[k], 0) * 100) / 100;
         const leaves = q.all(`SELECT * FROM leave_requests WHERE employee_id = ? AND status = 'approved'
@@ -1251,7 +1282,7 @@ function createApp(db, opts = {}) {
         if (rcc) {
           const yearFrom = [rccFrom, weekStartOf(`${start.slice(0, 4)}-01-01`)].sort().pop();
           const yearWeeks = weeklySummary(punchesBetween(e.id, yearFrom, end), e.weekly_hours,
-            { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, yearFrom, end) }).weeks.filter((w) => w.week >= rccFrom);
+            { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, yearFrom, end), capByDate: capsBetween(e.id, yearFrom, end) }).weeks.filter((w) => w.week >= rccFrom);
           const split = splitRcc(yearWeeks, c.rcc_max_hours_year, c.rcc_equivalence, c.rcc_rate);
           for (const w of weeks) {
             const x = split.get(w.week);
@@ -1610,7 +1641,7 @@ function createApp(db, opts = {}) {
       const week = mine.filter((s) => s.date >= weekStart && s.date <= weekEnd);
       const leaves = q.all(`SELECT start_date, end_date, status, type FROM leave_requests
         WHERE employee_id = ? AND status IN ('approved','pending') AND end_date >= ? AND start_date <= ?`, e.id, weekStart, weekEnd);
-      const actual = weeklySummary(punchesBetween(e.id, weekStart, weekEnd), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, weekStart, weekEnd) });
+      const actual = weeklySummary(punchesBetween(e.id, weekStart, weekEnd), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, weekStart, weekEnd), capByDate: capsBetween(e.id, weekStart, weekEnd) });
       return {
         employee: e,
         shifts: week.map((s) => ({ ...s, worked_minutes: shiftInterval(s).worked })),
@@ -2452,7 +2483,7 @@ function createApp(db, opts = {}) {
 
   etablissements.register(app, { q, auth, role, audit, bad, HttpError, fetchImpl });
   const fld = field.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, fetchImpl });
-  const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod, push, noTimer: Boolean(opts.noTimers) });
+  const att = attendance.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, capsBetween, clock, isDate, isPeriod, push, noTimer: Boolean(opts.noTimers) });
 
   // ---------- Alertes RH ----------
   app.get('/api/alerts', auth, role('admin', 'manager'), (req, res) => {
@@ -2526,7 +2557,7 @@ function createApp(db, opts = {}) {
       }
       if (c.overtime_quota_hours) {
         const y = today.slice(0, 4);
-        const ot = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, `${y}-01-01`, today) })
+        const ot = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(e.id, `${y}-01-01`, today), capByDate: capsBetween(e.id, `${y}-01-01`, today) })
           .weeks.filter((w) => w.weekEnd.startsWith(y)).reduce((s, w) => s + w.overtime25 + w.overtime50, 0);
         if (ot > c.overtime_quota_hours) push('high', `Contingent d'heures sup dépassé : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, `${name} — au-delà : accord écrit du salarié et contrepartie obligatoire en repos`, e.id);
         else if (ot >= c.overtime_quota_hours * 0.85) push('medium', `Contingent d'heures sup bientôt atteint : ${Math.round(ot)} h / ${c.overtime_quota_hours} h`, name, e.id);
@@ -2534,7 +2565,7 @@ function createApp(db, opts = {}) {
       if (forEmployee(c, e).overtime_mode === 'rcc' && c.rcc_equivalence === 'annualise') {
         // Annualisation : au-delà de 1 607 h par an (au prorata du contrat), les heures sont des heures sup à payer majorées
         const y = today.slice(0, 4), cap = Math.round(1607 * (e.weekly_hours || 35) / 35);
-        const worked = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { breakByDate: breaksBetween(e.id, `${y}-01-01`, today) })
+        const worked = weeklySummary(punchesBetween(e.id, `${y}-01-01`, today), e.weekly_hours, { breakByDate: breaksBetween(e.id, `${y}-01-01`, today), capByDate: capsBetween(e.id, `${y}-01-01`, today) })
           .weeks.filter((w) => w.weekEnd.startsWith(y)).reduce((s, w) => s + w.hours, 0);
         if (worked > cap) push('high', `Seuil annuel dépassé : ${Math.round(worked)} h / ${cap} h`, `${name} — les heures au-delà sont des heures supplémentaires à payer avec majoration`, e.id);
         else if (worked > cap * 0.92) push('medium', `Seuil annuel bientôt atteint : ${Math.round(worked)} h / ${cap} h`, name, e.id);

@@ -807,6 +807,7 @@ function migrate(db) {
     // Stagiaires déjà enregistrés sans téléphone ni e-mail pro : « pas de coordonnées pro » coché d'office (une seule fois)
     if (fresh) db.exec("UPDATE employees SET no_pro_contact = 1 WHERE contract_type = 'STAGE' AND COALESCE(phone_pro, '') = '' AND COALESCE(email_pro, '') = ''");
   }
+  add('companies', 'overtime_approval_only', 'INTEGER NOT NULL DEFAULT 0'); // temps hors planning compté seulement après accord (enregistré quand même pour le suivi)
   add('employees', 'org_extra', 'TEXT'); // autres postes dans l'organigramme (JSON : poste, service, niveau, responsable, site)
   add('punches', 'edited_from', 'TEXT'); // badgeage modifié par un responsable : type et heure d'origine (JSON), pour la traçabilité // adresse approximative d'un badgeage hors zone (lue une fois, au moment du badgeage)
   add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché

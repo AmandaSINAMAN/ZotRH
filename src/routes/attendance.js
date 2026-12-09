@@ -12,11 +12,11 @@ const { expandOrg } = require('../lib/orgposts');
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
 const KIND_LABELS = {
-  EARLY_START: 'Badger avant mon planning', EXTEND: 'Finir plus tard', LATE: 'Retard', OVERRUN: 'Départ après l\'heure prévue',
+  EARLY_START: 'Arrivée avant le planning', EXTEND: 'Finir plus tard', LATE: 'Retard', OVERRUN: 'Départ après l\'heure prévue',
 };
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, clock, isDate, isPeriod, push, noTimer } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, canSeeEmployee, punchesBetween, breaksBetween, capsBetween, clock, isDate, isPeriod, push, noTimer } = ctx;
   const company = (id) => q.get('SELECT * FROM companies WHERE id = ?', id);
   const policyOf = (c) => ({ mode: c.punch_mode, overtimeAllowed: Boolean(c.overtime_allowed), tolerance: c.punch_tolerance_min });
   const publishedShifts = (empId, date) => q.all('SELECT * FROM shifts WHERE employee_id = ? AND date = ? AND published = 1 ORDER BY start_time', empId, date);
@@ -45,7 +45,14 @@ function register(app, ctx) {
       if (r.blocked) {
         const err = new HttpError(409, r.message); err.code = 'NEEDS_APPROVAL'; err.extra = { reason_code: r.blocked }; throw err;
       }
-      return { late: r.late, shift: r.shift };
+      // Arrivée en avance (première arrivée du créneau) : enregistrée pour le suivi quand le temps hors planning demande un accord
+      let early = 0;
+      if (c.overtime_approval_only && r.shift && !approved(emp.id, date, 'EARLY_START').length) {
+        const start = T.toMin(r.shift.start_time), tol = c.punch_tolerance_min ?? 5;
+        const first = !priorInsMin.some((m) => m >= start - 120 && m < start + 720);
+        if (first && nowMin < start - tol) early = start - nowMin;
+      }
+      return { late: r.late, shift: r.shift, early };
     }
     const r = T.checkOut({ nowMin, shifts, extensionUntilMin: extensionUntil(emp.id, date), policy });
     return { overrun: r.overrun };
@@ -68,8 +75,13 @@ function register(app, ctx) {
         out.late.warning = `Attention : c'est votre ${n}e retard ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre ou d'une sanction prévue au règlement intérieur.`;
       }
     }
-    // Dépassement sans accord : à justifier seulement si le règlement n'autorise pas les heures sup
-    if (info.overrun && !c.overtime_allowed) {
+    if (info.early) {
+      const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
+        VALUES (?,?,?,'EARLY_START',?,'to_justify',?)`, c.id, emp.id, date, info.early, punch.id);
+      out.early = { minutes: info.early, request_id: Number(r.lastInsertRowid), planned: info.shift?.start_time };
+    }
+    // Dépassement sans accord : à justifier si le règlement n'autorise pas les heures sup, ou si le temps hors planning demande un accord
+    if (info.overrun && (!c.overtime_allowed || c.overtime_approval_only)) {
       const r = q.run(`INSERT INTO time_requests (company_id, employee_id, date, kind, minutes, status, punch_id)
         VALUES (?,?,?,'OVERRUN',?,'to_justify',?)`, c.id, emp.id, date, info.overrun, punch.id);
       out.overrun = { minutes: info.overrun, request_id: Number(r.lastInsertRowid) };
@@ -140,7 +152,8 @@ function register(app, ctx) {
     if (reason.length < 3) throw bad('La justification est obligatoire');
     const c = T.forEmployee(company(req.user.company_id), q.get('SELECT * FROM employees WHERE id = ?', r.employee_id));
     // Planning libre : la justification suffit (le mois sera validé en bloc). Validation : le responsable décide.
-    const status = c.punch_mode === 'free' ? 'approved' : 'pending';
+    // Temps hors planning soumis à accord : la justification ne suffit pas, l'administrateur décide
+    const status = c.punch_mode === 'free' && !(c.overtime_approval_only && ['OVERRUN', 'EARLY_START'].includes(r.kind)) ? 'approved' : 'pending';
     q.run('UPDATE time_requests SET reason = ?, status = ? WHERE id = ?', reason.slice(0, 300), status, r.id);
     res.json(q.get('SELECT * FROM time_requests WHERE id = ?', r.id));
   });
@@ -231,6 +244,7 @@ function register(app, ctx) {
     }
     const vals = new Set(q.all("SELECT ref FROM time_validations WHERE employee_id = ? AND scope = 'day' AND ref BETWEEN ? AND ?", emp.id, from, to).map((v) => v.ref));
     const days = [];
+    const caps = capsBetween(emp.id, from, to) || {};
     for (let d = from; d <= to; d = R.addDays(d, 1)) {
       const sh = shifts.filter((s) => s.date === d);
       const iv = intervals.filter((i) => i.date === d);
@@ -258,6 +272,7 @@ function register(app, ctx) {
       else if (Math.abs(diff ?? 0) > tol || anomaly || open.length) status = 'ecart';
       days.push({
         date: d, planned_minutes: planned, actual_minutes: actual, diff_minutes: diff, status, anomaly,
+        uncounted_minutes: caps[d] != null && d < todayStr ? Math.max(0, actual - caps[d]) : 0,
         leave: leave ? leave.type : null, leave_pending: Boolean(leave?.pending), absence_minutes: absent ? shiftMin : 0, validated: vals.has(d), break_deducted: breakDeducted,
         planned: sh.map((s) => `${s.start_time}–${s.end_time}`), live_since: liveMin ? T.toHHMM(T.localMinutes(live.ts)) : null,
         actual: iv.map((i) => `${T.toHHMM(T.localMinutes(i.start))}–${T.toHHMM(T.localMinutes(i.end))}`),
@@ -273,6 +288,7 @@ function register(app, ctx) {
       absence_minutes: days.reduce((s, d) => s + d.absence_minutes, 0),
       to_validate: days.filter((d) => d.status === 'ecart').length,
       to_justify: days.filter((d) => d.status === 'a_justifier').length,
+      uncounted_minutes: days.reduce((s, d) => s + d.uncounted_minutes, 0),
     };
   }
 
@@ -336,7 +352,7 @@ function register(app, ctx) {
     const today = R.localDate(now);
     const since = [c.rcc_since || emp.start_date, emp.start_date].sort().pop();
     const fromWeek = weekStart(since);
-    const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today) }).weeks
+    const weeks = weeklySummary(punchesBetween(emp.id, fromWeek, today), emp.weekly_hours, { tier1Hours: c.ot_tier1_hours, breakByDate: breaksBetween(emp.id, fromWeek, today), capByDate: capsBetween(emp.id, fromWeek, today) }).weeks
       .filter((w) => w.week >= fromWeek && w.weekEnd < today);
     // Plafond annuel d'heures remplaçables par du repos (convention) : au-delà, les heures sont payées
     const split = T.splitRcc(weeks, c.rcc_max_hours_year, c.rcc_equivalence, c.rcc_rate);

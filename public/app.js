@@ -1041,8 +1041,9 @@ async function viewPunch(v) {
       toast(`${r.punch.type === 'in' ? 'Arrivée enregistrée' : 'Départ enregistré'} à ${time(r.punch.ts)}${r.site_name ? ` — ${r.site_name}` : ''}${r.in_zone ? '' : ' (hors zone : votre responsable sera informé)'}${r.other_site ? ' (site autre que le vôtre : votre responsable vérifiera)' : ''}`);
       if (r.punch.type === 'out') hideRestAlarm();
       if (r.late?.warning) alert(r.late.warning);
+      if (r.early) toast(`Arrivée ${hhmm(r.early.minutes)} avant le planning : ce temps sera compté seulement après accord de votre responsable`);
       await viewPunch(v);
-      if (r.late || r.overrun) $('.justify input')?.focus();
+      if (r.late || r.overrun || r.early) $('.justify input')?.focus();
     } catch (err) {
       btn.disabled = false; $('#pmsg').textContent = '';
       if (err.code === 'NEEDS_APPROVAL') { toast(err.message); askForm('EARLY_START', err.reason === 'AFTER_SHIFT'); } else toast(err.message);
@@ -2448,7 +2449,7 @@ function attendanceDays(row, mgr, editEmp) {
       <td>${DAYS[(new Date(d.date + 'T00:00:00Z').getUTCDay() + 6) % 7]} ${d.date.slice(8)}</td>
       <td>${d.status === 'absence' ? `<strong>${esc(LEAVE_TYPES[d.leave] || 'Absence')}</strong>${d.leave_pending ? ' <small class="muted">(déclaré, à valider)</small>' : ''}${d.planned.length ? `<br><small class="muted">prévu ${d.planned.join(', ')}</small>` : ''}`
         : d.planned.join('<br>') || '<span class="muted">—</span>'}</td>
-      <td>${[...d.actual, ...(d.live_since ? [`${d.live_since}–<em>en cours</em>`] : [])].join('<br>') || (d.status === 'absence' ? '' : '<span class="muted">—</span>')}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}</td>
+      <td>${[...d.actual, ...(d.live_since ? [`${d.live_since}–<em>en cours</em>`] : [])].join('<br>') || (d.status === 'absence' ? '' : '<span class="muted">—</span>')}${d.break_deducted ? `<br><small class="muted">pause non badgée : −${d.break_deducted} min</small>` : ''}${d.anomaly ? ' <span class="pill warn">oubli ?</span>' : ''}${d.uncounted_minutes ? `<br><small class="warn-t" title="Temps en dehors du planning sans accord : enregistré pour le suivi, non compté dans les heures">dont ${hhmm(d.uncounted_minutes)} non comptées (sans accord)</small>` : ''}</td>
       <td class="num">${d.diff_minutes != null && (d.planned_minutes || d.actual_minutes) ? `<span class="${Math.abs(d.diff_minutes) > 5 ? (d.diff_minutes > 0 ? 'warn-t' : 'bad-t') : ''}">${hmSigned(d.diff_minutes)}</span>` : ''}</td>
       <td>${ATT_STATUS[d.status]}</td>
       <td style="white-space:normal">${d.requests.map((r) => `<div class="small">${esc(r.label)}${r.minutes ? ` (${hhmm(r.minutes)})` : ''}${r.until_time ? ` jusqu'à ${esc(r.until_time)}` : ''} ${REQ_STATUS[r.status]}${r.reason ? `<br><span class="muted">« ${esc(r.reason)} »</span>` : ''}</div>`).join('')}</td>${editEmp ? `<td>${d.date <= today() ? `<button type="button" class="ghost small" data-edday="${d.date}">Modifier</button>` : ''}</td>` : ''}</tr>`).join('')}
@@ -7221,6 +7222,7 @@ async function viewSettings(v) {
       <label>CP acquis par mois (jours ouvrables)<input type="number" name="cp_per_month" step="0.01" min="0" max="5" value="${c.cp_per_month}"></label>
     </div>
     <label class="small"><input type="checkbox" name="overtime_allowed" ${c.overtime_allowed ? 'checked' : ''} style="width:auto"> Le règlement intérieur autorise les heures supplémentaires sans accord préalable</label>
+    <label class="small"><input type="checkbox" name="overtime_approval_only" ${c.overtime_approval_only ? 'checked' : ''} style="width:auto"> Temps en dehors du planning compté <strong>seulement après mon accord</strong> : sans accord, une arrivée en avance ou un départ après l'heure prévue n'est pas ajouté aux heures (ni heures sup, ni repos). Retards, arrivées en avance et départs tardifs restent enregistrés pour le suivi.</label>
     <label class="small"><input type="checkbox" name="rh_alerts" ${c.rh_alerts !== 0 ? 'checked' : ''} style="width:auto"> Alertes au responsable du salarié et au service RH : retard, arrivée non badgée 1 h après le début prévu, départ non badgé 1 h 30 après la fin prévue, départ tardif sans accord</label>
     <label class="small"><input type="checkbox" name="punch_reminders" ${c.punch_reminders !== 0 ? 'checked' : ''} style="width:auto"> Rappels de badgeage sur le téléphone des salariés : arrivée non badgée 15 min après le début prévu, départ non badgé 30 min après la fin prévue, retard à justifier en fin de journée (jamais pendant un congé ou un arrêt)</label>
     <button type="submit">Enregistrer</button></form>
