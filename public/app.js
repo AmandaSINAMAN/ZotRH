@@ -1762,10 +1762,10 @@ async function vaultCheck(v, data) {
       L.duplicates.length && [`${L.duplicates.length} mois avec deux documents classés en bulletin pour la même personne`, help('pour le même salarié et le même mois, deux documents sont classés en « bulletin de paie ». Ce n\'est pas forcément un doublon : ce peut être un bulletin et sa version corrigée, ou un document de fin de contrat (reçu pour solde de tout compte, attestation France Travail, certificat de travail) classé à tort en bulletin. Les arrêts de travail et documents de fin de contrat sont maintenant reconnus et reclassés tout seuls ; le nom d\'origine de chaque fichier est indiqué entre parenthèses.', 'quand ZotRH indique « même contenu », retirez simplement la copie. Sinon, ouvrez chaque document (clic sur son nom). Si l\'un n\'est pas un bulletin, cliquez « Ce n\'est pas un bulletin » : il retrouve son nom d\'origine et passe dans « Documents de fin de contrat ». Ne supprimez rien sans l\'avoir ouvert. Un document retiré reste 30 jours dans la corbeille.') + li(L.duplicates, (x) => `<strong>${esc(x.employee)} · ${esc(x.label)}</strong>${x.same_text ? ' <span class="pill ok">même contenu : deux copies du même bulletin</span>' : ''}${(x.files || []).map((f, fi) => `<br><a href="#" data-vcv="${f.id}" data-t="${esc(f.title)}">${esc(f.title)}</a>${f.original_name && f.original_name.replace(/\.[a-z0-9]{2,5}$/i, '') !== f.title ? ` <span class="muted">(fichier d'origine : ${esc(f.original_name)})</span>` : ''} ${x.same_text && fi > 0 ? `<button type="button" class="ghost small" data-vccopy="${f.id}">Retirer cette copie</button>` : `<button type="button" class="ghost small" data-vcfin="${f.id}" data-orig="${esc((f.original_name || '').replace(/\.[a-z0-9]{2,5}$/i, ''))}">Ce n'est pas un bulletin</button>`}`).join('')}`)],
       L.homonyms.length && [`${L.homonyms.length} bulletin(s) au nom de plusieurs fiches`, help('le nom lu sur le bulletin correspond à plusieurs fiches salarié (deux personnes au nom proche, ou la même personne créée deux fois).', 'pour chaque bulletin, cliquez sur le nom de la bonne personne : il est rangé chez elle. Si c\'est la même personne créée deux fois, fusionnez ensuite les fiches (Salariés › Fiches en double).') + li(L.homonyms, (x) => `<a href="#" data-vcv="${x.document_id}" data-t="${esc(x.title)}">${esc(x.title)}</a> · actuellement chez ${esc(x.employee)}${(x.candidates || []).length ? `<br>C'est le bulletin de : ${x.candidates.map((c) => `<button type="button" class="ghost small" data-vchom="${x.document_id}" data-emp="${c.id}">${esc(c.name)}</button>`).join(' ')}` : ''}`)],
       L.hidden.length && ['Documents restés sur une fiche masquée', help('des documents sont sur une fiche qui n\'apparaît plus (doublon, ancien compte), et ZotRH ne sait pas sur quelle fiche en poste les mettre.', '« Retrouver un document », puis « Déplacer vers… » le bon salarié.') + li(L.hidden, (x) => `${esc(x.employee)} : ${x.n} document(s)`)],
-      L.no_month.length && [`${L.no_month.length} bulletin(s) dont le mois est illisible`, help('le bulletin est bien chez le bon salarié, mais ZotRH n\'arrive pas à lire de quel mois il s\'agit.', '« Retrouver un document », cherchez le fichier et indiquez le mois.') + li(L.no_month, esc)],
+      L.no_month.length && [`${L.no_month.length} bulletin(s) dont le mois est illisible`, help('le bulletin est bien chez le bon salarié, mais ZotRH n\'arrive pas à lire de quel mois il s\'agit.', 'ouvrez le document (clic sur son nom), choisissez le mois à côté et cliquez « OK » : il est renommé « Paie mois année ».') + li(L.no_month, (x) => typeof x === 'string' ? esc(x) : `<a href="#" data-vcv="${x.id}" data-t="${esc(x.name || '')}">${esc(x.name || '')}</a>${x.employee ? ` <span class="muted">· ${esc(x.employee)}</span>` : ''} <input type="month" data-vcmon="${x.id}" style="width:auto;display:inline-block"> <button type="button" class="ghost small" data-vcmok="${x.id}">OK</button>`)],
       L.no_matricule?.length && [`${L.no_matricule.length} salarié(s) sans matricule de paie`, help('le numéro de matricule (celui du logiciel de paie) n\'a été trouvé sur aucun bulletin de ce salarié.', 'ouvrez sa fiche et saisissez le matricule (il est écrit sur ses bulletins). Ce n\'est pas urgent.') + li(L.no_matricule, esc)],
     ].filter(Boolean);
-    box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></div>
+    box.innerHTML = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Vérification complète des documents</h2><span class="row" style="gap:6px"><button type="button" class="ghost small" id="vcren">Renommer tous les bulletins</button><button type="button" class="ghost small" id="vcrun">Tout revérifier maintenant</button></span></div>
       <p class="small muted">Faite par ZotRH le ${dateTime(r.at)} : ${r.checked} document(s) dont ${r.bulletins} bulletin(s) relus un par un.</p>
       <p>${nFix ? `<span class="pill ok">corrigé</span> ${[f.fin_contrat && `${f.fin_contrat} document(s) de fin de contrat (solde de tout compte, France Travail, certificat de travail) qui étaient classés à tort en bulletin : remis avec leur nom d'origine`, f.moved_from_hidden && `${f.moved_from_hidden} document(s) replacé(s) sur la bonne fiche`, f.bulletins && `${f.bulletins} bulletin(s) remis chez le bon salarié ou au bon mois`, f.renamed && `${f.renamed} bulletin(s) renommé(s)`, f.refiled && `${f.refiled} document(s) reclassé(s) dans leur dossier (« Bulletins de paie », « Contrats et avenants »…)`, f.dpae && `${f.dpae} DPAE remise(s) dans le bon type (elles étaient classées en « médecine du travail » ou « autre »)`].filter(Boolean).join(' · ')}${(r.medical_to_check || []).length ? `<br><span class="pill warn">à vérifier</span> Date de visite médicale effacée car lue par erreur dans une DPAE : ${r.medical_to_check.map(esc).join(', ')}. Ressaisissez la vraie date dans la fiche.` : ''}` : '<span class="pill ok">rien à corriger</span> Tous les documents sont rangés chez le bon salarié et au bon mois.'}</p>
       ${todo.length ? `<h3 style="margin:12px 0 4px">Ce qui demande votre décision</h3><p class="small muted" style="margin:0 0 6px">Cliquez sur une ligne pour voir l'explication, ce qu'il faut faire et la liste. Le plus important est en haut.</p>${todo.map(([t, body]) => `<details class="small vcd"><summary><strong>${t}</strong></summary>${body}</details>`).join('')}` : ''}
@@ -1787,6 +1787,11 @@ async function vaultCheck(v, data) {
     if (!confirm(`Ne plus afficher ces ${list.length} fichier(s) ? Rien n'est supprimé ; ils restent dans le journal des imports.`)) return;
     try { await api('POST', '/api/import/ecarter', { filenames: list }); toast('Liste mise à jour'); vaultCheck(v); } catch (e) { toast(e.message); }
   }));
+  box.querySelectorAll('[data-vcmok]').forEach((b) => b.addEventListener('click', async () => {
+    const m = box.querySelector(`[data-vcmon="${b.dataset.vcmok}"]`).value;
+    if (!m) { toast('Choisissez le mois'); return; }
+    try { await api('PUT', `/api/documents/${b.dataset.vcmok}/titre`, { title: `Paie ${monthLabel(m)}`, period: m, kind: 'bulletin' }); toast(`Renommé « Paie ${monthLabel(m)} »`); b.closest('li').innerHTML = `<span class="pill ok">renommé</span> Paie ${esc(monthLabel(m))}`; } catch (e) { toast(e.message); }
+  }));
   box.querySelectorAll('[data-vccopy]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('DELETE', `/api/documents/${b.dataset.vccopy}`); toast('Copie mise à la corbeille (30 jours pour la remettre)'); b.replaceWith(Object.assign(document.createElement('span'), { className: 'pill ok', textContent: 'copie retirée' })); } catch (e) { toast(e.message); }
   }));
@@ -1799,6 +1804,14 @@ async function vaultCheck(v, data) {
   box.querySelectorAll('[data-vchom]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('POST', '/api/employees/a-completer/ranger', { doc_id: Number(b.dataset.vchom), employee_id: Number(b.dataset.emp) }); toast(`Bulletin rangé chez ${b.textContent}`); b.closest('li').innerHTML = `<span class="pill ok">rangé</span> chez ${esc(b.textContent)}`; } catch (e) { toast(e.message); }
   }));
+  box.querySelector('#vcren')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Lecture des bulletins…';
+    try {
+      const x = await api('POST', '/api/import/bulletins/renommer');
+      toast(`${x.renamed} bulletin(s) renommé(s) « Paie mois année »${x.kept.length ? ` ; ${x.kept.length} fin de contrat / arrêt laissé(s) avec leur nom d'origine` : ''}${x.missing.length ? ` ; ${x.missing.length} sans mois lisible : indiquez-le dans la ligne « mois illisible »` : ''}`);
+      await api('POST', '/api/documents/verification'); viewVault(v);
+    } catch (e) { toast(e.message); ev.target.disabled = false; }
+  });
   box.querySelector('#vcrun')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true; ev.target.textContent = 'Vérification en cours (quelques minutes possibles)…';
     try { await api('POST', '/api/documents/verification'); toast('Vérification terminée'); viewVault(v); } catch (e) { toast(e.message); ev.target.disabled = false; }
@@ -4937,7 +4950,7 @@ async function bulkImportPanel(box, onDone, opt = {}) {
   };
   box.querySelector('#brenpaie')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true; ev.target.textContent = 'Lecture des bulletins…';
-    try { const r = await api('POST', '/api/import/bulletins/renommer'); toast(`${r.renamed} bulletin(s) renommé(s)${r.missing.length ? ` ; ${r.missing.length} sans mois lisible (à renommer à la main dans le coffre-fort)` : ''}`); } catch (e) { toast(e.message); }
+    try { const r = await api('POST', '/api/import/bulletins/renommer'); toast(`${r.renamed} bulletin(s) renommé(s)${r.kept?.length ? ` ; ${r.kept.length} document(s) de fin de contrat ou arrêt laissé(s) avec leur nom d'origine` : ''}${r.missing.length ? ` ; ${r.missing.length} sans mois lisible : indiquez le mois dans « Vérification complète des documents »` : ''}`); } catch (e) { toast(e.message); }
     ev.target.disabled = false; ev.target.textContent = 'Renommer les bulletins déjà importés (« Paie mois année »)';
   });
   box.querySelector('#breset')?.addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
@@ -5392,8 +5405,8 @@ async function placePanel(box) {
         g.get(k).ids.push(d.id);
       }
       PLACE_NEW = [...g.values()];
-      return PLACE_NEW.map((x, i) => `<div class="card" style="margin:8px 0;padding:12px"><strong>${esc(x.first)} ${esc(x.last)}</strong> <span class="small muted">n'a pas de fiche · ${x.ids.length === 1 ? '1 document' : `${x.ids.length} documents`} à son nom</span>
-        <div class="row small" style="gap:6px;margin-top:6px;flex-wrap:wrap"><select data-pnst="${i}" style="width:auto"><option value="actuel">Salarié(e) en poste</option><option value="ancien">Ancien(ne) salarié(e)</option><option value="stagiaire_fini">Stagiaire (stage terminé)</option><option value="stagiaire">Stagiaire (en cours)</option></select>
+      return (PLACE_NEW.length > 1 ? `<div class="card" style="margin:8px 0;padding:12px"><button type="button" id="pnewall">Créer les ${PLACE_NEW.length} fiches et y ranger leurs documents</button> <span class="small muted">chaque fiche est créée avec le statut choisi juste en dessous (« Ancien(ne) salarié(e) » par défaut : hors effectif, aucun compte créé)</span></div>` : '') + PLACE_NEW.map((x, i) => `<div class="card" style="margin:8px 0;padding:12px"><strong>${esc(x.first)} ${esc(x.last)}</strong> <span class="small muted">n'a pas de fiche · ${x.ids.length === 1 ? '1 document' : `${x.ids.length} documents`} à son nom</span>
+        <div class="row small" style="gap:6px;margin-top:6px;flex-wrap:wrap"><select data-pnst="${i}" style="width:auto"><option value="ancien" selected>Ancien(ne) salarié(e)</option><option value="actuel">Salarié(e) en poste</option><option value="stagiaire_fini">Stagiaire (stage terminé)</option><option value="stagiaire">Stagiaire (en cours)</option></select>
         <button type="button" class="small" data-pnew="${i}">${x.ids.length === 1 ? 'Créer sa fiche et y ranger son document' : `Créer sa fiche et y ranger ses ${x.ids.length} documents`}</button><span class="muted">la date d'entrée est reprise du plus ancien bulletin : vérifiez-la ensuite sur la fiche</span></div></div>`).join('');
     })()}
     ${list.map((d) => `<div class="row small" data-prow="${d.id}" style="gap:6px;margin:6px 0;flex-wrap:wrap;align-items:center">
@@ -5403,6 +5416,15 @@ async function placePanel(box) {
   const count = () => { const n = [...box.querySelectorAll('[data-psel]')].filter((s) => s.value).length; $('#papply').disabled = !n; $('#papply').textContent = n ? `Appliquer mes choix (${n})` : 'Appliquer mes choix'; };
   box.querySelectorAll('[data-psel]').forEach((s) => s.addEventListener('change', () => { PLACE_CHOICE[s.dataset.psel] = s.value; count(); }));
   count();
+  $('#pnewall')?.addEventListener('click', async (ev) => {
+    if (!confirm(`Créer ${PLACE_NEW.length} fiche(s) et y ranger leurs documents ? Vérifiez d'abord que les noms sont justes.`)) return;
+    ev.target.disabled = true; let n = 0; const errs = [];
+    for (const [i, x] of PLACE_NEW.entries()) {
+      const statut = box.querySelector(`[data-pnst="${i}"]`)?.value || 'ancien';
+      try { await api('POST', '/api/documents/creer-fiche-et-ranger', { first_name: x.first, last_name: x.last, statut, document_ids: x.ids }); n++; } catch (e) { errs.push(`${x.first} ${x.last} : ${e.message}`); }
+    }
+    toast(`${n} fiche(s) créée(s)${errs.length ? ` ; ${errs.length} en erreur (${errs[0]})` : ''}`); placePanel(box);
+  });
   box.querySelectorAll('[data-pnew]').forEach((b) => b.addEventListener('click', async () => {
     const x = PLACE_NEW[Number(b.dataset.pnew)], statut = box.querySelector(`[data-pnst="${b.dataset.pnew}"]`).value;
     if (!confirm(`Créer la fiche de ${x.first} ${x.last} et y ranger ses ${x.ids.length} document(s) ?`)) return;

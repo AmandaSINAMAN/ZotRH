@@ -91,3 +91,34 @@ test('recommencer à zéro : tout est vidé (coffres, corbeille, documents de l\
   for (const tb of ['documents', 'document_trash', 'company_docs', 'import_log', 'repair_reports']) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${tb}`).get().n, 0, tb);
   assert.ok(L.id);
 });
+
+test('renommer les bulletins : dossiers de paie du Drive, fin de contrat jamais renommée, mois manquant à compléter', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-rn-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'DEMO Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08' });
+  const up = async (p) => (await call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}`, Buffer.from(`%PDF-1.4\n%${p}\n`), 'application/octet-stream')).data;
+  const doc = (id) => ({ ...db.prepare('SELECT kind, period, title, original_name FROM documents WHERE id = ?').get(id) });
+  // Scans sans texte dans « Salaires 2026 » : restés en « autre » à l'import
+  const a = await up('Lina Testa/Salaires 2026/Mars 2026 - Lina Testa.pdf');
+  const b = await up('Lina Testa/Salaires 2026/Lina Testa scan.pdf');
+  const c = await up('Lina Testa/Salaires 2026/Mars 2026 - Solde de tout compte.pdf');
+  const r = (await call('POST', '/api/import/bulletins/renommer')).data;
+  assert.deepEqual(doc(a.document_id), { kind: 'bulletin', period: '2026-03', title: 'Paie mars 2026', original_name: 'Mars 2026 - Lina Testa.pdf' });
+  assert.equal(doc(c.document_id).kind, 'fin_contrat');
+  assert.equal(doc(c.document_id).title, 'Mars 2026 - Solde de tout compte');
+  assert.equal(doc(b.document_id).kind, 'autre'); // rien ne dit que c'est un bulletin : pas touché
+  assert.equal(r.renamed, 1);
+  // Bulletin sans mois lisible : rendu avec son identifiant, complété à la main
+  db.prepare("UPDATE documents SET kind = 'bulletin' WHERE id = ?").run(b.document_id);
+  const r2 = (await call('POST', '/api/import/bulletins/renommer')).data;
+  assert.equal(r2.missing[0].id, b.document_id);
+  await call('PUT', `/api/documents/${b.document_id}/titre`, { title: 'Paie avril 2026', period: '2026-04', kind: 'bulletin' });
+  assert.equal(doc(b.document_id).title, 'Paie avril 2026');
+});

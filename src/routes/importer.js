@@ -574,7 +574,7 @@ function register(app, ctx) {
     const out = [];
     for (const d of q.all('SELECT id, employee_id, title, original_name, kind FROM documents WHERE company_id = ? AND employee_id IS NOT NULL AND COALESCE(place_ok, 0) = 0', companyId)) {
       const owner = byId.get(d.employee_id); if (!owner) continue;
-      const segs = [d.title, d.original_name, ...String(paths.get(d.id) || '').split('/')].filter(Boolean).map((x) => String(x).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+      const segs = [d.title, d.original_name, ...String(paths.get(d.id) || '').split('/')].filter(Boolean).map((x) => String(x).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/([a-zà-ÿ])(pdf|docx?|jpe?g|png|heic)$/i, '$1').replace(/[_\-.]+/g, ' ')); // « DAOUDpdf » : extension collée au nom
       let hit = null;
       for (const seg of [...new Set(segs)]) {
         const m = matchEmployee(emps, seg);
@@ -1128,21 +1128,67 @@ function register(app, ctx) {
     audit(req, 'import.arborescence', { keep, moved });
     res.json({ keep, moved });
   });
-  /** Bulletins déjà dans le coffre-fort sans mois ou mal nommés : mois retrouvé (nom, dossier, contenu) et renommés « Paie mois année ». */
+  /**
+   * Renommage des bulletins « Paie mois année », avec toutes les sources possibles :
+   *  - documents classés « bulletin », et documents restés en « autre » / « attestation » dans un dossier de paie
+   *    (« Bulletins », « Fiches de salaire », « PAIE 2025 »…) qui ont l'air d'un bulletin ;
+   *  - jamais un document de fin de contrat (solde de tout compte, certificat de travail, France Travail) ni un arrêt :
+   *    ceux-là gardent leur nom d'origine et sont remis dans leur type ;
+   *  - mois lu dans le bulletin, sinon dans le nom d'origine, le nom du fichier importé, puis les dossiers du Drive.
+   * Ce qui reste sans mois lisible est rendu avec son identifiant pour être complété à la main.
+   */
   async function renameBulletins(companyId) {
-    const docs = q.all("SELECT id, title, original_name, folder, period, mime, storage_key FROM documents WHERE company_id = ? AND kind = 'bulletin' AND (period IS NULL OR title NOT LIKE 'Paie %')", companyId);
-    let renamed = 0; const missing = [];
+    const PAYSLIP = /net a payer|net paye|net imposable|salaire de base|cotisations? salariales?|total brut|brut fiscal|bulletin de (paie|salaire)/;
+    const PAYDIR = /paie|bulletin|salaire|\bbp\b/;
+    const logOf = (id) => { try { return q.get("SELECT filename, path FROM import_log WHERE company_id = ? AND document_id = ? ORDER BY id DESC LIMIT 1", companyId, id) || {}; } catch { return {}; } };
+    const docs = q.all(`SELECT d.id, d.kind, d.title, d.original_name, d.folder, d.period, d.mime, d.storage_key, d.employee_id, e.first_name, e.last_name
+      FROM documents d LEFT JOIN employees e ON e.id = d.employee_id
+      WHERE d.company_id = ? AND (d.kind = 'bulletin' OR d.kind IN ('autre', 'attestation'))`, companyId);
+    let renamed = 0, made = 0; const missing = [], kept = [];
+    const nk = (x) => key(x).replace(/[_\-.]+/g, ' ');
     for (const d of docs) {
-      let period = d.period || periodInName(String(d.original_name || d.title || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
-      if (!period && (d.mime || 'application/pdf') === 'application/pdf') {
-        try { const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); const txt = await textOf(buf, 'application/pdf'); period = findPeriod(txt) || periodInText(txt); } catch { /* fichier illisible */ }
+      const lg = logOf(d.id);
+      const names = [d.original_name, lg.filename, d.title].filter(Boolean);
+      const dirs = String(lg.path || '').split('/').slice(0, -1).reverse(); // du plus profond au plus haut
+      const inPayDir = PAYDIR.test(nk(d.folder || '')) || dirs.some((x) => PAYDIR.test(nk(x)));
+      if (d.kind !== 'bulletin' && !inPayDir) continue;
+      if (d.kind === 'bulletin' && /^Paie /.test(d.title || '') && d.period) continue; // déjà fait
+      // Fin de contrat ou arrêt d'après le nom : jamais renommé, remis dans son type avec son nom d'origine
+      const fin = names.find((n) => FIN_CONTRAT.test(nk(n))), arr = !fin && names.find((n) => ARRET.test(nk(n)));
+      if (fin || arr) {
+        if (d.kind === 'bulletin') {
+          const orig = names.find((n) => !/^Paie /.test(n));
+          q.run('UPDATE documents SET kind = ?, period = ?, title = COALESCE(?, title) WHERE id = ?', fin ? 'fin_contrat' : 'arret', fin ? null : d.period, orig ? orig.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 200) : null, d.id);
+        }
+        kept.push({ id: d.id, name: d.original_name || d.title, why: fin ? 'fin de contrat' : 'arrêt de travail' });
+        continue;
       }
-      if (!period) { missing.push(d.original_name || d.title); continue; }
+      let text = '';
+      if ((d.mime || 'application/pdf') === 'application/pdf') { try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'); } catch { text = ''; } }
+      const head = key(text.slice(0, 600));
+      if (/solde de tout compte|certificat de travail|attestation (d.)?employeur/.test(head) && !/bulletin de (paie|salaire)/.test(head)) {
+        if (d.kind === 'bulletin') q.run("UPDATE documents SET kind = 'fin_contrat', period = NULL WHERE id = ?", d.id);
+        kept.push({ id: d.id, name: d.original_name || d.title, why: 'fin de contrat (lu dans le document)' });
+        continue;
+      }
+      // Document « autre » d'un dossier de paie : bulletin seulement s'il en a l'air (contenu, ou nom avec un mois)
+      if (d.kind !== 'bulletin') {
+        if (/attestation de salaire|mutuelle|dispense|acompte|virement|journal de paie|livre de paie|recapitulatif/.test(`${head} ${names.map(nk).join(' ')}`)) continue;
+        const looks = PAYSLIP.test(key(text)) || names.some((n) => /bulletin|fiche de paie|\bbp\b/.test(nk(n))) || (!text.trim() && names.some((n) => periodInName(nk(n))));
+        if (!looks) continue;
+      }
+      let period = (text && (findPeriod(text) || periodInText(text, true))) || null;
+      for (const n of names) if (!period && !/^Paie /.test(n)) period = periodInName(nk(n.replace(/\.[a-z0-9]{2,5}$/i, '')));
+      if (!period) period = d.period;
+      for (const x of dirs) if (!period) period = periodInName(nk(x));
+      if (!period && text) period = periodInText(text);
+      if (d.kind !== 'bulletin') { q.run("UPDATE documents SET kind = 'bulletin' WHERE id = ?", d.id); made++; }
+      if (!period) { missing.push({ id: d.id, name: d.original_name || d.title, employee: d.first_name ? empName(d) : null }); continue; }
       // Seul l'intitulé change : le nom d'origine du fichier est conservé
       q.run('UPDATE documents SET period = ?, title = ? WHERE id = ?', period, paieTitle(period), d.id);
       renamed++;
     }
-    return { renamed, missing };
+    return { renamed, made_bulletin: made, kept, missing };
   }
   // Au démarrage : tous les bulletins renommés « Paie mois année » et rattachés à leur mois (en arrière-plan)
   setTimeout(async () => {

@@ -89,7 +89,8 @@ function register(app, ctx) {
     if (kind === 'bulletin' && !period) throw bad('Un bulletin de paie doit avoir son mois');
     // Le fichier téléchargé prend le nouveau nom, avec son extension d'origine
     const ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || (d.mime === 'application/pdf' ? 'pdf' : null);
-    q.run('UPDATE documents SET title = ?, period = ?, kind = ?, original_name = ? WHERE id = ?', title, period, kind, ext ? `${title}.${ext}` : null, d.id);
+    // Bulletin : le nom d'origine du fichier reste connu (il est téléchargé sous « Paie mois année » de toute façon)
+    q.run('UPDATE documents SET title = ?, period = ?, kind = ?, original_name = ? WHERE id = ?', title, period, kind, kind === 'bulletin' ? d.original_name : (ext ? `${title}.${ext}` : null), d.id);
     audit(req, 'document.rename', { id: d.id });
     res.json({ ok: true, title, period, kind });
   });

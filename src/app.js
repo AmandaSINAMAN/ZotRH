@@ -2016,9 +2016,9 @@ function createApp(db, opts = {}) {
     if (own && !d.first_viewed_at) q.run("UPDATE documents SET first_viewed_at = datetime('now') WHERE id = ?", d.id);
     audit(req, own ? 'document.open_own' : 'document.open_by_rh', { id: d.id, employee_id: d.employee_id });
     const t = d.mime ? { mime: d.mime, ext: MIME_EXT[d.mime] || 'bin' } : fileType(bytes);
-    // Bulletin de paie : téléchargé sous son intitulé « Paie mois année ». Autres documents : nom d'origine du fichier
+    // Bulletin de paie : téléchargé sous son intitulé (« Paie mois année » ou celui choisi à la main). Autres documents : nom d'origine du fichier
     // (accents compris) ; à défaut, intitulé + extension
-    const name = d.kind === 'bulletin' && /^Paie /.test(d.title || '') ? `${d.title}.${t.ext}` : d.original_name || `${d.title}.${t.ext}`;
+    const name = d.kind === 'bulletin' && d.title ? `${d.title}.${t.ext}` : d.original_name || `${d.title}.${t.ext}`;
     const ascii = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w .()-]/g, '_');
     res.set('Content-Type', t.mime).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff')
       .set('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`).send(bytes);
