@@ -5477,8 +5477,37 @@ const key0 = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g,
 function todoSections(r) {
   const rows = (reasons) => r.employees.flatMap((e) => e.items.filter((i) => reasons.includes(i.reason)).map((i) => ({ e, i })));
   const btns = (e, i) => `<span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir le document</button>` : ''}${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Saisir dans la fiche</button>${i.field === 'medical' ? `<label class="small" style="display:block;margin-top:4px">Date de la visite <input type="date" data-tdmed="${e.employee_id}" style="width:auto"></label>` : ''}</span>`;
-  const table = (list, withDoc) => `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th>${withDoc ? '<th>Document</th>' : ''}<th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
-    ${list.map(({ e, i }) => `<tr><td><strong>${esc(e.employee)}</strong></td><td>${esc(i.label)}</td>${withDoc ? `<td class="small">${i.doc ? esc(i.doc.title) : '—'}</td>` : ''}<td class="small" style="white-space:normal;max-width:460px">${esc(i.todo)}</td><td>${btns(e, i)}</td></tr>`).join('')}</tbody></table></div>`;
+  // Classement par type de document (d'après son titre) : contrats CDI ensemble, CDD ensemble, etc.
+  const docType = (t) => {
+    const k = key0(t);
+    if (!k) return [9, 'Sans document'];
+    if (/avenant/.test(k)) return [2, 'Avenants'];
+    if (/\bcdi\b|duree indeterminee/.test(k)) return [0, 'Contrats CDI'];
+    if (/\bcdd\b|duree determinee/.test(k)) return [1, 'Contrats CDD'];
+    if (/apprenti|alternance|professionnalisation|\bcerfa\b/.test(k)) return [3, 'Contrats d\'apprentissage / alternance'];
+    if (/contrat/.test(k)) return [4, 'Autres contrats'];
+    if (/bulletin|fiche de paie|\bpaie\b/.test(k)) return [5, 'Bulletins de paie'];
+    if (/\brib\b|identite bancaire/.test(k)) return [6, 'RIB'];
+    if (/identite|\bcni\b|passeport|titre de sejour|vitale/.test(k)) return [7, 'Pièces d\'identité'];
+    if (/visite|medecin|medical|aptitude/.test(k)) return [8, 'Visites médicales'];
+    return [8.5, 'Autres documents'];
+  };
+  const table = (list, withDoc) => {
+    let rowsHtml;
+    if (withDoc) {
+      const sorted = list.map((x) => ({ ...x, g: docType(x.i.doc?.title) }))
+        .sort((a, b) => a.g[0] - b.g[0] || String(a.i.doc?.title || '').localeCompare(String(b.i.doc?.title || ''), 'fr') || String(a.e.employee).localeCompare(String(b.e.employee), 'fr'));
+      const groups = new Set(sorted.map((x) => x.g[1]));
+      let last = null;
+      rowsHtml = sorted.map((x) => {
+        const head = groups.size > 1 && x.g[1] !== last ? `<tr class="tdgrp"><td colspan="5" style="background:var(--bg);font-weight:600">${esc(x.g[1])} <span class="pill">${sorted.filter((y) => y.g[1] === x.g[1]).length}</span></td></tr>` : '';
+        last = x.g[1];
+        return head + row(x, true);
+      }).join('');
+    } else rowsHtml = list.map((x) => row(x, false)).join('');
+    return `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th>${withDoc ? '<th>Document</th>' : ''}<th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  };
+  function row({ e, i }, withDoc) { return `<tr><td><strong>${esc(e.employee)}</strong></td><td>${esc(i.label)}</td>${withDoc ? `<td class="small">${i.doc ? esc(i.doc.title) : '—'}</td>` : ''}<td class="small" style="white-space:normal;max-width:460px">${esc(i.todo)}</td><td>${btns(e, i)}</td></tr>`; }
   const none = rows(['none']), scan = rows(['scan']), unread = rows(['unread']), check = rows(['check']), wait = rows(['employee', 'asked']), estd = rows(['estimated']);
   // Boutons « tout d'un coup » en tête de chaque section
   const askBtn = (list, id) => { const n = list.filter(({ i }) => i.askable).length; return n ? `<button type="button" class="small" data-tdaskgrp="${id}">Demander à tous les salariés concernés (${n})</button> ` : ''; };
