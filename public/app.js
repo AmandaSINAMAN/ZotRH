@@ -5474,12 +5474,17 @@ function todoSections(r) {
   const table = (list, withDoc) => `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th>${withDoc ? '<th>Document</th>' : ''}<th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${list.map(({ e, i }) => `<tr><td><strong>${esc(e.employee)}</strong></td><td>${esc(i.label)}</td>${withDoc ? `<td class="small">${i.doc ? esc(i.doc.title) : '—'}</td>` : ''}<td class="small" style="white-space:normal;max-width:460px">${esc(i.todo)}</td><td>${btns(e, i)}</td></tr>`).join('')}</tbody></table></div>`;
   const none = rows(['none']), scan = rows(['scan']), unread = rows(['unread']), check = rows(['check']), wait = rows(['employee', 'asked']);
+  // Boutons « tout d'un coup » en tête de chaque section
+  const askBtn = (list, id) => { const n = list.filter(({ i }) => i.askable).length; return n ? `<button type="button" class="small" data-tdaskgrp="${id}">Demander à tous les salariés concernés (${n})</button> ` : ''; };
+  const est = [...none, ...scan, ...unread].filter(({ i }) => i.field === 'gross' && i.net_cents);
+  const estBtn = est.length ? `<button type="button" class="small" data-tdest="${est.map(({ e }) => e.employee_id).join(',')}">Estimer le brut à partir du net (${est.length})</button> ` : '';
+  const checkBtns = check.length ? `<p class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tdconfirm="${check.map(({ e }) => e.employee_id).join(',')}">Tout confirmer (${check.length})</button><button type="button" class="ghost small" id="tdsalchk">Contrôler les salaires un par un</button><button type="button" class="ghost small" id="tdnets">Écarter les montants qui sont des nets</button></p>` : '';
   const sec = (id, title, n, hint, body, open = true) => n ? `<details class="tdsec" id="${id}" ${open ? 'open' : ''}><summary><strong>${title}</strong> <span class="pill">${n}</span></summary><p class="small muted">${hint}</p>${body}</details>` : '';
   return sec('tdnone', 'Documents manquants', none.length, 'Aucun document dans le coffre-fort du salarié pour retrouver l\'information. « Rechercher partout » fouille les documents de l\'entreprise et les coffres-forts des autres salariés (document mal rangé) ; ce qui n\'est trouvé nulle part est à demander au salarié ou à saisir.',
-    `<p><button type="button" id="tdsearch">Rechercher partout</button> <span id="tdsearchres" class="small"></span></p>${table(none, false)}`)
-    + sec('tdscan', 'Scans illisibles', scan.length, 'Le document existe mais c\'est une photo ou un scan : ZotRH ne peut pas lire le texte. Pour chacun, décidez : 1. « Voir le document », 2. si c\'est le bon document, recopiez l\'information avec « Saisir dans la fiche » ; sinon « Demander au salarié ». Avec la lecture par l\'IA activée, ils sont lus automatiquement.', table(scan, true))
-    + sec('tdunread', 'À vérifier', unread.length, 'Le document a du texte mais l\'information n\'y est pas écrite clairement : ouvrez-le, puis saisissez l\'information ou demandez-la au salarié.', table(unread, true))
-    + sec('tdcheck', 'À confirmer', check.length, 'Information lue dans un document : vérifiez-la une fois avec un bulletin, puis confirmez dans la fiche.', table(check, true))
+    `<p class="row" style="gap:8px;flex-wrap:wrap"><button type="button" id="tdsearch">Rechercher partout</button> ${askBtn(none, 'tdnone')}${estBtn}</p><div id="tdsearchres" class="small"></div>${table(none, false)}`)
+    + sec('tdscan', 'Scans illisibles', scan.length, 'Le document existe mais c\'est une photo ou un scan : ZotRH ne peut pas lire le texte. Pour chacun, décidez : 1. « Voir le document », 2. si c\'est le bon document, recopiez l\'information avec « Saisir dans la fiche » ; sinon « Demander au salarié ». Avec la lecture par l\'IA activée, ils sont lus automatiquement.', `<p>${askBtn(scan, 'tdscan')}</p>${table(scan, true)}`)
+    + sec('tdunread', 'À vérifier', unread.length, 'Le document a du texte mais l\'information n\'y est pas écrite clairement : ouvrez-le, puis saisissez l\'information ou demandez-la au salarié.', `<p>${askBtn(unread, 'tdunread')}${none.length ? '' : estBtn}</p>${table(unread, true)}`)
+    + sec('tdcheck', 'À confirmer', check.length, 'Information lue dans un document : vérifiez-la une fois avec un bulletin, puis confirmez dans la fiche. « Tout confirmer » valide les montants affichés tels quels : ne l\'utilisez qu\'après les avoir comparés à vos bulletins.', checkBtns + table(check, true))
     + sec('tdwait', 'En attente des salariés (rien à faire de votre côté)', wait.length, 'Chaque salarié voit ces demandes dans « À compléter » sur son accueil (RIB, justificatifs, bulletin en ligne…) et reçoit une notification. Ils ne comptent pas dans votre total.', table(wait, false), false)
     || '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>';
 }
@@ -5511,6 +5516,28 @@ async function todoPanel(box, emps, sites) {
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
   const ask = async (items) => { try { const x = await api('POST', '/api/employees/demander', { items }); toast(`${x.asked} demande(s) envoyée(s) à ${x.employees} salarié(s)`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); } };
   box.querySelectorAll('[data-tdask]').forEach((x) => x.addEventListener('click', () => ask([{ employee_id: Number(x.dataset.tdask), field: x.dataset.f }])));
+  box.querySelectorAll('[data-tdaskgrp]').forEach((x) => x.addEventListener('click', () => {
+    const items = [...box.querySelectorAll(`#${x.dataset.tdaskgrp} [data-tdask]`)].map((y) => ({ employee_id: Number(y.dataset.tdask), field: y.dataset.f }));
+    if (items.length && confirm(`Demander ces ${items.length} information(s) aux salariés concernés ? Chacun les verra sur son accueil (« À compléter ») et recevra une notification.`)) ask(items);
+  }));
+  box.querySelectorAll('[data-tdest]').forEach((x) => x.addEventListener('click', async () => {
+    const ids = x.dataset.tdest.split(',').map(Number);
+    if (!confirm(`Calculer le brut de ${ids.length} salarié(s) à partir de leur net ? C'est une estimation (temps plein, mois complet, sans prime) : elle sera marquée « à vérifier ».`)) return;
+    x.disabled = true; x.textContent = 'Calcul en cours…';
+    try { const r = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids }); toast(`${r.done.length} brut(s) estimé(s)${r.skipped.length ? `, ${r.skipped.length} impossible(s) : ${r.skipped[0].reason}` : ''}`); } catch (e) { toast(e.message); }
+    todoPanel(box, emps, sites);
+  }));
+  box.querySelectorAll('[data-tdconfirm]').forEach((x) => x.addEventListener('click', async () => {
+    const ids = x.dataset.tdconfirm.split(',').map(Number);
+    if (!confirm(`Confirmer les ${ids.length} salaires affichés tels quels ? Faites-le seulement si vous les avez comparés à vos bulletins.`)) return;
+    try { await api('POST', '/api/salaires/controle', { action: 'confirm', employee_ids: ids }); toast(`${ids.length} salaire(s) confirmé(s)`); } catch (e) { toast(e.message); }
+    todoPanel(box, emps, sites);
+  }));
+  $('#tdsalchk')?.addEventListener('click', () => salaryPanel($('#impbox') || box));
+  $('#tdnets')?.addEventListener('click', async () => {
+    try { const r = await api('POST', '/api/salaires/ecarter-nets', {}); toast(r.dropped.length ? `${r.dropped.length} montant(s) qui étaient le net ont été retirés` : 'Aucun montant identique au net trouvé : comparez avec « Contrôler les salaires un par un »'); } catch (e) { toast(e.message); }
+    todoPanel(box, emps, sites);
+  });
   $('#tdaskall')?.addEventListener('click', () => { if (confirm(`Demander ces ${askList.length} information(s) aux salariés concernés ? Chacun les verra sur son accueil (« À compléter ») et recevra une notification.`)) ask(askList); });
   $('#tdsearch')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true; $('#tdsearchres').textContent = 'Recherche dans tous les documents… (jusqu\'à une minute)';

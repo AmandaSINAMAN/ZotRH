@@ -1333,9 +1333,14 @@ function register(app, ctx) {
       }
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
+        if (src.how === 'net_suivi') { items.push({ field: 'gross_check', label: 'Brut estimé à vérifier', reason: 'check', doc: null, todo: `Brut de ${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € estimé à partir du net (${String(src.net).replace('.', ',')} €). Comparez avec un bulletin, puis confirmez ou corrigez.` }); } else
         items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
       }
       if (e.base_salary_cents == null && !intern) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
+      if (e.base_salary_cents == null && !intern) {
+        const it = items[items.length - 1], nc = netCents(e.net_reference);
+        if (it?.field === 'gross' && nc) { it.net_cents = nc; it.todo += ` Net connu : ${(nc / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € : « Estimer le brut à partir du net » calcule le brut correspondant (à vérifier ensuite).`; }
+      }
       if (!e.ebulletin_optout && !e.ebulletin_info_at && !intern) {
         const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
         items.push({ field: 'ebulletin', label: 'Bulletin électronique', reason: 'employee', doc: null, todo: acc ? 'Ce n\'est pas dans un document : le salarié doit se connecter une fois à son espace et cliquer « J\'ai compris » sur l\'écran des bulletins. Relancez-le.' : 'Ce n\'est pas dans un document : invitez le salarié à créer son espace (bouton « Accès des salariés »). À sa première connexion, il sera informé et la case se remplira. S\'il préfère le papier, cochez « bulletin papier » dans sa fiche.' });
@@ -1684,8 +1689,38 @@ function register(app, ctx) {
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
+  /**
+   * Salaires de base lus automatiquement qui sont en fait le NET (même montant que le net du bulletin, du document source
+   * ou du suivi importé) : vidés, et le net gardé comme référence pour estimer le brut. Les salaires confirmés ne sont pas touchés.
+   */
+  const netCents = (t) => { const m = String(t || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/); const v = m ? Number(m[1].replace(',', '.')) : NaN; return v >= 100 && v <= 20000 ? Math.round(v * 100) : null; };
+  async function dropNets(companyId) {
+    const { netFrom: nf } = require('../lib/fichefill');
+    const out = [];
+    for (const e of q.all("SELECT * FROM employees WHERE company_id = ? AND base_salary_cents IS NOT NULL AND base_salary_src IS NOT NULL", companyId)) {
+      let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
+      if (['grille_apprenti', 'net_suivi'].includes(src.how)) continue;
+      const nets = [];
+      try { const r = e.pay_ref ? JSON.parse(e.pay_ref) : null; if (r?.net_cents) nets.push(r.net_cents); } catch { /* ignoré */ }
+      const ref = netCents(e.net_reference); if (ref) nets.push(ref);
+      if (src.doc_id) {
+        const d = q.get('SELECT mime, storage_key FROM documents WHERE id = ?', src.doc_id);
+        if (d && (!d.mime || d.mime === 'application/pdf')) { try { const v = nf(await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf')); if (v) nets.push(Math.round(v * 100)); } catch { /* illisible */ } }
+      }
+      const hit = nets.find((x) => Math.abs(x - e.base_salary_cents) <= 100);
+      if (!hit) continue;
+      q.run('UPDATE employees SET base_salary_cents = NULL, base_salary_src = NULL WHERE id = ?', e.id);
+      if (!ref) q.run('UPDATE employees SET net_reference = ? WHERE id = ?', (hit / 100).toFixed(2).replace('.', ','), e.id);
+      out.push({ employee_id: e.id, employee: empName(e), net_cents: hit });
+    }
+    return out;
+  }
+  app.post('/api/salaires/ecarter-nets', auth, role('admin'), async (req, res, next) => {
+    try { const r = await dropNets(req.user.company_id); audit(req, 'salaires.ecarter_nets', { n: r.length }); res.json({ dropped: r }); } catch (err) { next(err); }
+  });
+  setTimeout(async () => { try { for (const c of q.all('SELECT id FROM companies')) { const r = await dropNets(c.id); if (r.length) console.log(`[salaires] société ${c.id} : ${r.length} net(s) pris pour le brut, vidés`); } } catch { /* base fermée */ } }, 30000).unref();
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
-    try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
+    try { await dropNets(req.user.company_id); res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });
   // ---------- Contrôle des salaires de base ----------
   // Compare le salaire de la fiche au bulletin le plus récent du salarié (lecture stricte : base × taux = montant),

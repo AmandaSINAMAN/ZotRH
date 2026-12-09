@@ -23,6 +23,14 @@ const plausible = (v) => v != null && v >= 400 && v <= 25000;
  * Contrat / avenant : « rémunération brute mensuelle de 2 100,00 € », « salaire mensuel brut : … ».
  */
 function grossFrom(text, kind) {
+  const v = grossRaw(text, kind);
+  if (v == null) return null;
+  // Le net à payer n'est jamais le salaire de base : montant identique au net du document écarté
+  const net = netFrom(text);
+  if (net != null && Math.abs(net - v) < 1) return null;
+  return v;
+}
+function grossRaw(text, kind) {
   const t = flat(text), low = n(t);
   if (kind === 'bulletin') {
     const i = low.search(/salaire (de )?base|appointements|salaire mensuel/);
@@ -45,6 +53,8 @@ function grossFrom(text, kind) {
   // Écarte un taux horaire ou un montant annuel
   const around = low.slice(m.index, m.index + m[0].length + 30);
   if (/horaire|de l.?heure|par heure|annuel|par an/.test(around)) return null;
+  // « salaire net », « rémunération nette » : ce n'est pas le brut
+  if (/\bnet(te)?\b/.test(low.slice(m.index, m.index + m[0].length + 12))) return null;
   const v = amount(m[1]);
   return plausible(v) ? v : null;
 }
