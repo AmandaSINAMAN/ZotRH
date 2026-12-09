@@ -42,6 +42,7 @@ function create({ q, fetchImpl }) {
   q.run(`CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY, company_id INTEGER, to_email TEXT, subject TEXT, category TEXT,
     status TEXT, error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
   try { q.run('ALTER TABLE companies ADD COLUMN mail_cfg TEXT'); } catch { /* déjà présente */ }
+  try { q.run('ALTER TABLE users ADD COLUMN mail_pref TEXT'); } catch { /* déjà présente */ }
 
   const cfgOf = (companyId) => {
     const c = companyId && q.get('SELECT name, mail_cfg, owner_user_id FROM companies WHERE id = ?', companyId);
@@ -83,22 +84,34 @@ function create({ q, fetchImpl }) {
     return { ok, error };
   }
 
+  const prefOf = (raw) => { try { const x = JSON.parse(raw || '{}'); return { to: ['auto', 'login', 'pro', 'perso'].includes(x.to) ? x.to : 'auto', off: Array.isArray(x.off) ? x.off.filter((k) => CATEGORIES[k]) : [], none: Boolean(x.none) }; } catch { return { to: 'auto', off: [], none: false }; } };
+  const persoEmail = (enc) => { try { return enc ? JSON.parse(decrypt(enc)).email || '' : ''; } catch { return ''; } };
+  /** Adresse où envoyer : choix du salarié, sinon réglage de l'entreprise (adresse pro ou de connexion). */
+  function addressOf(u, cfg) {
+    const p = prefOf(u.mail_pref), pro = u.email_pro || '', perso = persoEmail(u.perso_enc);
+    if (p.to === 'pro' && pro) return pro;
+    if (p.to === 'perso' && perso) return perso;
+    if (p.to === 'login') return u.email;
+    return cfg.prefer_pro && pro ? pro : u.email;
+  }
   const categoryOf = (tag) => Object.entries(CATEGORIES).find(([, v]) => v.tags.some((x) => tag === x || String(tag || '').startsWith(`${x}-`)))?.[0] || null;
   /** Doublon des notifications : chaque compte concerné reçoit aussi un e-mail, selon les catégories choisies. */
   function notifyUsers(userIds, n) {
     const cat = categoryOf(n.tag);
     if (!cat) return;
     for (const id of [...new Set(userIds)]) {
-      const u = q.get('SELECT u.email, u.company_id, e.first_name, e.email_pro FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', id);
+      const u = q.get('SELECT u.email, u.company_id, u.mail_pref, e.first_name, e.email_pro, e.perso_enc FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', id);
       if (!u || !u.email) continue;
       const companyId = n.company_id || u.company_id, cfg = cfgOf(companyId);
       if (!cfg.enabled || !cfg.categories[cat]) continue;
-      // Adresse professionnelle de la fiche si l'entreprise le choisit (sinon adresse de connexion)
-      send(companyId, { to: cfg.prefer_pro && u.email_pro ? u.email_pro : u.email, subject: n.title, title: n.title, lines: [u.first_name ? `Bonjour ${u.first_name},` : 'Bonjour,', n.body || ''].filter(Boolean), url: n.url, category: cat }).catch(() => {});
+      // Choix de la personne : aucune e-mail, ou pas cette catégorie
+      const pref = prefOf(u.mail_pref);
+      if (pref.none || pref.off.includes(cat)) continue;
+      send(companyId, { to: addressOf(u, cfg), subject: n.title, title: n.title, lines: [u.first_name ? `Bonjour ${u.first_name},` : 'Bonjour,', n.body || ''].filter(Boolean), url: n.url, category: cat }).catch(() => {});
     }
   }
 
-  return { CATEGORIES, cfgOf, saveCfg, send, notifyUsers, layout };
+  return { CATEGORIES, cfgOf, saveCfg, send, notifyUsers, layout, prefOf, persoEmail, addressOf };
 }
 
 module.exports = { create, CATEGORIES, layout };

@@ -264,6 +264,23 @@ function createApp(db, opts = {}) {
     audit(req, 'user.password_change', {});
     res.json({ ok: true });
   });
+  /** Mes e-mails : à quelle adresse, et quoi (dans ce que l'entreprise a activé). */
+  app.get('/api/me/mail-prefs', auth, (req, res) => {
+    const u = q.get('SELECT u.email, u.mail_pref, e.email_pro, e.perso_enc FROM users u LEFT JOIN employees e ON e.id = u.employee_id WHERE u.id = ?', req.user.id);
+    const cfg = mail.cfgOf(req.user.company_id), p = mail.prefOf(u.mail_pref);
+    const cats = Object.entries(mail.CATEGORIES).filter(([k]) => cfg.categories[k] && (k !== 'recap' || req.user.role === 'admin') && (k !== 'recrutement' || req.user.role === 'admin'))
+      .map(([k, v]) => ({ key: k, label: v.label, on: !p.off.includes(k) }));
+    res.json({ enabled: cfg.enabled, to: p.to, none: p.none, categories: cats, addresses: { login: u.email, pro: u.email_pro || '', perso: mail.persoEmail(u.perso_enc) },
+      current: mail.addressOf(u, cfg), company_prefers_pro: cfg.prefer_pro });
+  });
+  app.put('/api/me/mail-prefs', auth, (req, res) => {
+    const b = req.body || {};
+    const to = ['auto', 'login', 'pro', 'perso'].includes(b.to) ? b.to : 'auto';
+    const off = Array.isArray(b.off) ? b.off.filter((k) => mail.CATEGORIES[k]).slice(0, 20) : [];
+    q.run('UPDATE users SET mail_pref = ? WHERE id = ?', JSON.stringify({ to, off, none: Boolean(b.none) }), req.user.id);
+    audit(req, 'me.mail_prefs', { to, none: Boolean(b.none), off: off.length });
+    res.json({ ok: true });
+  });
   app.get('/api/me/securite', auth, (req, res) => {
     const sessions = q.all('SELECT token, created_at, last_seen, ip, device FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY COALESCE(last_seen, created_at) DESC', req.user.id, new Date().toISOString())
       .map((x) => ({ id: sid(x.token), created_at: x.created_at, last_seen: x.last_seen, ip: x.ip, device: x.device || 'Appareil', current: x.token === req.user.session_token }));

@@ -160,7 +160,7 @@ const ROUTES = {
   '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
-  '#/securite': { label: 'Sécurité de mon compte', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewSecurite },
+  '#/securite': { label: 'Mon compte : sécurité et e-mails', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewSecurite },
   '#/mentions-site': { label: 'Mentions légales du site', section: 'Paramètres', roles: ['admin'], view: viewMentionsSite, show: () => Boolean(ME.publisher) },
   '#/fournisseur': { label: 'Espace fournisseur', section: 'Paramètres', roles: ['admin'], view: viewFournisseur, show: () => Boolean(ME.operator) },
   '#/rgpd': { label: 'RGPD', section: 'Paramètres', roles: ['admin'], view: viewRgpd },
@@ -840,7 +840,7 @@ function viewResetPassword() {
 /** Sécurité de mon compte : mot de passe, double authentification, appareils connectés, dernières connexions. */
 async function viewSecurite(v) {
   const s = await api('GET', '/api/me/securite');
-  v.innerHTML = `<h1>Sécurité de mon compte</h1>
+  v.innerHTML = `<h1>Mon compte : sécurité et e-mails</h1>
     ${modeEmploi('securite', [`Par sécurité, vous êtes déconnecté après <strong>${s.idle_minutes >= 60 ? `${Math.round(s.idle_minutes / 60)} h` : `${s.idle_minutes} minutes`}</strong> sans activité.`,
       'À chaque connexion depuis un <strong>appareil inhabituel</strong>, un e-mail vous prévient. Si ce n\'est pas vous : changez votre mot de passe et déconnectez les autres appareils.',
       'Activez la <strong>double authentification</strong> : même avec votre mot de passe, personne ne peut entrer sans votre téléphone.'])}
@@ -853,18 +853,49 @@ async function viewSecurite(v) {
         <div><button type="submit">Changer le mot de passe</button></div><p class="small muted">Vos autres appareils seront déconnectés.</p></form></div>
       <div class="card" id="sec2fa2"></div>
     </div>
+    <div class="card" id="mymail"></div>
     <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Appareils connectés (${s.sessions.length})</h2>${s.sessions.length > 1 ? '<button type="button" class="ghost small" id="secall">Déconnecter tous mes autres appareils</button>' : ''}</div>
       <div class="table-wrap"><table><thead><tr><th>Appareil</th><th>Connexion</th><th>Dernière activité</th><th></th></tr></thead><tbody>
       ${s.sessions.map((x) => `<tr><td>${esc(x.device === 'Appareil' ? 'Appareil (connexion antérieure)' : x.device)}${x.current ? ' <span class="pill ok">cet appareil</span>' : ''}</td><td>${x.created_at ? dateTime(x.created_at) : '—'}</td><td>${x.last_seen ? dateTime(x.last_seen) : '—'}</td><td>${x.current ? '' : `<button type="button" class="ghost small" data-sx="${x.id}">Déconnecter</button>`}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="card"><h2>Dernières connexions</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Appareil</th><th>Résultat</th></tr></thead><tbody>
       ${s.history.map((h) => `<tr><td>${dateTime(h.at.replace(' ', 'T') + 'Z')}</td><td>${esc(h.device || '')}</td><td>${h.result === 'ok' ? '<span class="pill ok">réussie</span>' : '<span class="pill warn">mot de passe incorrect</span>'}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucune connexion enregistrée pour le moment.</td></tr>'}</tbody></table></div></div>`;
   twoFaCard($('#sec2fa2')).catch(() => { $('#sec2fa2').remove(); });
+  myMailCard($('#mymail')).catch(() => { $('#mymail').remove(); });
   onSubmit($('#pwf'), async (d) => {
     if (d.password !== d.password2) throw new Error('Les deux nouveaux mots de passe sont différents');
     await api('PUT', '/api/me/password', { current: d.current, password: d.password }); toast('Mot de passe changé'); viewSecurite(v);
   });
   $('#secall')?.addEventListener('click', async () => { if (!confirm('Déconnecter tous vos autres appareils ?')) return; const r = await api('POST', '/api/me/sessions/autres'); toast(`${r.closed} appareil(s) déconnecté(s)`); viewSecurite(v); });
   v.querySelectorAll('[data-sx]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/me/sessions/${b.dataset.sx}`); toast('Appareil déconnecté'); viewSecurite(v); }));
+}
+
+/** Mes e-mails : chaque personne choisit l'adresse (connexion, pro, perso) et ce qu'elle reçoit. */
+async function myMailCard(box) {
+  const m = await api('GET', '/api/me/mail-prefs');
+  const A = m.addresses, hasEmp = Boolean(ME.employee);
+  const opt = (k, l, addr, edit) => `<label class="mcase"><input type="radio" name="to" value="${k}" ${m.to === k ? 'checked' : ''}><span><strong>${l}</strong><small class="muted">${addr ? esc(addr) : 'non renseignée'}</small>
+    ${edit ? `<input name="${edit}" type="email" value="${esc(addr)}" placeholder="${k === 'perso' ? 'ex. prenom.nom@gmail.com' : 'ex. prenom.nom@entreprise.re'}" data-allow-empty="1" style="margin-top:4px;width:100%;max-width:380px">` : ''}</span></label>`;
+  box.innerHTML = `<h2>Mes e-mails</h2>
+    ${m.enabled ? '' : '<p class="small muted">Les e-mails automatiques ne sont pas activés par votre entreprise pour l\'instant : vos choix s\'appliqueront dès qu\'ils le seront.</p>'}
+    <form id="mmf"><p class="small">Où recevoir les e-mails de ZotRH ? <span class="muted">Actuellement : <strong>${esc(m.current || A.login)}</strong></span></p>
+      <div class="rccq" style="border:0;padding:0">
+        ${opt('auto', 'Comme l\'entreprise l\'a prévu', m.company_prefers_pro && A.pro ? A.pro : A.login)}
+        ${opt('login', 'Mon adresse de connexion', A.login)}
+        ${hasEmp ? opt('pro', 'Mon adresse professionnelle', A.pro, 'email_pro') : ''}
+        ${hasEmp ? opt('perso', 'Mon adresse personnelle', A.perso, 'email_perso') : ''}</div>
+      <fieldset class="efs"><legend>Ce que je reçois par e-mail</legend>
+        <label class="row small"><input type="checkbox" name="none" ${m.none ? 'checked' : ''} style="width:auto"> <strong>Ne plus recevoir d'e-mails</strong> (je garde les notifications de l'application)</label>
+        ${m.categories.map((c) => `<label class="row small"><input type="checkbox" name="c_${c.key}" ${c.on ? 'checked' : ''} style="width:auto"> ${esc(c.label)}</label>`).join('') || '<p class="small muted">Aucune catégorie activée par l\'entreprise.</p>'}</fieldset>
+      <p class="small muted">Les e-mails importants pour la sécurité de votre compte (connexion inhabituelle, mot de passe) partent toujours à votre adresse de connexion.</p>
+      <div><button type="submit">Enregistrer</button></div></form>`;
+  onSubmit(box.querySelector('#mmf'), async (x) => {
+    if (x.email_pro !== undefined && x.email_pro !== A.pro) await api('PUT', '/api/me/contact', { email_pro: x.email_pro || '' });
+    if (x.email_perso !== undefined && x.email_perso !== A.perso && x.email_perso) await api('PUT', '/api/me/perso', { email: x.email_perso });
+    if (x.to === 'pro' && !(x.email_pro || A.pro)) throw new Error('Indiquez d\'abord votre adresse professionnelle');
+    if (x.to === 'perso' && !(x.email_perso || A.perso)) throw new Error('Indiquez d\'abord votre adresse personnelle');
+    await api('PUT', '/api/me/mail-prefs', { to: x.to || 'auto', none: Boolean(x.none), off: m.categories.filter((c) => !x[`c_${c.key}`]).map((c) => c.key) });
+    toast('Préférences d\'e-mail enregistrées'); myMailCard(box);
+  });
 }
 
 // ---------------- Double authentification ----------------
@@ -3638,7 +3669,7 @@ async function mailCard(box) {
       <label>Adresse d'expéditeur (validée dans Brevo)<input type="email" name="sender_email" value="${esc(m.sender_email)}" data-allow-empty="1" placeholder="rh@votre-domaine.re"></label>
       <label>Nom affiché<input name="sender_name" value="${esc(m.sender_name)}" maxlength="80" data-allow-empty="1"></label>
       <label>Les réponses arrivent à (facultatif)<input type="email" name="reply_to" value="${esc(m.reply_to || '')}" data-allow-empty="1" placeholder="ex. votre adresse pro : rh@votre-domaine.re"></label></div>
-      <label class="row small"><input type="checkbox" name="prefer_pro" ${m.prefer_pro ? 'checked' : ''} style="width:auto"> Envoyer à l'adresse e-mail <strong>professionnelle</strong> de la fiche (salariés et administrateurs) quand elle est renseignée, plutôt qu'à l'adresse de connexion</label>
+      <label class="row small"><input type="checkbox" name="prefer_pro" ${m.prefer_pro ? 'checked' : ''} style="width:auto"> Par défaut, envoyer à l'adresse e-mail <strong>professionnelle</strong> de la fiche (salariés et administrateurs) quand elle est renseignée, plutôt qu'à l'adresse de connexion. Chacun peut choisir une autre adresse (connexion, pro ou perso) et ce qu'il reçoit dans « Mon compte : sécurité et e-mails ».</label>
       <label class="row small"><input type="checkbox" name="enabled" ${m.active ? 'checked' : ''} style="width:auto"> <strong>Activer les e-mails automatiques</strong></label>
       <fieldset class="efs"><legend>Ce qui part par e-mail</legend>${Object.entries(m.labels).map(([k, l]) => `<label class="row small"><input type="checkbox" name="c_${k}" ${m.categories[k] ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}</fieldset>
       <div class="row"><button type="submit">Enregistrer</button>${m.has_key ? '<button type="button" class="ghost" id="mltest">M\'envoyer un e-mail de test</button><button type="button" class="ghost" id="mlrecap">Envoyer le récapitulatif maintenant</button>' : ''}
@@ -7933,7 +7964,7 @@ const GUIDE = {
       ['Mon temps de travail', [['#/badger', 'Badger', 'Pointer votre arrivée, vos pauses et votre départ, sur place.'], ['#/temps', 'Mon temps', 'Heures faites, heures supplémentaires, compteur de récupération (RCC) et demande de récupération.'], ['#/planning', 'Planning', 'Vos horaires de la semaine ; saisie de votre semaine de travail habituelle, validée par les RH.']]],
       ['Mes demandes', [['#/conges', 'Absences', 'Demander un congé, une récupération ou une absence, et suivre la réponse ; voir vos soldes.'], ['#/frais', 'Notes de frais', 'Déclarer une dépense avec la photo du justificatif ; remboursement sur le bulletin.']]],
       ['Mes documents et mon dossier', [['#/coffre', 'Coffre-fort', 'Bulletins de paie, contrats, attestations : à consulter, télécharger, signer en ligne.'], ['#/documents-entreprise', "Documents de l'entreprise", 'Règlement intérieur, document unique, notes de service et autres documents mis à disposition.'], ['#/mes-coordonnees', 'Mes coordonnées', 'Adresse, téléphone, contact d\'urgence, choix bulletin papier ou numérique.'], ['#/mes-entretiens', 'Mes entretiens individuels', 'Préparer votre entretien (annuel, professionnel, de suivi), relire et signer le compte rendu.'], ['#/mutuelle', 'Ma mutuelle', 'Garanties, adhésion ou dispense, attestation.']]],
-      ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signer un document en ligne : lecture, mention « Lu et approuvé », date et mot de passe, avec une preuve.'], ['#/securite', 'Sécurité de mon compte', 'Appareils connectés, dernières connexions, changement de mot de passe.']]],
+      ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signer un document en ligne : lecture, mention « Lu et approuvé », date et mot de passe, avec une preuve.'], ['#/securite', 'Mon compte : sécurité et e-mails', 'Appareils connectés, dernières connexions, mot de passe, et l\'adresse où recevoir vos e-mails (connexion, pro ou perso) avec ce que vous voulez recevoir.']]],
       ['Bien-être', [['#/bien-etre', 'Bien-être', 'Dire anonymement comment vous allez cette semaine ; contacts d\'écoute et numéros d\'urgence.']]],
       ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Discussions, annonces, événements, annuaire, actualités et affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Qui fait quoi dans l\'entreprise.']]],
     ],
@@ -7970,7 +8001,7 @@ const GUIDE = {
       ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/documents-entreprise', "Documents de l'entreprise", 'DUERP, règlement intérieur, PV du CSE, DSN, URSSAF : rangés par dossier, avec un accès réglé dossier par dossier.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
       ['Recruter et former', [['#/recrutement', 'Recrutement', 'Offres, candidatures, page carrières.'], ['#/formation', 'Plan de formation', 'Actions, participants, heures, financements.'], ['#/entretiens', 'Entretiens individuels', 'Entretiens annuels, professionnels, de suivi et de fin de période : planifiés, préparés, signés.'], ['#/simulateur', 'Simulateur d\'embauche', 'Coût d\'un recrutement, aides et allègements.']]],
       ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
-      ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signature intégrée à ZotRH, sans abonnement à un service extérieur, avec une preuve pour chaque document.'], ['#/protection', 'Protection des données', 'Les mesures qui protègent les données des salariés et de l\'entreprise.'], ['#/banque', 'Paiement des salaires via Bridge', 'Ce qu\'est Bridge, pourquoi nous l\'avons choisi, et ce qui est transmis.'], ['#/securite', 'Sécurité de mon compte', 'Appareils connectés, historique des connexions, mot de passe.']]],
+      ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signature intégrée à ZotRH, sans abonnement à un service extérieur, avec une preuve pour chaque document.'], ['#/protection', 'Protection des données', 'Les mesures qui protègent les données des salariés et de l\'entreprise.'], ['#/banque', 'Paiement des salaires via Bridge', 'Ce qu\'est Bridge, pourquoi nous l\'avons choisi, et ce qui est transmis.'], ['#/securite', 'Mon compte : sécurité et e-mails', 'Appareils connectés, historique des connexions, mot de passe ; chaque salarié choisit l\'adresse et les e-mails qu\'il reçoit.']]],
       ['Paramètres', [['#/parametres', 'Paramètres', 'Société, sites, règles de temps, sécurité, logo.'], ['#/groupe', 'Groupe et gérant', 'Sociétés du groupe, invitation du gérant.'], ['#/rgpd', 'RGPD', 'Registre des traitements, demandes des salariés.']]],
     ],
   },

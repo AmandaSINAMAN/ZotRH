@@ -64,6 +64,23 @@ test('e-mails automatiques par Brevo : réglages, test, notifications, invitatio
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(sent.slice(n1).filter((x) => x.body.to[0].email === 'lea@exemple.re').length, 0);
 
+  // Choix du salarié : adresse perso, et pas d'e-mail de congés ; puis « plus d'e-mails »
+  await admin('PUT', '/api/mail/settings', { categories: { documents: true, conges: true, arrets: true, frais: true, annonces: false, messages: false, recap: true } });
+  assert.equal((await lea('PUT', '/api/me/perso', { email: 'lea.perso@laposte.net' })).status, 200);
+  await lea('PUT', '/api/me/mail-prefs', { to: 'perso', off: [] });
+  const mp = (await lea('GET', '/api/me/mail-prefs')).data;
+  assert.equal(mp.current, 'lea.perso@laposte.net'); assert.ok(!mp.categories.some((c) => c.key === 'recap'), 'récapitulatif réservé aux administrateurs');
+  const lv3 = (await lea('POST', '/api/leaves', { type: 'SANS_SOLDE', start_date: '2027-01-11', end_date: '2027-01-11' })).data;
+  const n2 = sent.length;
+  await admin('POST', `/api/leaves/${lv3.id}/decide`, { status: 'approved' });
+  assert.ok(await until(() => sent.slice(n2).find((x) => x.body.to[0].email === 'lea.perso@laposte.net')), 'e-mail à l\'adresse perso');
+  await lea('PUT', '/api/me/mail-prefs', { to: 'perso', off: ['conges'] });
+  const lv4 = (await lea('POST', '/api/leaves', { type: 'SANS_SOLDE', start_date: '2027-01-12', end_date: '2027-01-12' })).data;
+  const n3 = sent.length;
+  await admin('POST', `/api/leaves/${lv4.id}/decide`, { status: 'approved' });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(sent.slice(n3).filter((x) => /lea/.test(x.body.to[0].email)).length, 0, 'catégorie coupée par le salarié');
+
   // Récapitulatif du matin : points à traiter
   await lea('POST', '/api/leaves', { type: 'SANS_SOLDE', start_date: '2027-01-04', end_date: '2027-01-04' });
   const rc = (await admin('POST', '/api/mail/recap')).data;
