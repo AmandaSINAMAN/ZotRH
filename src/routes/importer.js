@@ -2606,8 +2606,9 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     let dep = { done: [], suggested: [], back: [] };
     try { dep = inferDepartures(companyId); } catch (e) { console.error('Départs :', e.message); }
     const chk = await checkBulletins(req, true);
-    const ren = ren0.renamed ? await renameBulletins(companyId) : ren0;
-    ren.renamed = ren0.renamed;
+    // Bulletins changés de salarié ou de mois par la vérification : renommés à nouveau
+    const ren = chk.fixed ? await renameBulletins(companyId) : ren0;
+    if (ren !== ren0) ren.renamed += ren0.renamed;
     const refiled = refileBulletins(companyId);
     const dpae = await fixDpae(companyId);
     const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id

@@ -9,7 +9,7 @@ const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
 const Corbeille = require('./lib/corbeille');
 const { matchSite, reverseGeocode } = require('./lib/geo');
-const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
+const { weeklySummary, pairPunches, weekStart: weekStartOf, deductBreaks } = require('./lib/timesheet');
 const { splitRcc, forEmployee } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
 const { checkEmployeeWeek, shiftInterval } = require('./lib/planning');
@@ -1194,7 +1194,7 @@ function createApp(db, opts = {}) {
     const wk = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
     const plannedWeeks = new Set(shifts.map((x) => wk(x.date)));
     // Temps badgé à l'intérieur des créneaux prévus (le reste est hors planning : compté seulement avec un accord)
-    const ivs = pairPunches(punchesBetween(employeeId, from, to)).intervals;
+    const ivs = deductBreaks(pairPunches(punchesBetween(employeeId, from, to)).intervals, breaksBetween(employeeId, from, to));
     const out = {};
     for (let d = from; d <= to; d = R.addDays(d, 1)) {
       if (vals.has(d) || !plannedWeeks.has(wk(d))) continue;
@@ -1208,9 +1208,9 @@ function createApp(db, opts = {}) {
         + (r.kind === 'EXTEND' && r.until_time && lastEnd != null ? Math.max(0, toM(r.until_time) - lastEnd) : 0), 0);
       // Temps hors créneaux sans accord : il sert d'abord à rattraper un retard ou une sortie anticipée du jour
       // (arrivée 8 h 14, départ 17 h 18 : les 14 minutes sont rattrapées). Il ne crée jamais d'heures en plus du planning.
+      // Pause : déduite seulement si elle n'a pas été badgée (même règle que le temps réalisé)
       const total = ivs.filter((i) => i.date === d).reduce((sum, i) => sum + i.minutes, 0);
-      const breaks = sh.reduce((sum, x) => sum + (x.break_minutes || 0), 0);
-      out[d] = Math.min(planned, Math.max(0, total - breaks)) + extra;
+      out[d] = Math.min(planned, Math.max(0, total)) + extra;
     }
     return out;
   }

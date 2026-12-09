@@ -72,3 +72,31 @@ test('retard rattrapé le soir : plus d\'écart, seul le surplus est hors planni
   const w = (await call('GET', `/api/timesheet?employee_id=${e.id}&from=2027-03-01&to=2027-03-07`)).data.weeks.find((x) => x.week === '2027-03-01');
   assert.equal(w.hours, 8);
 });
+
+test('pause prévue au planning et badgée : pas déduite deux fois', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true, now: () => new Date('2027-03-03T08:00:00Z') }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  await call('PUT', '/api/company', { overtime_approval_only: true });
+  const e = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2025-01-06', contract_type: 'CDI', weekly_hours: 35 })).data;
+  await call('POST', '/api/shifts', { employee_id: e.id, date: '2027-03-02', start_time: '08:00', end_time: '17:00', break_minutes: 60 });
+  await call('POST', '/api/shifts/publish', { week: '2027-03-01' });
+  const ins = db.prepare("INSERT INTO punches (company_id, employee_id, type, ts, in_zone, source) VALUES (1, ?, ?, ?, 1, 'app')");
+  const day = async () => (await call('GET', `/api/attendance?week=2027-03-01&employee_id=${e.id}`)).data.rows[0].days[1];
+  // Pause badgée 12:00-13:00
+  for (const [ty, h] of [['in', '08:00'], ['out', '12:00'], ['in', '13:00'], ['out', '17:00']]) ins.run(e.id, ty, new Date(`2027-03-02T${h}:00+04:00`).toISOString());
+  let d = await day();
+  assert.equal(d.planned_minutes, 480);
+  assert.equal(d.diff_minutes, 0, 'pause badgée : journée complète');
+  assert.equal(d.uncounted_minutes, 0);
+  // Pause non badgée : déduite une seule fois
+  db.prepare('DELETE FROM punches').run();
+  for (const [ty, h] of [['in', '08:00'], ['out', '17:00']]) ins.run(e.id, ty, new Date(`2027-03-02T${h}:00+04:00`).toISOString());
+  d = await day();
+  assert.equal(d.diff_minutes, 0, 'pause non badgée : déduite une fois');
+  assert.equal(d.uncounted_minutes, 0);
+});
