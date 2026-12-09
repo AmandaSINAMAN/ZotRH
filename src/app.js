@@ -357,7 +357,7 @@ function createApp(db, opts = {}) {
       cyclone_level: c.cyclone_level, period_end_day: c.period_end_day,
       variables_cutoff_day: c.variables_cutoff_day, ot_tier1_hours: c.ot_tier1_hours,
       overtime_mode: c.overtime_mode, overtime_allowed: Boolean(c.overtime_allowed), overtime_approval_only: Boolean(c.overtime_approval_only), punch_mode: c.punch_mode,
-      punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
+      punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, late_alert_min: c.late_alert_min, punch_remind_mins: c.punch_remind_mins, punch_round_in: Boolean(c.punch_round_in), cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
       posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), payroll_mode: c.payroll_mode || 'zotrh', var_share: c.var_share || 'all', proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
@@ -403,6 +403,17 @@ function createApp(db, opts = {}) {
     if (b.qr_mode !== undefined && !['off', 'optional', 'required'].includes(b.qr_mode)) throw bad('Mode QR code inconnu');
     if (b.qr_mode) q.run('UPDATE companies SET qr_mode = ? WHERE id = ?', b.qr_mode, c.id);
     if (b.punch_reminders !== undefined) q.run('UPDATE companies SET punch_reminders = ? WHERE id = ?', b.punch_reminders ? 1 : 0, c.id);
+    if (b.punch_round_in !== undefined) q.run('UPDATE companies SET punch_round_in = ? WHERE id = ?', b.punch_round_in ? 1 : 0, c.id);
+    if (b.late_alert_min !== undefined) {
+      const v = Number(b.late_alert_min);
+      if (!(Number.isInteger(v) && v >= 0 && v <= 240)) throw bad('Alerte de retard : entre 0 et 240 minutes');
+      q.run('UPDATE companies SET late_alert_min = ? WHERE id = ?', v, c.id);
+    }
+    if (b.punch_remind_mins !== undefined) {
+      const list = [...new Set(String(b.punch_remind_mins).split(/[^0-9]+/).filter(Boolean).map(Number))].filter((x) => x >= 1 && x <= 180).sort((a, x) => a - x).slice(0, 6);
+      if (!list.length) throw bad('Rappels : indiquez au moins une durée en minutes (ex. 5, 10, 15)');
+      q.run('UPDATE companies SET punch_remind_mins = ? WHERE id = ?', list.join(','), c.id);
+    }
     if (b.rh_alerts !== undefined) q.run('UPDATE companies SET rh_alerts = ? WHERE id = ?', b.rh_alerts ? 1 : 0, c.id);
     if (b.overtime_approval_only !== undefined) q.run('UPDATE companies SET overtime_approval_only = ? WHERE id = ?', b.overtime_approval_only ? 1 : 0, c.id);
     const tol = b.punch_tolerance_min ?? c.punch_tolerance_min, lateMax = b.late_warning_threshold ?? c.late_warning_threshold;
@@ -1124,8 +1135,23 @@ function createApp(db, opts = {}) {
   });
 
   function punchesBetween(employeeId, from, to) {
-    return q.all('SELECT * FROM punches WHERE employee_id = ? AND ts >= ? AND ts < ? ORDER BY ts', employeeId,
+    const rows = q.all('SELECT * FROM punches WHERE employee_id = ? AND ts >= ? AND ts < ? ORDER BY ts', employeeId,
       new Date(from + 'T00:00:00+04:00').toISOString(), new Date(R.addDays(to, 1) + 'T00:00:00+04:00').toISOString());
+    // Arrivée dans la tolérance (ex. 8 h 03 pour 8 h 00) : comptée à l'heure prévue. Le badgeage d'origine reste enregistré (raw_ts).
+    const c = q.get('SELECT c.punch_round_in, c.punch_tolerance_min FROM employees e JOIN companies c ON c.id = e.company_id WHERE e.id = ?', employeeId);
+    if (!c?.punch_round_in || !(c.punch_tolerance_min > 0) || !rows.some((p) => p.type === 'in')) return rows;
+    const TPm = require('./lib/timepolicy');
+    const starts = {};
+    for (const s of q.all('SELECT date, start_time FROM shifts WHERE employee_id = ? AND published = 1 AND date BETWEEN ? AND ?', employeeId, R.addDays(from, -1), to)) (starts[s.date] ||= []).push(TPm.toMin(s.start_time));
+    return rows.map((p, i) => {
+      if (p.type !== 'in') return p;
+      const d = R.localDate(p.ts), m = TPm.localMinutes(p.ts);
+      const st = (starts[d] || []).find((x) => m > x && m <= x + c.punch_tolerance_min);
+      if (st == null) return p;
+      const prev = rows[i - 1];
+      if (prev && prev.type === 'out' && R.localDate(prev.ts) === d && TPm.localMinutes(prev.ts) > st) return p; // retour de pause
+      return { ...p, raw_ts: p.ts, ts: new Date(`${d}T${TPm.toHHMM(st)}:00+04:00`).toISOString() };
+    });
   }
 
   /** Pauses prévues au planning publié, par date : déduites si le salarié ne badge pas sa pause. */

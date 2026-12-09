@@ -266,7 +266,7 @@ test('badgeage : rappels au salarié, journée en cours, congé sur un jour plan
   const app = server._events.request; // application Express
   const tick = async () => { const r = app.locals.timeReminders(now); await new Promise((x) => setTimeout(x, 60)); return r; };
   // 08:20 sans badgeage d'arrivée : un rappel, une seule fois
-  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing']);
+  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing_15']);
   assert.equal((await tick()).length, 0);
   assert.equal(sent.filter((x) => x.endpoint === 'https://push.exemple/lea').length, 1);
   assert.match(sent[0].body, /08:00/);
@@ -316,13 +316,13 @@ test('badgeage : rappels au salarié, journée en cours, congé sur un jour plan
   await a('POST', '/api/shifts', { employee_id: lea.id, date: '2027-03-04', start_time: '08:00', end_time: '12:00', break_minutes: 0 });
   await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
   now = new Date('2027-03-04T05:10:00Z'); // 09:10
-  assert.deepEqual((await tick()).map((x) => x.kind).sort(), ['in_missing', 'rh_in_missing']);
+  assert.deepEqual((await tick()).map((x) => x.kind).sort(), ['in_missing_15', 'rh_in_missing']);
   // Alertes RH désactivées : plus d'alerte au service RH
   await a('PUT', '/api/company', { rh_alerts: false });
   await a('POST', '/api/shifts', { employee_id: lea.id, date: '2027-03-05', start_time: '08:00', end_time: '12:00', break_minutes: 0 });
   await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
   now = new Date('2027-03-05T05:10:00Z');
-  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing']);
+  assert.deepEqual((await tick()).map((x) => x.kind), ['in_missing_15']);
 });
 
 test('matériel : le salarié demande sa fiche de remise et la signe dans son coffre-fort', async (t) => {

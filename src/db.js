@@ -653,6 +653,9 @@ function migrate(db) {
   addC('punch_mode', "TEXT NOT NULL DEFAULT 'free'"); // 'free' = planning libre validé en fin de mois, 'validation' = chaque écart validé
   addC('punch_tolerance_min', 'INTEGER NOT NULL DEFAULT 5');
   addC('late_warning_threshold', 'INTEGER NOT NULL DEFAULT 5');
+  addC('late_alert_min', 'INTEGER NOT NULL DEFAULT 30'); // retard signalé au responsable / RH à partir de … minutes (et arrivée non badgée)
+  addC('punch_remind_mins', "TEXT NOT NULL DEFAULT '5,10,15'"); // rappels d'arrivée non badgée au salarié (minutes après le début prévu)
+  addC('punch_round_in', 'INTEGER NOT NULL DEFAULT 1'); // arrivée dans la tolérance : comptée à l'heure prévue
   addC('rcc_since', 'TEXT');
   addC('cp_per_month', 'REAL NOT NULL DEFAULT 2.5');
   // Règles de convention collective (IDCC) : valeurs légales par défaut

@@ -67,7 +67,7 @@ function register(app, ctx) {
       out.late = { minutes: info.late, request_id: Number(r.lastInsertRowid), planned: info.shift?.start_time };
       const n = monthLates(emp.id, date);
       out.late.count_month = n;
-      if (rhAlerts(c.id) && n < c.late_warning_threshold) {
+      if (rhAlerts(c.id) && n < c.late_warning_threshold && info.late >= (c.late_alert_min ?? 30)) {
         push?.toRh(c.id, emp.id, { title: 'Retard', body: `${emp.first_name} ${emp.last_name} : arrivée ${T.toHHMM(T.localMinutes(punch.ts))}${info.shift?.start_time ? ` (prévu ${info.shift.start_time})` : ''}, ${info.late} min de retard`, url: '/#/temps-salaries', tag: 'badgeage' });
       }
       if (n >= c.late_warning_threshold) {
@@ -887,7 +887,6 @@ function register(app, ctx) {
         }
         if (sh.length) {
           const start = T.toMin(sh[0].start_time), end = Math.max(...sh.map((s) => T.toMin(s.end_time)));
-          const wait = Math.max(15, c.punch_tolerance_min || 0);
           // Juste avant le début : « pensez à badger en arrivant »
           if (!today.some((p) => p.type === 'in') && nowMin >= start - 10 && nowMin < start) {
             send('in_soon', 'Votre journée commence bientôt', `Début prévu à ${sh[0].start_time} : pensez à badger votre arrivée.`);
@@ -899,10 +898,14 @@ function register(app, ctx) {
               send(`back_${i + 1}`, 'Retour de pause', `Votre créneau reprenait à ${x.start_time} : pensez à badger votre retour.`);
             }
           });
-          if (!today.some((p) => p.type === 'in') && nowMin >= start + wait && nowMin < Math.min(end, start + 240)) {
-            send('in_missing', 'Badgeage d\'arrivée manquant', `Votre planning commençait à ${sh[0].start_time} : pensez à badger votre arrivée. Si vous êtes absent(e), prévenez votre responsable.`);
+          // Rappels d'arrivée non badgée : à chaque palier réglé (ex. 5, 10 et 15 min après le début prévu)
+          const steps = String(c0.punch_remind_mins || '5,10,15').split(',').map(Number).filter((x) => x > 0);
+          const due = steps.filter((x) => nowMin >= start + x).pop();
+          if (!today.some((p) => p.type === 'in') && due != null && nowMin < Math.min(end, start + 240)) {
+            send(`in_missing_${due}`, 'Badgeage d\'arrivée manquant', `Votre planning commençait à ${sh[0].start_time} : pensez à badger votre arrivée. Si vous êtes absent(e), prévenez votre responsable.${due === steps[steps.length - 1] ? ' Tout retard devra être justifié.' : ''}`);
           }
-          if (!today.some((p) => p.type === 'in') && nowMin >= start + 60 && nowMin < Math.min(end, start + 300)) {
+          const rhWait = Math.max(5, c0.late_alert_min ?? 30);
+          if (!today.some((p) => p.type === 'in') && nowMin >= start + rhWait && nowMin < Math.min(end, start + rhWait + 240)) {
             toRh('rh_in_missing', 'Arrivée non badgée', `${name} devait commencer à ${sh[0].start_time} et n'a pas badgé (ni absence déclarée).`);
           }
           const last = today[today.length - 1];
@@ -922,7 +925,7 @@ function register(app, ctx) {
     q.run("DELETE FROM time_reminders WHERE date < date('now', '-60 days')");
     return sent;
   }
-  if (!noTimer && push) { const t = setInterval(() => { try { reminders(); } catch { /* base fermée */ } }, 5 * 60000); t.unref(); }
+  if (!noTimer && push) { const t = setInterval(() => { try { reminders(); } catch { /* base fermée */ } }, 60000); t.unref(); }
 
   return { beforePunch, afterPunch, statusInfo, rccBalance, recupHours, syncAccruals, accrualFor, lastClosedPeriod, reminders };
 }
