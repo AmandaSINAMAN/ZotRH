@@ -5467,6 +5467,50 @@ async function salaryPanel(box) {
 const FIN_DOCS = ['Certificat de travail', 'Attestation France Travail', 'Reçu pour solde de tout compte', 'Rupture conventionnelle (convention et homologation)', 'Lettre de démission', 'Lettre de licenciement', 'Autre document de fin de contrat'];
 const key0 = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+/** Import en masse des dates de visite médicale et des dispenses de mutuelle : modèle prérempli, aperçu ligne par ligne, puis enregistrement. */
+function visitesDispensesPanel(box, after) {
+  box.innerHTML = `<div class="card" id="vdcard"><div class="row" style="justify-content:space-between"><h2>Visites médicales et dispenses en une fois</h2><button type="button" class="ghost small" id="vdx">Fermer</button></div>
+    <ol class="small">
+      <li><strong>Téléchargez le modèle</strong> : il contient déjà vos salariés qui ont une visite médicale, un choix de mutuelle ou un justificatif de dispense à renseigner (colonne « Reste à faire »).</li>
+      <li><strong>Complétez-le dans Excel</strong> : date de la visite au format JJ/MM/AAAA, « adhérent » ou « dispense » pour la mutuelle, « oui » si vous avez le justificatif de dispense. Laissez vide ce que vous ne savez pas encore.</li>
+      <li><strong>Chargez le fichier</strong> : vous voyez ce qui change et les erreurs ligne par ligne avant d'enregistrer. Rien n'est effacé.</li></ol>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="ghost" id="vdtpl">Télécharger le modèle (salariés concernés)</button>
+      <button type="button" class="ghost small" id="vdtplall">Modèle avec tous les salariés en poste</button>
+      <label class="ghost-file"><input type="file" id="vdfile" accept=".xlsx,.csv,text/csv" hidden><span class="btnlike">Choisir mon fichier rempli (.xlsx ou .csv)</span></label></div>
+    <p class="small muted">Votre propre tableau marche aussi : il faut une colonne « Nom » et « Prénom » (ou « Matricule ») et au moins une colonne « Visite médicale », « Mutuelle » ou « Justificatif de dispense ».</p>
+    <div id="vdres"></div></div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#vdx').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#vdtpl').addEventListener('click', () => download('/api/suivi/visites-dispenses/modele.csv', 'visites-et-dispenses.csv').catch((e) => toast(e.message)));
+  $('#vdtplall').addEventListener('click', () => download('/api/suivi/visites-dispenses/modele.csv?tous=1', 'visites-et-dispenses.csv').catch((e) => toast(e.message)));
+  $('#vdfile').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    const out = $('#vdres');
+    try {
+      const r = await fetch('/api/suivi/visites-dispenses/import', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      const p = await r.json(); if (!r.ok) throw new Error(p.error);
+      const s = p.summary;
+      const PILL = { 'à mettre à jour': 'warn', inchangé: 'muted', erreur: 'bad', vide: 'muted' };
+      const shown = p.rows.filter((x) => x.action !== 'vide');
+      out.innerHTML = `<div class="alert ${s.errors ? 'medium' : 'info'}" style="display:block;margin-top:10px"><strong>${s.update} salarié(s) à mettre à jour</strong>${s.unchanged ? `, ${s.unchanged} déjà à jour` : ''}${s.empty ? `, ${s.empty} ligne(s) laissée(s) vide(s)` : ''}.
+          ${s.errors ? `<br><strong>${s.errors} ligne(s) en erreur</strong> : elles ne seront pas enregistrées. La raison est indiquée sur chaque ligne (le numéro est celui de la ligne dans Excel) ; corrigez le fichier et rechargez-le quand vous voulez.` : ''}
+          <br><small>Colonnes reconnues : ${p.columns.map((c) => `${esc(c.field)} ← « ${esc(c.header)} »`).join(' · ')}</small></div>
+        ${shown.length ? `<div class="table-wrap"><table><thead><tr><th>Ligne</th><th>Salarié</th><th>Action</th><th>Ce qui change / à savoir</th></tr></thead><tbody>
+        ${shown.sort((a, b) => (a.action === 'erreur' ? 0 : 1) - (b.action === 'erreur' ? 0 : 1) || a.line - b.line).map((x) => `<tr><td>${x.line}</td><td><strong>${esc(x.employee)}</strong></td><td><span class="pill ${PILL[x.action] || ''}">${esc(x.action)}</span></td>
+          <td>${x.changes.map((c) => `<small style="display:block"><strong>${esc(c.label)}</strong> : <s class="muted">${esc(c.before)}</s> → ${esc(c.after)}</small>`).join('')}${x.errors.map((e) => `<small class="bad-t" style="display:block">${esc(e)}</small>`).join('')}${x.warnings.map((w) => `<small class="warn-t" style="display:block">${esc(w)}</small>`).join('')}${x.changes.length || x.errors.length || x.warnings.length ? '' : '<small class="muted">—</small>'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${s.update ? `<p><button type="button" id="vdgo">Enregistrer ${s.update} salarié(s)</button></p>` : '<p class="small">Rien à enregistrer : corrigez le fichier puis rechargez-le.</p>'}`;
+      $('#vdgo')?.addEventListener('click', async (e2) => {
+        e2.target.disabled = true;
+        try {
+          const x = await api('POST', `/api/suivi/visites-dispenses/import/${p.token}/apply`);
+          out.innerHTML = `<div class="alert info" style="display:block;margin-top:10px"><strong>${x.employees} fiche(s) mise(s) à jour</strong> : ${x.medical} date(s) de visite médicale, ${x.dispenses} dispense(s) de mutuelle, ${x.proofs} justificatif(s) de dispense reçu(s).${s.errors ? ` Les ${s.errors} ligne(s) en erreur n'ont pas été enregistrées.` : ''}</div>`;
+          toast(`${x.employees} fiche(s) mise(s) à jour`);
+          if (after) after();
+        } catch (e) { toast(e.message); e2.target.disabled = false; }
+      });
+    } catch (e) { out.innerHTML = `<div class="alert high" style="display:block;margin-top:10px">${esc(e.message)}</div>`; } finally { ev.target.value = ''; }
+  });
+}
 /** Listes « à faire » par motif : documents manquants, scans illisibles, à vérifier, à confirmer, en attente des salariés. */
 function todoSections(r) {
   const rows = (reasons) => r.employees.flatMap((e) => e.items.filter((i) => reasons.includes(i.reason)).map((i) => ({ e, i })));
@@ -5504,6 +5548,7 @@ async function todoPanel(box, emps, sites) {
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan. Activez la lecture par l'IA ci-dessous : ils seront lus et rangés automatiquement, au fur et à mesure.</li>` : ''}
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a du texte, mais l'information n'y est pas écrite clairement (mise en page inhabituelle). La lecture par l'IA les relit aussi ; sinon, demandez l'information au salarié.</li>` : ''}
       ${askList.length ? `<li><button type="button" class="small" id="tdaskall">Demander aux salariés concernés (${askList.length})</button> <span class="muted">visite médicale, mutuelle, coordonnées : chacun le verra dans « À compléter » sur son accueil, avec un bouton pour envoyer son justificatif</span></li>` : ''}
+      ${r.employees.some((e) => e.items.some((i) => ['medical', 'mutuelle', 'mutuelle_proof'].includes(i.field) && !['employee', 'asked'].includes(i.reason))) ? '<li><button type="button" class="ghost small" id="tdvd">Visites médicales et dispenses : tout remplir avec un fichier Excel</button> <span class="muted">modèle déjà rempli avec les salariés concernés</span></li>' : ''}
       ${b.check ? `<li><strong>${b.check} à confirmer</strong> : salaire lu dans un document, à vérifier avec un bulletin.</li>` : ''}</ul>
     ${b.employee || b.asked ? `<p class="small muted">En attente des salariés, rien à faire de votre côté : ${b.asked ? `${b.asked} information(s) demandée(s)` : ''}${b.asked && b.employee ? ' · ' : ''}${b.employee ? `${b.employee} salarié(s) n'ont pas encore lu l'information sur le bulletin de paie en ligne (la loi impose de les informer et de leur laisser le choix du papier : ils confirment eux-mêmes à leur première connexion ; ceux qui n'ont pas encore d'espace doivent d'abord être invités)` : ''}. Ces lignes ne comptent pas dans votre total.</p>` : ''}
     ${ia && ia.available ? `<details class="alert low" id="iabox" style="display:block;margin:10px 0"${ia.available && ia.enabled ? ' open' : ''}><summary style="cursor:pointer"><strong>Lecture des scans par l'intelligence artificielle</strong> <small class="muted">${!ia.available ? 'non configurée' : ia.enabled ? 'activée' : 'désactivée'} (facultatif)</small></summary>
@@ -5516,6 +5561,7 @@ async function todoPanel(box, emps, sites) {
     ${todoSections(r)}` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
+  $('#tdvd')?.addEventListener('click', () => visitesDispensesPanel(box, () => todoPanel(box, emps, sites)));
   const ask = async (items) => { try { const x = await api('POST', '/api/employees/demander', { items }); toast(`${x.asked} demande(s) envoyée(s) à ${x.employees} salarié(s)`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); } };
   box.querySelectorAll('[data-tdask]').forEach((x) => x.addEventListener('click', () => ask([{ employee_id: Number(x.dataset.tdask), field: x.dataset.f }])));
   box.querySelectorAll('[data-tdaskgrp]').forEach((x) => x.addEventListener('click', () => {
@@ -5631,6 +5677,7 @@ async function viewEmployees(v) {
         <button type="button" id="dosbtn" class="etool"><strong>Importer des dossiers</strong><small>Documents rangés par salarié</small></button></div>
       <div class="etool-g"><h3>Vérifier et compléter</h3>
         <button type="button" id="todobtn" class="etool main"><strong>Ce qu'il me reste à faire</strong><small>Informations manquantes, à demander</small></button>
+        <button type="button" id="vdbtn" class="etool"><strong>Visites et dispenses en une fois</strong><small>Fichier Excel pour tous les salariés</small></button>
         <button type="button" id="persodocbtn" class="etool" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV"><strong>Compléter depuis les documents</strong><small>Contrats, RIB, attestations…</small></button>
         <label class="etool ghost-file" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><strong>Comparer avec la DSN</strong><small>Fichier net-entreprises</small></label></div>
       <div class="etool-g"><h3>Salaires</h3>
@@ -5697,6 +5744,7 @@ async function viewEmployees(v) {
     bulkImportPanel(box.querySelector('#dospanel'));
   });
   $('#todobtn')?.addEventListener('click', () => todoPanel($('#impbox'), emps, sites));
+  $('#vdbtn')?.addEventListener('click', () => visitesDispensesPanel($('#impbox')));
   $('#salchk')?.addEventListener('click', () => salaryPanel($('#impbox')));
   $('#salbp')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true;

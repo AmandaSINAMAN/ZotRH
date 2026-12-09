@@ -46,6 +46,7 @@ const materiel = require('./routes/materiel');
 const varsuivi = require('./routes/variables');
 const etablissements = require('./routes/etablissements');
 const importSalaries = require('./routes/importsalaries');
+const importSuivi = require('./routes/importsuivi');
 const pasImport = require('./routes/pasimport');
 const sortie = require('./routes/sortie');
 const arrets = require('./routes/arrets');
@@ -638,6 +639,7 @@ function createApp(db, opts = {}) {
   }
 
   importSalaries.register(app, { q, db, auth, role, audit, bad, HttpError });
+  importSuivi.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   pasImport.register(app, { q, auth, role, audit, bad, HttpError });
   app.get('/api/employees', auth, role('admin', 'manager'), (req, res) => {
     // L'adresse de connexion (souvent personnelle) n'est jamais transmise : seulement l'existence d'un accès
