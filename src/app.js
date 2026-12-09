@@ -1619,7 +1619,7 @@ function createApp(db, opts = {}) {
     return s;
   }
 
-  const fixe = planningFixe.register(app, { q, db, auth, role, audit, bad, clock, authHooks, ownEmployee });
+  const fixe = planningFixe.register(app, { q, db, auth, role, audit, bad, clock, authHooks, ownEmployee, push });
   app.get('/api/shifts', auth, (req, res) => {
     const weekStart = mondayOf(isDate(req.query.week) ? req.query.week : R.localDate(new Date()));
     const weekEnd = R.addDays(weekStart, 6);

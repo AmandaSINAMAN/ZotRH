@@ -12,7 +12,7 @@ const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 const weekday = (d) => { const w = new Date(d + 'T00:00:00Z').getUTCDay(); return w === 0 ? 7 : w; };
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, clock, authHooks, ownEmployee } = ctx;
+  const { q, db, auth, role, audit, bad, clock, authHooks, ownEmployee, push } = ctx;
   const today = () => R.localDate(clock());
 
   /** Crée les créneaux des salariés en planning fixe sur la période, sans toucher aux jours déjà renseignés ni aux exceptions. */
@@ -181,6 +181,81 @@ function register(app, ctx) {
       audit(req, 'planning.import_text', { templates: done, contacts: contactsDone });
     }
     res.json({ rows, applied: done, contacts: contactsDone });
+  });
+
+  // ---------- Modification d'un jour du planning, demandée par le salarié, appliquée après accord ----------
+  db.exec(`CREATE TABLE IF NOT EXISTS planning_day_requests (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
+    date TEXT NOT NULL, slots TEXT NOT NULL, reason TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_by INTEGER, decided_at TEXT, note TEXT)`);
+  const fmtD = (d) => d.split('-').reverse().join('/');
+  const daySlots = (raw) => {
+    const out = [];
+    for (const x of Array.isArray(raw) ? raw.slice(0, 3) : []) {
+      if (!x || (!x.start_time && !x.end_time)) continue;
+      if (!isTime(x.start_time) || !isTime(x.end_time)) throw bad('Heure invalide (format 08:30)');
+      if (mins(x.end_time) <= mins(x.start_time)) throw bad('L\'heure de fin doit être après l\'heure de début');
+      const br = Math.max(0, Math.min(240, Number(x.break_minutes) || 0));
+      out.push({ start_time: x.start_time, end_time: x.end_time, break_minutes: br });
+    }
+    out.sort((a, b) => a.start_time.localeCompare(b.start_time));
+    for (let i = 1; i < out.length; i++) if (out[i].start_time < out[i - 1].end_time) throw bad('Deux créneaux se chevauchent');
+    return out;
+  };
+  const currentDay = (employeeId, date) => q.all('SELECT start_time, end_time, break_minutes, label FROM shifts WHERE employee_id = ? AND date = ? AND published = 1 ORDER BY start_time', employeeId, date);
+  /** Remplace les créneaux du jour (le jour devient une exception du planning fixe, non régénérée). */
+  function applyDay(companyId, employeeId, date, slots, userId) {
+    const e = q.get('SELECT site_id FROM employees WHERE id = ?', employeeId);
+    const old = q.all('SELECT * FROM shifts WHERE employee_id = ? AND date = ?', employeeId, date);
+    const site = old.find((x) => x.site_id)?.site_id || e?.site_id || null;
+    q.run('DELETE FROM shifts WHERE employee_id = ? AND date = ?', employeeId, date);
+    q.run('INSERT OR IGNORE INTO shift_exceptions (employee_id, date) VALUES (?,?)', employeeId, date);
+    for (const x of slots) {
+      q.run(`INSERT INTO shifts (company_id, employee_id, site_id, date, start_time, end_time, break_minutes, label, published, created_by)
+        VALUES (?,?,?,?,?,?,?,?,1,?)`, companyId, employeeId, site, date, x.start_time, x.end_time, x.break_minutes, 'Modifié sur demande', userId);
+    }
+  }
+  app.get('/api/me/planning-day', auth, (req, res) => {
+    if (!req.user.employee_id) return res.json([]);
+    res.json(q.all("SELECT id, date, slots, reason, status, note, created_at, decided_at FROM planning_day_requests WHERE employee_id = ? AND date >= ? AND (status = 'pending' OR decided_at >= datetime('now', '-14 days')) ORDER BY date",
+      req.user.employee_id, today()).map((r) => ({ ...r, slots: JSON.parse(r.slots) })));
+  });
+  app.post('/api/me/planning-day', auth, (req, res) => {
+    if (!req.user.employee_id) throw bad("Votre compte n'est rattaché à aucune fiche salarié");
+    const b = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) throw bad('Date invalide');
+    if (b.date < today()) throw bad('Impossible de modifier un jour passé : demandez une régularisation de badgeage');
+    const slots = b.repos ? [] : daySlots(b.slots);
+    if (!b.repos && !slots.length) throw bad('Indiquez au moins un créneau, ou cochez « Repos ce jour-là »');
+    const reason = String(b.reason || '').trim().slice(0, 300);
+    if (reason.length < 3) throw bad('Indiquez la raison de la modification');
+    q.run("UPDATE planning_day_requests SET status = 'replaced' WHERE employee_id = ? AND date = ? AND status = 'pending'", req.user.employee_id, b.date);
+    const r = q.run('INSERT INTO planning_day_requests (company_id, employee_id, date, slots, reason) VALUES (?,?,?,?,?)', req.user.company_id, req.user.employee_id, b.date, JSON.stringify(slots), reason);
+    audit(req, 'planning.day_request', { date: b.date, slots: slots.length });
+    const emp = q.get('SELECT first_name, last_name FROM employees WHERE id = ?', req.user.employee_id);
+    try { push?.toRh(req.user.company_id, req.user.employee_id, { title: 'Modification de planning à valider', body: `${emp.first_name} ${emp.last_name} : ${fmtD(b.date)} ${slots.length ? slots.map((x) => `${x.start_time}-${x.end_time}`).join(' / ') : 'repos'}`, url: '/#/planning', tag: 'planning-day' }); } catch { /* notification facultative */ }
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+  app.delete('/api/me/planning-day/:id', auth, (req, res) => {
+    const r = q.run("UPDATE planning_day_requests SET status = 'cancelled' WHERE id = ? AND employee_id = ? AND status = 'pending'", Number(req.params.id), req.user.employee_id || 0);
+    if (!r.changes) throw bad('Demande introuvable ou déjà traitée');
+    res.json({ ok: true });
+  });
+  app.get('/api/planning/day-requests', auth, role('admin', 'manager'), (req, res) => {
+    res.json(q.all(`SELECT r.*, e.first_name, e.last_name FROM planning_day_requests r JOIN employees e ON e.id = r.employee_id
+      WHERE r.company_id = ? AND r.status = 'pending' ORDER BY r.date`, req.user.company_id)
+      .map((r) => ({ ...r, slots: JSON.parse(r.slots), current: currentDay(r.employee_id, r.date), past: r.date < today() })));
+  });
+  app.post('/api/planning/day-requests/:id/:action', auth, role('admin', 'manager'), (req, res) => {
+    const r = q.get("SELECT * FROM planning_day_requests WHERE id = ? AND company_id = ? AND status = 'pending'", Number(req.params.id), req.user.company_id);
+    if (!r) throw bad('Demande introuvable ou déjà traitée');
+    if (!['approve', 'reject'].includes(req.params.action)) throw bad('Action inconnue');
+    const ok = req.params.action === 'approve';
+    if (ok) applyDay(r.company_id, r.employee_id, r.date, JSON.parse(r.slots), req.user.id);
+    const note = String((req.body || {}).note || '').trim().slice(0, 300) || null;
+    q.run("UPDATE planning_day_requests SET status = ?, decided_by = ?, decided_at = datetime('now'), note = ? WHERE id = ?", ok ? 'approved' : 'rejected', req.user.id, note, r.id);
+    audit(req, `planning.day_${req.params.action}`, { employee_id: r.employee_id, date: r.date });
+    try { push?.toEmployee(r.employee_id, { title: ok ? 'Modification de planning acceptée' : 'Modification de planning refusée', body: `${fmtD(r.date)}${note ? ` : ${note}` : ''}`, url: '/#/planning', tag: `planning-day-${r.id}` }); } catch { /* notification facultative */ }
+    res.json({ ok: true });
   });
 
   /** Supprimer ou modifier un créneau généré : le jour devient une exception, non régénérée. */

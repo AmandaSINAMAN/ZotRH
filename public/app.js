@@ -1231,7 +1231,7 @@ async function viewPlanning(v) {
 
   if (!mgr) {
     const r = data.rows[0] || { shifts: [], leaves: [], actual_hours_by_day: {}, planned_minutes: 0 };
-    const cal = await api('GET', `/api/team-calendar?from=${data.week}&to=${end}`).catch(() => ({ absences: [], events: [] }));
+    const [cal, dayReqs] = await Promise.all([api('GET', `/api/team-calendar?from=${data.week}&to=${end}`).catch(() => ({ absences: [], events: [] })), api('GET', '/api/me/planning-day').catch(() => [])]);
     const others = cal.absences.filter((a) => a.employee_id !== ME.employee?.id && a.status === 'approved');
     const inform = (ME.employee?.proposal_mode_override || ME.company.proposal_mode) === 'inform';
     const badged = Object.values(r.actual_hours_by_day).reduce((a, x) => a + x, 0);
@@ -1249,7 +1249,11 @@ async function viewPlanning(v) {
             ${x.address ? `<small>${ICO.pin} ${esc(x.address)}</small>${goLinks(x)}` : ''}${x.published ? '' : `<small class="warn-t">proposé, en attente</small><button type="button" class="linkbtn" data-unprop="${x.id}">Retirer</button>`}
             <button type="button" class="linkbtn" data-priv="${x.id}" data-v="${x.private ? 0 : 1}" title="Un créneau privé apparaît « Occupé » pour vos collègues">${x.private ? `${ICO.lock} privé` : 'rendre privé'}</button></div>`).join('')
             || (leave || d.holiday ? '' : '<div class="dc-rest">Repos</div>')}
-          ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}</div>`;
+          ${actual ? `<small class="real">badgé ${num(actual)} h</small>` : ''}
+          ${(() => { const rq = dayReqs.find((x) => x.date === d.date); const desc = (x) => (x.slots.length ? x.slots.map((y) => `${y.start_time}-${y.end_time}`).join(' / ') : 'repos');
+            if (rq?.status === 'pending') return `<div class="dc-leave pending">Modification demandée : ${esc(desc(rq))}</div><button type="button" class="linkbtn" data-dqx="${rq.id}">Annuler ma demande</button>`;
+            const info = rq?.status === 'approved' ? '<small class="ok-t">modification acceptée</small>' : rq?.status === 'rejected' ? `<small class="warn-t">modification refusée${rq.note ? ` : ${esc(rq.note)}` : ''}</small>` : '';
+            return `${info}${d.date >= today() ? `<button type="button" class="linkbtn" data-dqe="${d.date}">Modifier ce jour</button>` : ''}`; })()}</div>`;
       }).join('')}</div>
       <div class="card" id="mytpl"></div>
       <div class="card"><details><summary><strong>Ajouter un créneau</strong> <small class="muted">rendez-vous, salon, événement en soirée…</small></summary>
@@ -1270,6 +1274,8 @@ async function viewPlanning(v) {
     bindMode(v);
     bindPlace($('#propf'));
     onSubmit($('#propf'), async (d) => { const r = await api('POST', '/api/shifts/propose', placeData(d)); toast(r.informed ? 'Créneau ajouté : votre responsable est informé' : 'Demande envoyée à votre responsable'); viewPlanning(v); });
+    v.querySelectorAll('[data-dqe]').forEach((b) => b.addEventListener('click', () => dayChangeDialog(b.dataset.dqe, r.shifts.filter((x) => x.date === b.dataset.dqe && x.published), () => viewPlanning(v))));
+    v.querySelectorAll('[data-dqx]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/me/planning-day/${b.dataset.dqx}`); toast('Demande annulée'); viewPlanning(v); } catch (e) { toast(e.message); } }));
     v.querySelectorAll('[data-unprop]').forEach((b) => b.addEventListener('click', async () => { try { await api('DELETE', `/api/shifts/${b.dataset.unprop}`); viewPlanning(v); } catch (e) { toast(e.message); } }));
     v.querySelectorAll('[data-priv]').forEach((b) => b.addEventListener('click', async () => { try { await api('PUT', `/api/shifts/${b.dataset.priv}/private`, { private: b.dataset.v === '1' }); viewPlanning(v); } catch (e) { toast(e.message); } }));
     return;
@@ -9077,14 +9083,47 @@ async function myWeekTemplate(box, v) {
     } catch (e) { toast(e.message); }
   });
 }
-/** Administration : semaines types proposées par les salariés. */
+/** Mon planning : demander la modification d'un jour (appliquée après accord de l'administrateur ou du responsable). */
+function dayChangeDialog(date, shifts, reload) {
+  const box = document.createElement('div'); box.className = 'overlay';
+  const row = (k, x = {}) => `<div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr))"><label>Début${k ? ' (2e créneau)' : ''}<input type="time" data-dc="${k}" data-f="start_time" value="${x.start_time || ''}"></label>
+    <label>Fin<input type="time" data-dc="${k}" data-f="end_time" value="${x.end_time || ''}"></label><label>Pause (min)<input type="number" min="0" max="240" step="5" data-dc="${k}" data-f="break_minutes" value="${x.break_minutes || 0}"></label></div>`;
+  box.innerHTML = `<div class="card dialog"><h2>Modifier le ${new Date(date + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
+    <p class="small muted">Prévu aujourd'hui : ${shifts.length ? shifts.map((x) => `${x.start_time}–${x.end_time}`).join(' / ') : 'repos'}. Votre demande est envoyée au service RH : <strong>le planning ne change qu'après son accord</strong>, et vous êtes prévenu de la réponse.</p>
+    <form id="dcf">${row(0, shifts[0])}${row(1, shifts[1])}
+      <label class="row small"><input type="checkbox" name="repos" style="width:auto"> Repos ce jour-là (aucun créneau)</label>
+      <label>Raison<input name="reason" required minlength="3" maxlength="300" placeholder="Rendez-vous médical, formation, échange avec un collègue…"></label>
+      <div class="row"><button type="submit">Envoyer ma demande</button><button type="button" class="ghost" id="dcx">Annuler</button></div></form></div>`;
+  document.body.appendChild(box);
+  box.querySelector('#dcx').addEventListener('click', () => box.remove());
+  box.querySelector('#dcf').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const slots = [0, 1].map((k) => Object.fromEntries([...box.querySelectorAll(`[data-dc="${k}"]`)].map((i) => [i.dataset.f, i.value]))).filter((x) => x.start_time || x.end_time);
+    try {
+      await api('POST', '/api/me/planning-day', { date, slots, repos: ev.target.elements.repos.checked, reason: ev.target.elements.reason.value });
+      toast('Demande envoyée : le planning sera modifié après accord'); box.remove(); reload();
+    } catch (e) { toast(e.message); }
+  });
+}
+/** Administration : semaines types et modifications de jours proposées par les salariés. */
 async function tplRequests(box, v) {
   if (!box) return;
-  const list = await api('GET', '/api/planning/requests').catch(() => []);
-  if (!list.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="card"><h2>Semaines types à valider <span class="pill warn">${list.length}</span></h2>
+  const [list, days] = await Promise.all([api('GET', '/api/planning/requests').catch(() => []), api('GET', '/api/planning/day-requests').catch(() => [])]);
+  if (!list.length && !days.length) { box.innerHTML = ''; return; }
+  const desc = (sl) => (sl.length ? sl.map((y) => `${y.start_time}–${y.end_time}${y.break_minutes ? ` (pause ${y.break_minutes} min)` : ''}`).join(' / ') : 'repos');
+  box.innerHTML = (days.length ? `<div class="card"><h2>Modifications de planning à valider <span class="pill warn">${days.length}</span></h2>
+    <p class="small muted">Demandées par les salariés. Rien ne change dans le planning tant que vous n'avez pas validé.</p>
+    ${days.map((r) => `<div class="tpl-req"><div><strong>${esc(r.first_name)} ${esc(String(r.last_name).toUpperCase())}</strong> · ${new Date(r.date + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}${r.past ? ' <span class="pill">date passée</span>' : ''}
+      <div class="small">Prévu : ${esc(desc(r.current))}<br><strong>Demandé : ${esc(desc(r.slots))}</strong></div><div class="small muted">Raison : ${esc(r.reason || '')}</div></div>
+      <div class="row"><button type="button" class="small" data-dra="${r.id}" data-a="approve">Valider</button><button type="button" class="ghost small" data-dra="${r.id}" data-a="reject">Refuser</button></div></div>`).join('')}</div>` : '')
+    + (list.length ? `<div class="card"><h2>Semaines types à valider <span class="pill warn">${list.length}</span></h2>
     ${list.map((r) => `<div class="tpl-req"><div><strong>${esc(r.first_name)} ${esc(String(r.last_name).toUpperCase())}</strong><div class="tpl-sum">${tplSummary(r.slots)}</div></div>
-      <div class="row"><button type="button" class="small" data-tra="${r.id}" data-a="approve">Valider</button><button type="button" class="ghost small" data-tra="${r.id}" data-a="reject">Refuser</button></div></div>`).join('')}</div>`;
+      <div class="row"><button type="button" class="small" data-tra="${r.id}" data-a="approve">Valider</button><button type="button" class="ghost small" data-tra="${r.id}" data-a="reject">Refuser</button></div></div>`).join('')}</div>` : '');
+  box.querySelectorAll('[data-dra]').forEach((b) => b.addEventListener('click', async () => {
+    const note = b.dataset.a === 'reject' ? prompt('Motif du refus (facultatif, transmis au salarié)') : '';
+    if (note === null) return;
+    try { await api('POST', `/api/planning/day-requests/${b.dataset.dra}/${b.dataset.a}`, { note }); toast(b.dataset.a === 'approve' ? 'Modification validée : le planning est à jour et le salarié est prévenu' : 'Demande refusée'); viewPlanning(v); } catch (e) { toast(e.message); }
+  }));
   box.querySelectorAll('[data-tra]').forEach((b) => b.addEventListener('click', async () => {
     try { const r = await api('POST', `/api/planning/requests/${b.dataset.tra}/${b.dataset.a}`); toast(b.dataset.a === 'approve' ? `Semaine type validée : ${r.generated} créneau(x) planifié(s)` : 'Demande refusée'); viewPlanning(v); } catch (e) { toast(e.message); }
   }));
