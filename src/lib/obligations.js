@@ -57,8 +57,8 @@ function checkSalary({ employee, grid, unit, date, smicMonthly }) {
 const OBLIGATIONS = [
   { key: 'duerp', from: 1, title: "Document unique d'évaluation des risques (DUERP)", every: 12, everyFrom: 11,
     text: "Obligatoire dès le premier salarié : inventaire des risques et plan d'action. Mise à jour au moins chaque année à partir de 11 salariés, et à chaque changement important (nouveaux locaux, nouvel équipement, accident).", link: 'https://www.service-public.fr' },
-  { key: 'medecine', from: 1, title: 'Adhésion à un service de prévention et de santé au travail', every: 12,
-    text: 'Adhésion et cotisation annuelle ; visites d\'information et de prévention à l\'embauche (suivies dans ZotRH).', link: 'https://travail-emploi.gouv.fr' },
+  { key: 'medecine', from: 1, title: 'Adhésion à un service de prévention et de santé au travail',
+    text: 'Adhésion dès le premier salarié, puis cotisation chaque année ; visites d\'information et de prévention à l\'embauche (suivies dans ZotRH). Une fois l\'adhésion notée, l\'obligation reste à jour.', link: 'https://travail-emploi.gouv.fr' },
   { key: 'affichage', from: 1, title: 'Affichage et informations obligatoires', every: 12, internal: '#/affichage',
     text: 'Coordonnées de l\'inspection du travail et de la médecine du travail, consignes, harcèlement, égalité de rémunération… (suivi dans Communauté › Affichage).' },
   { key: 'registre', from: 1, title: 'Registre unique du personnel', internal: '#/registre', auto: true,
@@ -81,12 +81,13 @@ const OBLIGATIONS = [
 
 function addMonths(iso, n) { const [y, m, d] = iso.split('-').map(Number); const x = new Date(Date.UTC(y, m - 1 + n, Math.min(d, 28))); return x.toISOString().slice(0, 10); }
 
-function calendar({ headcount, done = {}, today, entretiens = null }) {
+function calendar({ headcount, done = {}, today, entretiens = null, cse = null }) {
   return OBLIGATIONS.map((o) => {
-    const concerned = headcount >= o.from;
+    // CSE : seuil de 11 atteint pendant 12 mois consécutifs (effectif du Code du travail), pas un simple comptage
+    const concerned = o.key === 'cse' && cse ? cse.reached : headcount >= o.from;
     const last = done[o.key]?.date || null;
     let status, due = null;
-    if (!concerned) status = headcount >= o.from - 2 ? 'a_surveiller' : 'non_concerne';
+    if (!concerned) status = o.key === 'cse' && cse ? (cse.streak > 0 || cse.current >= o.from - 2 ? 'a_surveiller' : 'non_concerne') : headcount >= o.from - 2 ? 'a_surveiller' : 'non_concerne';
     else if (o.auto) status = 'a_jour';
     else if (o.perEmployee && entretiens) { status = entretiens.overdue.length ? 'a_faire' : 'a_jour'; }
     else if (!last) status = 'a_faire';
@@ -95,7 +96,7 @@ function calendar({ headcount, done = {}, today, entretiens = null }) {
       due = every ? addMonths(last, every) : null;
       status = due && due <= today ? 'a_faire' : due && due <= addMonths(today, 2) ? 'a_surveiller' : 'a_jour';
     }
-    return { ...o, concerned, last, due, status, note: done[o.key]?.note || null, ...(o.perEmployee && entretiens ? { detail: entretiens } : {}) };
+    return { ...o, concerned, last, due, status, note: done[o.key]?.note || null, ...(o.perEmployee && entretiens ? { detail: entretiens } : {}), ...(o.key === 'cse' && cse ? { threshold: cse } : {}) };
   });
 }
 

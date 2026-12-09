@@ -60,4 +60,42 @@ function compute(emps, year, overrides = {}) {
   return { year, base, first_year: prev == null, current_month: current, retained: Math.max(1, Math.floor(retained)), years, seuils };
 }
 
-module.exports = { compute, monthly, annual, SEUILS, excluded };
+// ---------- Effectif du Code du travail (art. L1111-2 et L1111-3) : seuil du CSE ----------
+// Chaque mois : CDI à temps plein = 1 ; temps partiel au prorata des heures ; CDD au prorata de leur présence dans le mois.
+// Exclus : apprentis, stagiaires, contrats aidés (PEC / CUI), contrats de professionnalisation, CDD de remplacement d'un salarié absent,
+// fiches hors effectif. CSE obligatoire quand l'effectif atteint 11 pendant 12 mois consécutifs (art. L2311-2).
+const laborExcluded = (e) => excluded(e) || /remplacement/i.test(e.cdd_reason || '');
+function laborMonthly(emps, year, month) {
+  const first = `${year}-${String(month).padStart(2, '0')}-01`;
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const last = `${year}-${String(month).padStart(2, '0')}-${days}`;
+  let n = 0;
+  for (const e of emps) {
+    if (laborExcluded(e) || !e.start_date || e.start_date > last) continue;
+    const end = e.exit_date || e.end_date;
+    if (end && end < first) continue;
+    if (!e.active && !end) continue;
+    const from = e.start_date > first ? e.start_date : first, to = end && end < last ? end : last;
+    const present = (Date.parse(to) - Date.parse(from)) / 86400000 + 1;
+    n += Math.min(1, Number(e.weekly_hours || 35) / 35) * Math.min(1, present / days);
+  }
+  return r2(n);
+}
+/**
+ * Seuil de 11 salariés pour le CSE : mois consécutifs au-dessus du seuil jusqu'au dernier mois terminé.
+ * Renvoie { months:[{month, effectif}], streak, reached, since, missing } (missing : mois restant avant l'obligation).
+ */
+function cseThreshold(emps, todayIso, seuil = 11) {
+  const [y0, m0] = todayIso.split('-').map(Number);
+  const months = [];
+  for (let i = 24; i >= 1; i--) { const d = new Date(Date.UTC(y0, m0 - 1 - i, 1)); months.push({ month: d.toISOString().slice(0, 7), effectif: laborMonthly(emps, d.getUTCFullYear(), d.getUTCMonth() + 1) }); }
+  let streak = 0;
+  for (let i = months.length - 1; i >= 0 && months[i].effectif >= seuil; i--) streak++;
+  const reached = streak >= 12;
+  const since = streak ? months[months.length - streak].month : null;
+  // Mois où les 12 mois ont été atteints (date à partir de laquelle les élections doivent être organisées)
+  const reachedOn = reached ? months[months.length - streak + 11].month : null;
+  return { seuil, months: months.slice(-12), current: months[months.length - 1].effectif, streak, reached, since, reached_on: reachedOn, missing: reached ? 0 : streak ? 12 - streak : null };
+}
+
+module.exports = { compute, monthly, annual, SEUILS, excluded, laborMonthly, cseThreshold };

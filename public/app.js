@@ -4033,13 +4033,16 @@ async function viewObligations(v) {
   const items = [...o.items].sort((a, b) => order[a.status] - order[b.status]);
   const dates = [...new Set(g.rows.map((r) => r.effective_date || ''))];
   v.innerHTML = `<h1>Obligations et conformité</h1>
-    <div class="card"><p>Effectif retenu : <strong>${o.headcount} salarié(s)</strong> <small class="muted">(hors apprentis, stagiaires et fiches hors effectif). Pour les cotisations, un seuil n'est franchi qu'après 5 années civiles consécutives ; pour le CSE, après 12 mois consécutifs.</small></p></div>
+    <div class="card"><p>Effectif retenu : <strong>${o.headcount} salarié(s)</strong> <small class="muted">(hors apprentis, stagiaires et fiches hors effectif). Pour les cotisations, un seuil n'est franchi qu'après 5 années civiles consécutives ; pour le CSE, 11 salariés pendant 12 mois consécutifs (calcul détaillé sous l'obligation).</small></p></div>
     <div class="card"><h2>Calendrier des obligations</h2><div class="obl-list">
       ${items.map((x) => `<div class="obl ${x.status}"><div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
           <span><strong>${esc(x.title)}</strong> ${ST[x.status]}<small class="muted" style="display:block">${x.from > 1 ? `à partir de ${x.from} salariés` : 'dès le premier salarié'}${x.last ? ` · fait le ${fr(x.last)}` : ''}${x.due ? ` · prochaine échéance ${fr(x.due)}` : ''}${x.note ? ` · ${esc(x.note)}` : ''}</small></span>
           <span class="row" style="flex-shrink:0;gap:6px">${x.internal ? `<a class="btnlike ghost small" href="${x.internal}">Ouvrir</a>` : ''}${x.link ? `<a class="btnlike ghost small" href="${esc(x.link)}" target="_blank" rel="noopener">Site officiel</a>` : ''}${x.concerned && !x.auto && !x.perEmployee ? `<button type="button" class="ghost small" data-odone="${x.key}">${x.last ? 'Mettre à jour' : 'Marquer comme fait'}</button>` : ''}</span></div>
         <p class="small" style="margin:6px 0 0">${esc(x.text)}</p>
         ${x.detail && x.detail.overdue.length ? `<p class="small warn-t" style="margin:6px 0 0">Entretiens en retard : ${x.detail.overdue.map((r) => `${esc(r.name)} (${r.last ? `dernier le ${fr(r.last)}` : `depuis l'entrée`})`).join(', ')}. À suivre et marquer dans RH › Entretiens.</p>` : ''}
+        ${x.threshold ? `<div class="cse-th"><p class="small" style="margin:8px 0 4px">${x.threshold.reached ? `<strong>Seuil atteint</strong> : 11 salariés ou plus pendant ${x.threshold.streak} mois consécutifs (depuis ${monthLabel(x.threshold.since)}).` : x.threshold.streak ? `Effectif à 11 ou plus depuis <strong>${x.threshold.streak} mois</strong> (${monthLabel(x.threshold.since)}) : obligatoire si cela dure encore <strong>${x.threshold.missing} mois</strong>. Vous serez prévenu(e).` : `Effectif actuel : <strong>${num(x.threshold.current)}</strong> (seuil : 11 pendant 12 mois consécutifs). Pas d'obligation ; vous serez prévenu(e) dès que l'effectif atteindra 11.`}</p>
+          <div class="cse-bars">${x.threshold.months.map((m) => `<span class="${m.effectif >= 11 ? 'on' : ''}" title="${esc(monthLabel(m.month))} : ${num(m.effectif)}"><i style="height:${Math.min(100, Math.round(m.effectif / 14 * 100))}%"></i><small>${m.month.slice(5)}</small></span>`).join('')}</div>
+          <p class="small muted" style="margin:2px 0 0">Effectif du Code du travail, mois par mois : temps partiels et CDD au prorata, hors apprentis, stagiaires, contrats aidés et CDD de remplacement.</p></div>` : ''}
         ${x.detail && x.detail.soon.length ? `<p class="small muted" style="margin:4px 0 0">Dans les 3 mois : ${x.detail.soon.map((r) => `${esc(r.name)} (${fr(r.due)})`).join(', ')}.</p>` : ''}</div>`).join('')}</div></div>
     <div class="card"><h2>Grille des salaires minima ${g.idcc ? `(convention ${esc(g.idcc)})` : ''}</h2>
       <p class="small">Recopiez la grille de votre convention collective (texte en vigueur sur Légifrance ou sur le site de votre branche) : une ligne par niveau, au format <code>Niveau ; montant</code> ou <code>Niveau ; libellé ; montant</code>. Le niveau doit être écrit comme la « classification » des fiches salariés. ZotRH ne fournit pas ces montants : ils changent à chaque avenant.</p>
@@ -4055,7 +4058,7 @@ async function viewObligations(v) {
   v.querySelectorAll('[data-odone]').forEach((b) => b.addEventListener('click', async () => {
     const date = prompt('Date de réalisation (JJ/MM/AAAA) :', fr(today())); if (!date) return;
     const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date.trim()); if (!m) { toast('Date au format JJ/MM/AAAA'); return; }
-    const note = prompt('Précision (facultatif) : document, prestataire, procès-verbal de carence…', '') || '';
+    const note = prompt(b.dataset.odone === 'medecine' ? 'Nom du service de santé au travail (ex. SISTBI) :' : 'Précision (facultatif) : document, prestataire, procès-verbal de carence…', '') || '';
     try { await api('PUT', `/api/obligations/${b.dataset.odone}`, { date: `${m[3]}-${m[2]}-${m[1]}`, note }); toast('Enregistré'); viewObligations(v); } catch (e) { toast(e.message); }
   }));
   onSubmit($('#grf'), async (d) => { const r = await api('PUT', '/api/grille', d); toast(`${r.rows} niveau(x) enregistré(s)`); viewObligations(v); });

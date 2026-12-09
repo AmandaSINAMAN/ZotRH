@@ -676,3 +676,49 @@ test('stagiaire : pas d\'alerte de visite médicale ni de mutuelle ; fiche rest�
   assert.equal(db.prepare('SELECT contract_type FROM employees WHERE id = ?').get(st.id).contract_type, 'STAGE');
   assert.equal(db.prepare('SELECT contract_type FROM employees WHERE id = ?').get(sal.id).contract_type, 'CDI');
 });
+
+test('CSE : obligatoire seulement après 12 mois consécutifs à 11 salariés ; alerte et notification ; adhésion au service de santé prouvée', async (t) => {
+  const { cseThreshold } = require('../src/lib/effectif');
+  const mk = (n, start, extra = {}) => Array.from({ length: n }, (_, i) => ({ id: i + 1, active: 1, start_date: start, contract_type: 'CDI', weekly_hours: 35, ...extra }));
+  // 12 personnes depuis 14 mois : obligatoire ; 12 personnes depuis 5 mois : à surveiller
+  assert.equal(cseThreshold(mk(12, '2025-09-01'), '2026-12-09').reached, true);
+  const w = cseThreshold(mk(12, '2026-07-01'), '2026-12-09');
+  assert.equal(w.reached, false); assert.equal(w.streak, 5); assert.equal(w.missing, 7);
+  // Temps partiels au prorata, stagiaires et apprentis exclus : 12 personnes mais effectif < 11
+  const mixed = [...mk(8, '2024-01-01'), ...mk(2, '2024-01-01', { weekly_hours: 17.5 }), ...mk(3, '2024-01-01', { contract_type: 'STAGE' })];
+  assert.equal(cseThreshold(mixed, '2026-12-09').reached, false);
+
+  let now = new Date('2026-12-09T08:00:00Z');
+  const sent = [];
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true, now: () => now, pushSender: async (sub, payload) => { sent.push(JSON.parse(payload)); } }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const a = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  await a('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/admin', keys: { p256dh: 'k', auth: 'a' } } });
+  db.prepare("UPDATE employees SET hors_effectif = 1").run();
+  const ins = db.prepare("INSERT INTO employees (company_id, first_name, last_name, start_date, contract_type, weekly_hours, active) VALUES (1, ?, ?, ?, 'CDI', 35, 1)");
+  for (let i = 0; i < 12; i++) ins.run(`Prenom${i}`, `ZORKAL${i}`, '2026-07-01');
+  let o = await a('GET', '/api/obligations');
+  assert.equal(o.items.find((x) => x.key === 'cse').status, 'a_surveiller');
+  let alerts = (await a('GET', '/api/alerts')).map((x) => x.title).join(' | ');
+  assert.doesNotMatch(alerts, /Obligation : Élections/);
+  assert.match(alerts, /11 salariés atteint depuis 5 mois/);
+  const app = server._events.request;
+  assert.deepEqual(app.locals.cseNotices().map((x) => x.kind), ['watch']);
+  assert.equal(app.locals.cseNotices().length, 0, 'une seule fois');
+  // Un an plus tard : obligatoire
+  now = new Date('2027-08-09T08:00:00Z');
+  o = await a('GET', '/api/obligations');
+  assert.equal(o.items.find((x) => x.key === 'cse').status, 'a_faire');
+  assert.deepEqual(app.locals.cseNotices().map((x) => x.kind), ['reached']);
+  await new Promise((x) => setTimeout(x, 60));
+  assert.ok(sent.some((x) => /CSE obligatoires/.test(x.title)));
+  // Adhésion au service de santé au travail notée une fois : reste à jour l'année suivante
+  await a('PUT', '/api/obligations/medecine', { date: '2027-01-15', note: 'SISTBI' });
+  now = new Date('2028-06-01T08:00:00Z');
+  const med = (await a('GET', '/api/obligations')).items.find((x) => x.key === 'medecine');
+  assert.equal(med.status, 'a_jour'); assert.equal(med.note, 'SISTBI');
+});

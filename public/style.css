@@ -1818,3 +1818,8 @@ small.addr a { margin-left: 4px; }
 .pbc-b .nw { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .etool { position: relative; }
 .etool > .pill { position: absolute; top: 8px; right: 10px; }
+.cse-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; align-items: end; height: 70px; max-width: 420px; }
+.cse-bars span { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+.cse-bars i { display: block; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--line); }
+.cse-bars span.on i { background: var(--warn); }
+.cse-bars small { font-size: 10px; color: var(--muted); }

@@ -2406,7 +2406,8 @@ function createApp(db, opts = {}) {
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
   formation.register(app, { q, db, auth, role, audit, bad, HttpError, clock, insertRecord: sv.insertRecord, trainings: sv.TRAININGS });
   const fz = fournisseur.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
-  const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent });
+  const obl = obligations.register(app, { q, db, auth, role, audit, bad, clock, interviews: ent, push, noTimer: Boolean(opts.noTimers) });
+  app.locals.cseNotices = obl.cseNotices; // tests
   sec.register(app, { auth, role, audit, bad, HttpError });
   const fr8 = frais.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, push, readDocument: (d) => {
     const bytes = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
@@ -2478,8 +2479,12 @@ function createApp(db, opts = {}) {
     if (noDpae.length) push(noDpae.some((x) => x.start_date <= today) ? 'high' : 'medium', 'DPAE à faire avant l\'embauche', `${noDpae.map((x) => `${x.first_name} ${x.last_name} (embauche le ${x.start_date.split('-').reverse().join('/')})`).join(', ')} · fiche du salarié › DPAE`);
     const cut = vs.cutoffAlert(c);
     if (cut) push('high', cut, 'Paie › Préparation de la paie');
-    for (const o of obl.calendarOf(c.id).items.filter((x) => x.status === 'a_faire')) {
-      push(o.key === 'entretiens' ? 'medium' : 'high', `Obligation : ${o.title}`, o.key === 'entretiens' ? `${o.detail.overdue.length} entretien(s) professionnel(s) en retard` : (o.last ? `dernière fois le ${fr(o.last)}, à renouveler` : 'à réaliser') + ' — RH › Obligations');
+    const calO = obl.calendarOf(c.id);
+    // CSE : prévenir dès que l'effectif atteint 11, avec le nombre de mois restant avant l'obligation
+    const cseT = calO.cse;
+    if (cseT && !cseT.reached && cseT.streak > 0) push(cseT.missing <= 3 ? 'medium' : 'low', `Effectif de 11 salariés atteint depuis ${cseT.streak} mois`, `Si l'effectif reste à 11 ou plus encore ${cseT.missing} mois, les élections du CSE deviendront obligatoires — RH › Obligations`);
+    for (const o of calO.items.filter((x) => x.status === 'a_faire')) {
+      push(o.key === 'entretiens' ? 'medium' : 'high', `Obligation : ${o.title}`, o.key === 'entretiens' ? `${o.detail.overdue.length} entretien(s) professionnel(s) en retard` : o.key === 'cse' && o.threshold && !o.last ? `effectif de 11 salariés atteint pendant 12 mois consécutifs (depuis ${o.threshold.since.split('-').reverse().join('/')}) : organiser les élections ou établir un procès-verbal de carence — RH › Obligations` : (o.last ? `dernière fois le ${fr(o.last)}, à renouveler` : 'à réaliser') + ' — RH › Obligations');
     }
     const pendingFrais = fr8.pendingCount(c.id);
     if (pendingFrais) push('medium', `${pendingFrais} note(s) de frais à valider`, 'RH › Notes de frais');

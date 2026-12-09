@@ -2,11 +2,12 @@
 // Grille de salaires minima conventionnels (saisie par l'entreprise) et calendrier des obligations de l'employeur.
 
 const O = require('../lib/obligations');
+const { cseThreshold } = require('../lib/effectif');
 const R = require('../lib/reunion');
 const { keyParameters } = require('../lib/payroll');
 
 function register(app, ctx) {
-  const { q, db, auth, role, audit, bad, clock, interviews } = ctx;
+  const { q, db, auth, role, audit, bad, clock, interviews, push, noTimer } = ctx;
   const today = () => R.localDate(clock());
   db.exec(`CREATE TABLE IF NOT EXISTS salary_grid (
     id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -64,7 +65,13 @@ function register(app, ctx) {
     // Entretiens : échéancier des entretiens obligatoires (professionnel et état des lieux), selon les règles de l'entreprise
     const sched = interviews ? interviews.scheduleOf(companyId).rows.filter((r) => ['pro', 'bilan6'].includes(r.rule_id)) : [];
     const pick = (st) => sched.filter((r) => r.status === st).map((r) => ({ employee_id: r.employee_id, name: r.name, last: r.last_done, due: r.planned, rule: r.rule }));
-    return { headcount: n, items: O.calendar({ headcount: n, done, today: today(), entretiens: { overdue: pick('en_retard'), soon: pick('bientot') } }) };
+    // Service de santé au travail : des attestations de visite dans les coffres-forts prouvent l'adhésion
+    if (!done.medecine) {
+      const med = q.get("SELECT MAX(uploaded_at) AS d FROM documents WHERE company_id = ? AND kind = 'medecine'", companyId)?.d;
+      if (med) done.medecine = { date: String(med).slice(0, 10), note: 'adhésion prouvée par les attestations de visite médicale des coffres-forts', auto: true };
+    }
+    const cse = cseThreshold(q.all('SELECT * FROM employees WHERE company_id = ?', companyId), today());
+    return { headcount: n, cse, items: O.calendar({ headcount: n, done, today: today(), cse, entretiens: { overdue: pick('en_retard'), soon: pick('bientot') } }) };
   }
   app.get('/api/obligations', auth, role('admin'), (req, res) => res.json(calendarOf(req.user.company_id)));
   app.put('/api/obligations/:key', auth, role('admin'), (req, res) => {
@@ -80,7 +87,28 @@ function register(app, ctx) {
     res.json({ ok: true });
   });
 
-  return { calendarOf, gridOf, unitOf };
+  // ---------- Seuil du CSE : notification aux administrateurs (une fois par étape) ----------
+  db.exec('CREATE TABLE IF NOT EXISTS obligation_notices (company_id INTEGER NOT NULL, key TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT (datetime(\'now\')), PRIMARY KEY (company_id, key))');
+  const once = (cid, k) => q.run('INSERT OR IGNORE INTO obligation_notices (company_id, key) VALUES (?, ?)', cid, k).changes > 0;
+  function cseNotices() {
+    const sent = [];
+    for (const c of q.all('SELECT id FROM companies')) {
+      const cal = calendarOf(c.id), t = cal.cse, item = cal.items.find((x) => x.key === 'cse');
+      if (!t || !t.streak || item?.last) continue;
+      const fr = (m) => m.split('-').reverse().join('/');
+      if (t.reached && once(c.id, `cse_reached_${t.since}`)) {
+        push?.toRh?.(c.id, null, { title: 'Élections du CSE obligatoires', body: `Effectif de 11 salariés atteint pendant 12 mois consécutifs (depuis ${fr(t.since)}) : organisez les élections ou établissez un procès-verbal de carence.`, url: '/#/obligations', tag: 'obligations' });
+        sent.push({ company_id: c.id, kind: 'reached' });
+      } else if (!t.reached && once(c.id, `cse_watch_${t.since}`)) {
+        push?.toRh?.(c.id, null, { title: 'Effectif de 11 salariés atteint', body: `Depuis ${fr(t.since)}. S'il reste à 11 ou plus pendant 12 mois consécutifs, les élections du CSE deviendront obligatoires (encore ${t.missing} mois).`, url: '/#/obligations', tag: 'obligations' });
+        sent.push({ company_id: c.id, kind: 'watch' });
+      }
+    }
+    return sent;
+  }
+  if (!noTimer) { setTimeout(() => { try { cseNotices(); } catch { /* */ } }, 30000).unref(); const t = setInterval(() => { try { cseNotices(); } catch { /* */ } }, 12 * 3600000); t.unref(); }
+
+  return { calendarOf, gridOf, unitOf, cseNotices };
 }
 
 module.exports = { register };
