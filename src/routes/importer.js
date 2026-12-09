@@ -1530,7 +1530,7 @@ function register(app, ctx) {
       const conv = q.get("SELECT 1 FROM doc_contract_reads WHERE employee_id = ? AND ctype = 'STAGE'", e.id)
         || q.all('SELECT title FROM documents WHERE employee_id = ?', e.id).some((d) => /convention de stage|\bconvention stage\b/.test(key(d.title)));
       if (!conv && !isIntern({ ...e, contract_type: null })) continue;
-      q.run("UPDATE employees SET contract_type = 'STAGE' WHERE id = ?", e.id); n++;
+      q.run("UPDATE employees SET contract_type = 'STAGE', no_pro_contact = CASE WHEN COALESCE(phone_pro, '') = '' AND COALESCE(email_pro, '') = '' THEN 1 ELSE no_pro_contact END WHERE id = ?", e.id); n++;
     }
     if (n) console.log(`[stagiaires] ${n} fiche(s) passée(s) en contrat « Stage »`);
     return n;

@@ -5259,13 +5259,13 @@ async function namesPanel(box) {
 async function coordGrid(box, emps) {
   const list = emps.filter((e) => e.active).sort((a, b) => a.last_name.localeCompare(b.last_name));
   box.innerHTML = `<div class="card"><h2>Coordonnées professionnelles</h2><p class="small muted">Ce sont les coordonnées affichées dans l'annuaire. Tabulation pour passer à la case suivante. Chaque salarié peut aussi compléter les siennes depuis son espace.</p>
-    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Téléphone pro</th><th>E-mail pro</th></tr></thead><tbody>
-    ${list.map((e) => `<tr><td>${pn(e)}</td><td><input data-cp="${e.id}" value="${esc(/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '')}" inputmode="tel" placeholder="0262…"></td><td><input data-ce="${e.id}" type="email" value="${esc(e.email_pro || '')}" placeholder="prenom.nom@…"></td></tr>`).join('')}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Téléphone pro</th><th>E-mail pro</th><th title="Pas de téléphone ni d'e-mail professionnels (stagiaire…)">Aucune</th></tr></thead><tbody>
+    ${list.map((e) => `<tr><td>${pn(e)}</td><td><input data-cp="${e.id}" value="${esc(/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '')}" inputmode="tel" placeholder="0262…"></td><td><input data-ce="${e.id}" type="email" value="${esc(e.email_pro || '')}" placeholder="prenom.nom@…"></td><td style="text-align:center"><input type="checkbox" data-cn="${e.id}" ${e.no_pro_contact ? 'checked' : ''} style="width:auto"></td></tr>`).join('')}</tbody></table></div>
     <div class="row"><button type="button" id="cgsave">Enregistrer</button><button type="button" class="ghost" id="cgx">Fermer</button></div></div>`;
   box.querySelector('#cgx').addEventListener('click', () => { box.innerHTML = ''; });
   box.querySelector('#cgsave').addEventListener('click', async () => {
-    const rows = list.map((e) => ({ id: e.id, phone_pro: box.querySelector(`[data-cp="${e.id}"]`).value.trim(), email_pro: box.querySelector(`[data-ce="${e.id}"]`).value.trim() }))
-      .filter((r) => { const e = list.find((x) => x.id === r.id); return r.phone_pro !== (/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '') || r.email_pro !== (e.email_pro || ''); });
+    const rows = list.map((e) => ({ id: e.id, phone_pro: box.querySelector(`[data-cp="${e.id}"]`).value.trim(), email_pro: box.querySelector(`[data-ce="${e.id}"]`).value.trim(), no_pro: box.querySelector(`[data-cn="${e.id}"]`).checked }))
+      .filter((r) => { const e = list.find((x) => x.id === r.id); return r.phone_pro !== (/\d{6}/.test((e.phone_pro || '').replace(/\s/g, '')) ? e.phone_pro : '') || r.email_pro !== (e.email_pro || '') || r.no_pro !== !!e.no_pro_contact; });
     try { const r = await api('POST', '/api/employees/coordonnees', { rows }); toast(`${r.updated} fiche(s) mise(s) à jour`); DIR = null; box.innerHTML = ''; } catch (e) { toast(e.message); }
   });
 }
@@ -5473,7 +5473,7 @@ async function viewEmployees(v) {
         <tr><th>Nom</th><th>Poste</th><th>Coordonnées pro</th><th>Contrat</th><th class="conf-start">Espace salarié</th>${admin ? '<th>Coordonnées perso</th>' : ''}${admin ? '<th class="num">Brut mensuel</th><th class="num">Net estimé</th>' : ''}<th>Visite méd.</th><th>Mutuelle</th><th>Bulletin</th><th>IBAN</th></tr></thead>
       <tbody>${cur.map((e) => `<tr data-emp="${e.id}" data-name="${esc(`${e.first_name} ${e.last_name} ${e.job_title || ''} ${e.department || ''}`)}" data-type="${e.contract_type}" data-status="${acc(e)}">${nameCell(e)}
         <td>${esc(e.job_title || '')}${e.site_name ? `<small class="muted" style="display:block">${esc(e.site_name)}</small>` : ''}</td>
-        <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? '<span class="muted">—</span>' : ''}</td>
+        <td class="small">${e.phone_pro ? `<a href="tel:${esc(e.phone_pro.replace(/[^+0-9]/g, ''))}">${esc(e.phone_pro)}</a>` : ''}${e.email_pro ? `<a style="display:block" href="mailto:${esc(e.email_pro)}">${esc(e.email_pro)}</a>` : ''}${!e.phone_pro && !e.email_pro ? (e.no_pro_contact ? '<span class="muted small">pas de coordonnées pro</span>' : '<span class="muted">—</span>') : ''}</td>
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
@@ -5768,7 +5768,9 @@ function employeeForm(e, sites, emps = []) {
     <fieldset class="efs pro"><legend>Coordonnées professionnelles <small>visibles des collègues (annuaire, organigramme)</small></legend><div class="grid">
       <label>Téléphone professionnel<input name="phone_pro" value="${esc(x.phone_pro)}" data-allow-empty="1"></label>
       <label>E-mail professionnel<input type="email" name="email_pro" value="${esc(x.email_pro)}" data-allow-empty="1"></label>
-    </div></fieldset>
+    </div><div class="row small"><span>Coordonnées professionnelles :</span>
+      <label><input type="radio" name="no_pro_contact" value="0" ${x.no_pro_contact ? '' : 'checked'} style="width:auto"> Oui</label>
+      <label><input type="radio" name="no_pro_contact" value="1" ${x.no_pro_contact ? 'checked' : ''} style="width:auto"> Non, pas de téléphone ni d'e-mail pro <small class="muted">(stagiaire, poste sans outil : rien à compléter)</small></label></div></fieldset>
     <fieldset class="efs conf"><legend>Rémunération et banque <small>confidentiel : administrateur uniquement</small></legend><div class="grid">
       <label>Salaire de base brut mensuel (€) — gratification pour un stagiaire<input name="base_salary" inputmode="decimal" value="${x.base_salary_cents != null ? (x.base_salary_cents / 100).toFixed(2) : ''}" data-allow-empty="1" placeholder="ex. 2092,47"></label>
       <label>Date de naissance <small class="muted">(apprentis : salaire minimum calculé selon l'âge)</small><input type="date" name="birth_date" value="${esc(x.birth_date || '')}"></label>

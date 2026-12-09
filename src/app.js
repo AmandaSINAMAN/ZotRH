@@ -706,6 +706,8 @@ function createApp(db, opts = {}) {
     checkManager(req, e.manager_id, null), e.phone_pro || null, e.email_pro || null, 'all',
     e.cadre ? 1 : 0, e.pas_rate === '' || e.pas_rate == null ? null : Number(e.pas_rate), e.classification || null, e.base_salary_cents ?? null);
     setBirth(Number(r.lastInsertRowid), req.body.birth_date);
+    // Stagiaire : par défaut, pas de coordonnées professionnelles à compléter
+    if ([true, 1, '1', 'on', 'true'].includes(req.body.no_pro_contact) || (req.body.no_pro_contact === undefined && e.contract_type === 'STAGE' && !e.phone_pro && !e.email_pro)) q.run('UPDATE employees SET no_pro_contact = 1 WHERE id = ?', Number(r.lastInsertRowid));
     audit(req, 'employee.create', { id: Number(r.lastInsertRowid) });
     if (e.iban_enc) ibanChanged(req, Number(r.lastInsertRowid), null, decrypt(e.iban_enc));
     res.status(201).json(publicEmployee(ownEmployee(req, r.lastInsertRowid), true));
@@ -742,6 +744,7 @@ function createApp(db, opts = {}) {
       try { q.run("UPDATE employees SET dates_manual_at = datetime('now') WHERE id = ?", cur.id); } catch { /* colonne créée au démarrage */ }
     }
     if (req.body.hors_effectif !== undefined) q.run('UPDATE employees SET hors_effectif = ? WHERE id = ?', req.body.hors_effectif ? 1 : 0, cur.id);
+    if (req.body.no_pro_contact !== undefined) q.run('UPDATE employees SET no_pro_contact = ? WHERE id = ?', [true, 1, '1', 'on', 'true'].includes(req.body.no_pro_contact) ? 1 : 0, cur.id);
     setBirth(cur.id, req.body.birth_date);
     q.run('UPDATE employees SET cp_ref_start = ?, cp_ref_gross_cents = ?, cp_ref_days = ? WHERE id = ?', e.cp_ref_start || null, e.cp_ref_gross_cents ?? null,
       e.cp_ref_days === '' || e.cp_ref_days == null ? null : Number(e.cp_ref_days), cur.id);

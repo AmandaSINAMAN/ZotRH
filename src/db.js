@@ -801,6 +801,12 @@ function migrate(db) {
   add('employees', 'punch_site_override', 'TEXT'); // règle propre au salarié pour un autre site : 'own', 'validate', 'all'
   db.exec("UPDATE employees SET punch_site_override = 'all', punch_anysite = 0 WHERE punch_anysite = 1");
   add('punches', 'place_address', 'TEXT');
+  {
+    const fresh = !new Set(db.prepare('PRAGMA table_info(employees)').all().map((c) => c.name)).has('no_pro_contact');
+    add('employees', 'no_pro_contact', 'INTEGER NOT NULL DEFAULT 0'); // pas de téléphone ni d'e-mail professionnels (stagiaire, poste sans outil) : rien à compléter
+    // Stagiaires déjà enregistrés sans téléphone ni e-mail pro : « pas de coordonnées pro » coché d'office (une seule fois)
+    if (fresh) db.exec("UPDATE employees SET no_pro_contact = 1 WHERE contract_type = 'STAGE' AND COALESCE(phone_pro, '') = '' AND COALESCE(email_pro, '') = ''");
+  }
   add('punches', 'edited_from', 'TEXT'); // badgeage modifié par un responsable : type et heure d'origine (JSON), pour la traçabilité // adresse approximative d'un badgeage hors zone (lue une fois, au moment du badgeage)
   add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché
   // Matériel professionnel (dans le dossier de suivi) : référence, valeur, état, restitution, accusé du salarié

@@ -99,7 +99,7 @@ function register(app, ctx) {
       const phone = String(r.phone_pro || '').trim().slice(0, 30), mail = String(r.email_pro || '').trim().slice(0, 120);
       if (phone && !isPhone(phone)) throw bad(`Numéro invalide : « ${phone} »`);
       if (mail && !isMail(mail)) throw bad(`E-mail invalide : « ${mail} »`);
-      updated += q.run('UPDATE employees SET phone_pro = ?, email_pro = ? WHERE id = ? AND company_id = ?', phone || null, mail || null, Number(r.id), req.user.company_id).changes;
+      updated += q.run('UPDATE employees SET phone_pro = ?, email_pro = ?, no_pro_contact = ? WHERE id = ? AND company_id = ?', phone || null, mail || null, r.no_pro && !phone && !mail ? 1 : 0, Number(r.id), req.user.company_id).changes;
     }
     audit(req, 'employee.coordonnees', { updated });
     res.json({ updated });
