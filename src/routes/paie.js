@@ -258,17 +258,17 @@ function register(app, ctx) {
     } catch { /* barème indisponible : on garde le montant enregistré */ }
   }
   // Brut retrouvé à partir du net noté dans le suivi importé (net avant impôt, mois complet) : estimation à vérifier
-  app.post('/api/salaires/depuis-net', auth, role('admin'), async (req, res, next) => {
-    try {
-      const c = company(req.user.company_id);
+  /** Brut estimé depuis le net pour les salariés indiqués (de la société) : { done, skipped }. Partagé avec « Tout traiter ». */
+  async function grossFromNet(companyId, ids) {
+      const c = company(companyId);
       const period = R.localDate(clock()).slice(0, 7);
-      const ids = (Array.isArray(req.body?.employee_ids) ? req.body.employee_ids : [req.body?.employee_id]).map(Number).filter(Boolean);
       const done = [], skipped = [];
       const netOf = (t) => { const m = String(t || '').replace(/\u00a0|\s/g, '').match(/(\d+(?:[.,]\d{1,2})?)/); return m ? Number(m[1].replace(',', '.')) : NaN; };
       // Même net chez 3 salariés ou plus : la colonne lue n'est sans doute pas leur net (total, montant commun…)
       const freq = new Map(); for (const x of q.all('SELECT net_reference FROM employees WHERE company_id = ? AND active = 1', c.id)) { const v = netOf(x.net_reference); if (v > 0) freq.set(v, (freq.get(v) || 0) + 1); }
       for (const id of ids) {
-        const e = ownEmployee(req, id);
+        const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(id), c.id);
+        if (!e) throw new HttpError(404, 'Salarié introuvable');
         const net = netOf(e.net_reference);
         if (!(net >= 100 && net <= 20000)) { skipped.push({ employee_id: e.id, reason: 'pas de net lisible dans le suivi' }); continue; }
         if ((freq.get(net) || 0) >= 3) { skipped.push({ employee_id: e.id, reason: `même net (${net} €) chez ${freq.get(net)} salariés : à vérifier dans le suivi` }); continue; }
@@ -287,8 +287,15 @@ function register(app, ctx) {
         q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', cents, JSON.stringify({ how: 'net_suivi', net }), e.id);
         done.push({ employee_id: e.id, net, brut: cents / 100 });
       }
-      audit(req, 'salaires.depuis_net', { n: done.length });
-      res.json({ done, skipped });
+      return { done, skipped };
+  }
+  if (ctx.salHooks) ctx.salHooks.grossFromNet = grossFromNet;
+  app.post('/api/salaires/depuis-net', auth, role('admin'), async (req, res, next) => {
+    try {
+      const ids = (Array.isArray(req.body?.employee_ids) ? req.body.employee_ids : [req.body?.employee_id]).map(Number).filter(Boolean);
+      const r = await grossFromNet(req.user.company_id, ids);
+      audit(req, 'salaires.depuis_net', { n: r.done.length });
+      res.json(r);
     } catch (err) { next(err); }
   });
   app.get('/api/remunerations', auth, role('admin'), async (req, res, next) => {

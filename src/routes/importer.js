@@ -1677,6 +1677,40 @@ function register(app, ctx) {
   app.post('/api/employees/a-completer/rechercher', auth, role('admin'), async (req, res, next) => {
     try { const r = await searchMissing(req.user.company_id, req.user.id); audit(req, 'documents.recherche_manquants', { found: r.found.length, suggestions: r.suggestions.length }); res.json(r); } catch (err) { next(err); }
   });
+  /**
+   * « Tout traiter » : enchaîne en une fois ce que ZotRH peut faire seul sur la liste « Reste à faire » :
+   * 1. recherche des documents manquants partout, 2. brut estimé depuis le net, 3. (si demandé) demandes aux salariés.
+   * Ne confirme jamais un montant à la place de l'administrateur.
+   */
+  async function processAll(companyId, userId, { ask = true } = {}) {
+    const before = (await todoFiches(companyId)).total;
+    const search = await searchMissing(companyId, userId);
+    let todo = await todoFiches(companyId);
+    const estIds = todo.employees.filter((e) => e.items.some((i) => i.field === 'gross' && i.net_cents && ['none', 'scan', 'unread'].includes(i.reason))).map((e) => e.employee_id);
+    const estimated = estIds.length && ctx.salHooks?.grossFromNet ? await ctx.salHooks.grossFromNet(companyId, estIds) : { done: [], skipped: [] };
+    if (estimated.done.length) todo = await todoFiches(companyId);
+    let asked = 0; const who = new Set();
+    if (ask) {
+      for (const e of todo.employees) for (const i of e.items) if (i.askable && askEmployee(companyId, e.employee_id, i.field)) { asked++; who.add(e.employee_id); }
+      for (const id of who) ctx.push?.toEmployee?.(id, { title: 'Votre dossier à compléter', body: 'Le service RH vous demande quelques informations : ouvrez ZotRH, rubrique « À compléter ».', url: '/#/accueil', tag: 'dossier' });
+      if (asked) todo = await todoFiches(companyId);
+    }
+    const names = new Map(todo.employees.map((e) => [e.employee_id, e.employee]));
+    const nm = (id) => names.get(id) || empName(q.get('SELECT first_name, last_name FROM employees WHERE id = ?', id));
+    return {
+      before, after: todo.total, by_reason: todo.by_reason,
+      found: search.found, suggestions: search.suggestions,
+      estimated: { done: estimated.done.map((x) => ({ ...x, employee: nm(x.employee_id) })), skipped: estimated.skipped.map((x) => ({ ...x, employee: nm(x.employee_id) })) },
+      asked: { items: asked, employees: who.size },
+    };
+  }
+  app.post('/api/employees/a-completer/tout-traiter', auth, role('admin'), async (req, res, next) => {
+    try {
+      const r = await processAll(req.user.company_id, req.user.id, { ask: req.body?.ask !== false });
+      audit(req, 'employees.tout_traiter', { found: r.found.length, estimated: r.estimated.done.length, asked: r.asked.items });
+      res.json(r);
+    } catch (err) { next(err); }
+  });
   /** Décision de l'administrateur sur un document proposé : le ranger chez le salarié concerné. */
   app.post('/api/employees/a-completer/ranger', auth, role('admin'), async (req, res, next) => {
     try {

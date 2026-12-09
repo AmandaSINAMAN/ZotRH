@@ -49,3 +49,44 @@ test('salaires lus qui sont des nets : vidés, net gardé, brut estimable ; « t
   const r3 = (await call('GET', '/api/employees/a-completer')).data;
   assert.ok(!r3.employees.some((e) => e.items.some((i) => i.field === 'gross_check')));
 });
+
+test('« Tout traiter » : brut estimé depuis le net, demandes aux salariés, jamais de confirmation automatique', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-tt-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'DEMO Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08', contract_type: 'CDI' })).data;
+  const B = (await call('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2024-01-08', contract_type: 'CDI' })).data;
+  const C = (await call('POST', '/api/employees', { first_name: 'Rose', last_name: 'Essai', start_date: '2024-01-08', contract_type: 'CDI' })).data;
+  db.prepare("UPDATE employees SET net_reference = '1456,27' WHERE id = ?").run(A.id); // brut estimable
+  db.prepare("UPDATE employees SET base_salary_cents = 182004, base_salary_src = '{\"how\":\"lecture\"}', pay_ref = '{\"net_cents\":142110}' WHERE id = ?").run(B.id); // à confirmer
+  const r0 = (await call('GET', '/api/employees/a-completer')).data;
+  const askable0 = r0.employees.flatMap((e) => e.items.filter((i) => i.askable)).length;
+  assert.ok(askable0 > 0);
+  // Sans les demandes : seul le brut est estimé
+  const x1 = (await call('POST', '/api/employees/a-completer/tout-traiter', { ask: false })).data;
+  assert.deepEqual(x1.estimated.done.map((d) => d.employee_id), [A.id]);
+  assert.equal(x1.estimated.done[0].employee, 'Lina TESTA');
+  assert.equal(x1.asked.items, 0);
+  assert.equal(x1.after, x1.before - 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM employee_requests').get().n, 0);
+  // Avec les demandes : tout ce qui peut être demandé l'est, et sort du total
+  const x2 = (await call('POST', '/api/employees/a-completer/tout-traiter', {})).data;
+  assert.equal(x2.estimated.done.length, 0); // déjà fait : rien de recalculé
+  assert.equal(x2.asked.items, askable0);
+  assert.ok(x2.asked.employees >= 1);
+  assert.equal(x2.after, x2.before - askable0);
+  const r2 = (await call('GET', '/api/employees/a-completer')).data;
+  assert.ok(!r2.employees.some((e) => e.items.some((i) => i.askable)));
+  // Le salaire de Paul reste « à confirmer » : jamais validé à la place de l'administrateur
+  assert.ok(r2.employees.find((e) => e.employee_id === B.id).items.some((i) => i.field === 'gross_check' && i.reason === 'check'));
+  assert.ok(r2.employees.some((e) => e.employee_id === C.id));
+  // Réservé aux administrateurs
+  cookie = '';
+  assert.equal((await call('POST', '/api/employees/a-completer/tout-traiter', {})).status, 401);
+});
