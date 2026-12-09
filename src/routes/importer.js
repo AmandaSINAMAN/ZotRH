@@ -573,7 +573,9 @@ function register(app, ctx) {
     const notName = new Set(['SAS', 'SASU', 'SARL', 'EURL', 'SA', 'SCI', 'SCOP', 'ASSOCIATION', 'ASSO', 'REUNION', 'LA REUNION', 'DOM', 'FRANCE', 'GROUPE', 'SIEGE',
       ...String([co.name, co.legal_name, co.trade_name, co.city].filter(Boolean).join(' ')).split(/[^A-Za-zÀ-ÿ'-]+/).filter((w) => w.length >= 3).map((w) => norm(w).toUpperCase())]);
     const paths = new Map();
-    for (const l of q.all("SELECT document_id, path FROM import_log WHERE company_id = ? AND document_id IS NOT NULL AND path != ''", companyId)) paths.set(l.document_id, l.path);
+    // Numéro de document réutilisé après une suppression : la ligne du journal ne compte que si le nom du fichier est le même
+    for (const l of q.all(`SELECT l.document_id, l.path FROM import_log l JOIN documents d ON d.id = l.document_id AND d.original_name = l.filename
+      WHERE l.company_id = ? AND l.path != ''`, companyId)) paths.set(l.document_id, l.path);
     const out = [];
     for (const d of q.all('SELECT id, employee_id, title, original_name, kind FROM documents WHERE company_id = ? AND employee_id IS NOT NULL AND COALESCE(place_ok, 0) = 0', companyId)) {
       const owner = byId.get(d.employee_id); if (!owner) continue;
@@ -717,6 +719,15 @@ function register(app, ctx) {
     } catch { return undefined; } // panne réseau : on réessaiera plus tard
   }
   const isSigner = (e) => /g[eé]rant|directeu|dirigeant|pr[eé]sident|responsable l[eé]gal|fondat|co-?g[eé]rant/i.test(String(e.job_title || ''));
+  /** Dossiers du Drive qui regroupent des dossiers de salariés : archives, sites (« DISCIPLINA Nord », « Sud »…, noms des sites
+   *  de l'entreprise). Un fichier qui s'y trouve sans salarié reconnu est à attribuer, jamais rangé dans les documents de l'entreprise. */
+  function staffContainer(companyId, dirs) {
+    const sites = q.all('SELECT name FROM sites WHERE company_id = ?', companyId).flatMap((x) => key(x.name).split(/[^a-z0-9]+/)).filter((w) => w.length >= 3 && !GENERIC.has(w));
+    return dirs.some((d) => {
+      const w = key(d).split(/[^a-z0-9]+/).filter(Boolean);
+      return w.some((x) => /^archiv/.test(x) || ['nord', 'sud', 'est', 'ouest', 'centre', 'site', 'sites', 'agence', 'agences', 'antenne', 'antennes', 'anciens', 'ancien', 'sortis', 'partis'].includes(x) || sites.includes(x));
+    });
+  }
   /** Personne désignée par le contenu : nom et matricule d'un bulletin, nom écrit dans le texte, sinon lecture du scan par l'IA. */
   async function personInContent(companyId, emps0, buf, mime, text, { noAi = false } = {}) {
     // Le gérant ou un dirigeant signe la plupart des documents de l'entreprise (fiches de poste, livret, notes de
@@ -752,10 +763,20 @@ function register(app, ctx) {
         if (depth < 0 && opts.depth === undefined) depth = dirs.length - 1; // fichier rangé seul : pas de dossiers de classement repris
       }
       const coKey = key(q.get('SELECT name FROM companies WHERE id = ?', req.user.company_id)?.name || '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ')[0] || '';
-      for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) { if (genericDir(dirs[i], coKey)) continue; const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
+      // Dossier qui ressemble à une personne sans fiche (« Prénom NOM » dans « Archive ») : retenu pour la suite
+      let orphanDir = null;
+      for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) {
+        if (genericDir(dirs[i], coKey)) continue;
+        const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' '));
+        if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; break; }
+        if (!orphanDir && personDir([dirs[i]], coKey)) orphanDir = dirs[i];
+      }
+      // Ce document est dans le dossier de cette personne : un autre nom lu dans le fichier ou le texte (tuteur, responsable,
+      // signataire) ne le donne pas à quelqu'un d'autre, sauf si ce nom est celui du dossier (faute de frappe, nom d'usage)
+      const fitsOrphan = (f) => !orphanDir || !f || Boolean(matchEmployee([f.emp], orphanDir.replace(/[_\-.]+/g, ' ')));
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
-      if (!found && !opts.company_folder) found = matchEmployee(emps, clean);
-      if (!found && !opts.company_folder) { const g = gluedName(emps, clean); if (g) found = { emp: g, method: 'nom du fichier' }; }
+      if (!found && !opts.company_folder) { found = matchEmployee(emps, clean); if (!fitsOrphan(found)) found = null; }
+      if (!found && !opts.company_folder) { const g = gluedName(emps, clean); if (g && fitsOrphan({ emp: g })) found = { emp: g, method: 'nom du fichier' }; }
       // Document de l'entreprise (livret d'accueil, charte, règlement, plan de formation, DSN…) : rangé dans « Documents de l'entreprise »
       if (!found) {
         // Prudence : un document signé ou rangé dans le dossier d'une personne reste personnel (jamais exposé à tous)
@@ -774,6 +795,7 @@ function register(app, ctx) {
       if (!found && !opts.company_folder) {
         let t0 = ''; try { t0 = await textOf(buf, mime); } catch { t0 = ''; }
         found = await personInContent(req.user.company_id, emps, buf, mime, t0);
+        if (!fitsOrphan(found)) found = null;
         if (found) depth = dirs.length - 1;
       }
       if (!found) {
@@ -781,7 +803,7 @@ function register(app, ctx) {
         const g = personDir(dirs, coKey);
         // (jamais pour un dossier qui peut contenir des documents personnels : scans, vrac, bulletins, contrats, stages…)
         const personalDir = /bulletin|paie|salaire|salari|contrat|avenant|arret|scan|vrac|divers|personnel|dossier|\brh\b|stag|apprenti|recrut|candidat|medic|mutuelle|sortie|entree|embauche|telecharg|download|bureau|desktop/.test(key(`${dirs.join(' ')} ${filename}`));
-        if (!g && !opts.employee_id && dirs.length && !personalDir) {
+        if (!g && !opts.employee_id && dirs.length && !personalDir && !staffContainer(req.user.company_id, dirs)) {
           // Rien n'indique une personne (dossier « VEHICULES », « FICHES DE POSTE »…) : rangé dans les documents de
           // l'entreprise, dans le même dossier que dans le Drive, visible des administrateurs seulement
           let folder = dirs.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
@@ -875,6 +897,10 @@ function register(app, ctx) {
   }
   try { db.exec(`CREATE TABLE IF NOT EXISTS import_log (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, batch TEXT, filename TEXT, path TEXT, size INTEGER,
     result TEXT, reason TEXT, employee_id INTEGER, document_id INTEGER, created_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`); } catch { /* déjà présente */ }
+  // Numéro d'un document supprimé repris par un nouveau document : les anciennes lignes du journal sont « débranchées »
+  // (numéro passé en négatif) pour ne jamais relier le nouveau document au chemin d'un autre fichier
+  try { db.exec(`CREATE TRIGGER IF NOT EXISTS import_log_id_reuse AFTER INSERT ON documents BEGIN
+    UPDATE import_log SET document_id = -NEW.id WHERE document_id = NEW.id; END`); } catch { /* base en lecture */ }
   const logResult = (req, batch, r, size) => q.run('INSERT INTO import_log (company_id, batch, filename, path, size, result, reason, employee_id, document_id, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
     req.user.company_id, batch, String(r.filename || '').slice(0, 200), String(r.path || '').slice(0, 500), size || null,
     r.stored ? 'range' : r.duplicate ? 'doublon' : /non reconnu/.test(r.reason || '') ? 'a_rattacher' : /Format/.test(r.reason || '') ? 'refuse' : 'erreur', r.reason || null, r.employee_id || null, r.document_id || null, req.user.id);
@@ -1113,7 +1139,7 @@ function register(app, ctx) {
   function rehomeSignerDocs(companyId) {
     let n = 0;
     for (const e of q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter(isSigner)) {
-      for (const d of q.all(`SELECT d.*, (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id ORDER BY l.id DESC LIMIT 1) AS lpath
+      for (const d of q.all(`SELECT d.*, (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id AND l.filename = d.original_name ORDER BY l.id DESC LIMIT 1) AS lpath
           FROM documents d WHERE d.company_id = ? AND d.employee_id = ? AND d.imported = 1 AND d.kind <> 'bulletin' AND NOT (d.action = 'sign' AND d.action_done_at IS NOT NULL)`, companyId, e.id)) {
         if (!d.lpath) continue;
         const parts = String(d.lpath).split('/'), file = parts.pop();
@@ -1145,6 +1171,111 @@ function register(app, ctx) {
     }
     return n;
   }
+  /** Documents importés rangés chez une autre personne que celle du dossier du Drive (le document de « Rachelle » chez
+   *  « Loïc », souvent parce que le nom du tuteur ou du responsable était écrit dedans).
+   *  - Le dossier du Drive nomme un autre salarié qui a une fiche : le document y est remis tout seul.
+   *  - Le dossier nomme une personne sans fiche : proposé (créer sa fiche et y ranger ses documents, ou laisser).
+   *  Jamais touchés : bulletins (rangés d'après le nom écrit sur le bulletin), documents signés, choix faits à la main. */
+  function wrongPerson(companyId) {
+    const out = { moved: [], orphans: [] };
+    const co = q.get('SELECT name FROM companies WHERE id = ?', companyId)?.name || '';
+    const coKey = key(co).replace(/[^a-z0-9]+/g, ' ').trim().split(' ')[0] || '';
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter((e) => !bogus(e));
+    const byId = new Map(emps.map((e) => [e.id, e]));
+    const groups = new Map();
+    const rows = q.all(`SELECT d.id, d.employee_id, d.title, d.uploaded_at,
+        (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id AND l.filename = d.original_name ORDER BY l.id DESC LIMIT 1) AS lpath
+      FROM documents d WHERE d.company_id = ? AND d.imported = 1 AND d.kind <> 'bulletin' AND COALESCE(d.place_ok, 0) = 0
+        AND NOT (d.action = 'sign' AND d.action_done_at IS NOT NULL)`, companyId);
+    for (const d of rows) {
+      const owner = byId.get(d.employee_id);
+      if (!owner || !d.lpath) continue;
+      const dirs = String(d.lpath).split('/').slice(0, -1).filter((x) => !genericDir(x, coKey));
+      const clean = (x) => x.replace(/[_\-.]+/g, ' ');
+      if (dirs.some((x) => matchEmployee([owner], clean(x)))) continue; // dans un dossier à son nom : à sa place
+      const chosen = q.get(`SELECT 1 FROM audit_log WHERE company_id = ? AND action = 'import.fichier' AND json_extract(detail, '$.employee_id') = ?
+        AND json_extract(detail, '$.method') = 'choisi' AND ABS(julianday(at) - julianday(?)) * 86400 <= 120`, companyId, owner.id, d.uploaded_at);
+      if (chosen) continue; // salarié choisi à la main lors de l'import
+      let target = null, orphan = null;
+      for (let i = dirs.length - 1; i >= 0 && !target && !orphan; i--) {
+        const m = matchEmployee(emps, clean(dirs[i]));
+        if (m && m.emp.id !== owner.id && m.method === 'nom et prénom') target = m.emp;
+        else if (!m && personDir([dirs[i]], coKey)) orphan = dirs[i];
+      }
+      if (target) {
+        q.run('UPDATE documents SET employee_id = ? WHERE id = ?', target.id, d.id);
+        out.moved.push({ id: d.id, title: d.title, from: empName(owner), to: empName(target), folder: dirs[dirs.length - 1] });
+      } else if (orphan) {
+        const g = groups.get(orphan) || { folder: orphan, ...splitName(orphan.replace(/[_.]+/g, ' ').trim()), docs: [] };
+        g.docs.push({ id: d.id, title: d.title, employee: empName(owner), employee_id: owner.id });
+        groups.set(orphan, g);
+      }
+    }
+    out.orphans = [...groups.values()].map((g) => ({ folder: g.folder, first: g.first_name, last: g.last_name, docs: g.docs }));
+    if (out.moved.length) console.log(`[rangement] société ${companyId} : ${out.moved.length} document(s) remis dans le dossier de la personne nommée dans le Drive`);
+    return out;
+  }
+  /** Document des « Documents de l'entreprise » remis dans le coffre-fort d'un salarié (type et mois relus). */
+  async function companyDocToEmployee(companyId, d, emp, userId = null) {
+    const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
+    const mime = d.ext === 'pdf' ? 'application/pdf' : d.ext === 'jpg' ? 'image/jpeg' : d.ext === 'png' ? 'image/png' : 'application/octet-stream';
+    let text = ''; if (mime === 'application/pdf') { try { text = await textOf(buf, mime); } catch { text = ''; } }
+    const label = d.title.replace(/[_\-.]+/g, ' ');
+    const kind = kindOfName(label) || TEXT_WORDS.find(([, re]) => re.test(key(text.slice(0, 800))))?.[0] || 'autre';
+    const period = (kind === 'bulletin' && text ? findPeriod(text) : null) || periodInName(label) || (kind === 'bulletin' && text ? periodInText(text) : null);
+    const dup = q.get('SELECT id FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, d.sha256);
+    let docId = dup?.id;
+    if (!dup) {
+      docId = storeDocument({ user: { company_id: companyId, id: userId, employee_id: null } }, emp.id, kind, period, kind === 'bulletin' && period ? paieTitle(period) : d.title, buf, { notify: false });
+      q.run('UPDATE documents SET mime = ?, original_name = ?, imported = 1 WHERE id = ?', mime, `${d.title}.${d.ext}`.slice(0, 250), docId);
+    }
+    fs.rmSync(vaultPath(d.storage_key), { force: true });
+    q.run('DELETE FROM company_docs WHERE id = ?', d.id);
+    return docId;
+  }
+  /** Documents de salariés (dossiers « Archive », « DISCIPLINA Nord »…) rangés par erreur dans les documents de l'entreprise :
+   *  remis chez le salarié nommé par le dossier ou le nom du fichier ; sinon proposés (créer la fiche, choisir le salarié). */
+  async function staffDocsBack(companyId) {
+    const out = { moved: [], left: [] };
+    const co = q.get('SELECT name FROM companies WHERE id = ?', companyId)?.name || '';
+    const coKey = key(co).replace(/[^a-z0-9]+/g, ' ').trim().split(' ')[0] || '';
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter((e) => !bogus(e));
+    const drive = new Set(q.all("SELECT filename FROM import_log WHERE company_id = ? AND result = 'range' AND document_id IS NULL AND reason LIKE '%(comme dans le Drive)%'", companyId)
+      .map((l) => String(l.filename).normalize('NFC').replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 160)));
+    for (const d of q.all('SELECT * FROM company_docs WHERE company_id = ?', companyId)) {
+      if (d.uploaded_by != null && !drive.has(d.title)) continue;
+      const dirs = d.folder.replace(/^Direction \(confidentiel\)\//, '').split('/');
+      if (!staffContainer(companyId, dirs)) continue;
+      let emp = null;
+      for (let i = dirs.length - 1; i >= 0 && !emp; i--) { if (genericDir(dirs[i], coKey)) continue; const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m && m.method === 'nom et prénom') emp = m.emp; }
+      if (!emp) { const m = matchEmployee(emps, d.title.replace(/[_\-.]+/g, ' ')); if (m && m.method === 'nom et prénom') emp = m.emp; }
+      if (emp) {
+        try { const id = await companyDocToEmployee(companyId, d, emp); out.moved.push({ id, title: d.title, employee: empName(emp) }); } catch { /* fichier illisible */ }
+      } else {
+        const pd = personDir(dirs, coKey);
+        out.left.push({ id: d.id, title: d.title, folder: d.folder, first: pd?.first_name || null, last: pd?.last_name || null });
+      }
+    }
+    return out;
+  }
+  app.post('/api/docs-entreprise/vers-salarie', auth, role('admin'), async (req, res, next) => {
+    try {
+      const b = req.body || {}, c = req.user.company_id;
+      const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Boolean).slice(0, 500);
+      if (!ids.length) throw bad('Aucun document');
+      let emp = b.employee_id ? q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', Number(b.employee_id), c) : null;
+      if (!emp && b.first_name && b.last_name) {
+        const first = capFirst(String(b.first_name).trim().slice(0, 60)), last = String(b.last_name).trim().slice(0, 60).toUpperCase();
+        emp = q.all('SELECT * FROM employees WHERE company_id = ?', c).find((x) => norm(`${x.first_name} ${x.last_name}`) === norm(`${first} ${last}`));
+        if (!emp) emp = q.get('SELECT * FROM employees WHERE id = ?', createFiche(req, { first_name: first, last_name: last, statut: 'ancien' }).id);
+      }
+      if (!emp) throw bad('Choisissez le salarié');
+      let n = 0;
+      for (const id of ids) { const d = q.get('SELECT * FROM company_docs WHERE id = ? AND company_id = ?', id, c); if (d) { await companyDocToEmployee(c, d, emp, req.user.id); n++; } }
+      audit(req, 'docs_entreprise.vers_salarie', { employee_id: emp.id, n });
+      res.json({ employee_id: emp.id, moved: n });
+    } catch (err) { next(err); }
+  });
   /** Type des documents importés recalculé d'après le nom du fichier (avant : le nom du dossier passait en premier). */
   function retypeFromNames(companyId) {
     let n = 0;
@@ -2624,7 +2755,10 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
     const fin = await fixFinContrat(companyId); restoreOriginalNames(companyId);
     let signer = 0, retyped = 0;
-    let secured = 0;
+    let secured = 0, wrong = { moved: [], orphans: [] };
+    try { wrong = wrongPerson(companyId); } catch (e) { console.error('Rangement :', e.message); }
+    let back = { moved: [], left: [] };
+    try { back = await staffDocsBack(companyId); } catch (e) { console.error('Rangement :', e.message); }
     try { signer = rehomeSignerDocs(companyId); retyped = retypeFromNames(companyId); secured = secureCompanyFallback(companyId); } catch (e) { console.error('Réparation :', e.message); }
     const ren0 = await renameBulletins(companyId);
     let dep = { done: [], suggested: [], back: [] };
@@ -2647,7 +2781,8 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
           AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = l.document_id)
           AND NOT EXISTS (SELECT 1 FROM import_log l2 JOIN documents d2 ON d2.id = l2.document_id WHERE l2.company_id = l.company_id AND l2.filename = l.filename AND l2.result = 'range')
           AND NOT EXISTS (SELECT 1 FROM documents d3 WHERE d3.company_id = l.company_id AND d3.original_name = l.filename)
-          AND NOT EXISTS (SELECT 1 FROM document_trash t WHERE t.company_id = l.company_id AND t.document_id = l.document_id)
+          AND NOT EXISTS (SELECT 1 FROM document_trash t WHERE t.company_id = l.company_id AND t.document_id = ABS(l.document_id))
+          AND NOT EXISTS (SELECT 1 FROM company_docs c WHERE c.company_id = l.company_id AND (c.title || '.' || c.ext) = l.filename)
           GROUP BY l.filename ORDER BY l.id DESC LIMIT 500`, companyId).filter((l) => !dismissed.has(l.filename));
       // Fichiers jamais rangés (salarié non reconnu, refusé, erreur), quel que soit leur type
       never = q.all(`SELECT l.filename, l.path, l.reason, l.created_at FROM import_log l WHERE l.company_id = ? AND l.id IN (SELECT MAX(id) FROM import_log WHERE company_id = ? GROUP BY filename, path)
@@ -2660,19 +2795,21 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, secured, departures: dep.done.length, back: dep.back.length },
-      departures: dep.done, departures_back: dep.back,
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, secured, wrong_person: wrong.moved.length, staff_back: back.moved.length, departures: dep.done.length, back: dep.back.length },
+      departures: dep.done, departures_back: dep.back, wrong_person: wrong.moved.slice(0, 200),
       medical_to_check: dpae.medical_cleared,
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee, candidates: p.issues.find((i) => i.type === 'homonyme').candidates || [] })),
         duplicates: chk.duplicates, missing: chk.missing, starts: chk.starts, entry_check: chk.entry_check, hidden, lost, never, dismissed: dismissed.size,
         no_month: ren.missing,
         departures: dep.suggested,
+        other_person: wrong.orphans,
+        staff_in_company: back.left,
         no_matricule: q.all("SELECT first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND contract_type <> 'STAGE' AND (matricule IS NULL OR matricule = '') ORDER BY last_name", companyId).map(empName),
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = secured + dep.done.length + signer + retyped + fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
+    const total = back.moved.length + wrong.moved.length + secured + dep.done.length + signer + retyped + fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
