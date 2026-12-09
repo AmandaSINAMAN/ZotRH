@@ -5499,6 +5499,8 @@ async function todoPanel(box, emps, sites) {
   const b = r.by_reason;
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
     ${r.vault_docs === 0 ? `<div class="alert info" style="display:block"><strong>Votre coffre-fort est vide.</strong> Cette liste ne compte pas des documents : ce sont les informations qui manquent sur les fiches de vos salariés en poste (visite médicale, mutuelle, IBAN, salaire…). Elle se videra au fur et à mesure : quand vous réimporterez vos dossiers (« Importer des dossiers »), ZotRH remplira lui-même ce qu'il trouve, et quand les salariés compléteront leur espace.</div>` : ''}
+    ${r.total ? `<div class="alert info" style="display:block;margin:8px 0" id="tdallbox"><p style="margin:0 0 6px"><button type="button" id="tdall">Tout traiter d'un coup</button> <span class="small">ZotRH fait seul, à la suite, tout ce qui peut l'être : il cherche les documents manquants partout, estime les bruts à partir du net${askList.length ? ', puis demande aux salariés ce qui manque encore' : ''}. Il ne confirme jamais un montant à votre place.</span></p>
+      ${askList.length ? `<label class="small"><input type="checkbox" id="tdallask" checked style="width:auto"> Envoyer aussi les demandes aux salariés (chacun reçoit une notification)</label>` : ''}<div id="tdallres"></div></div>` : ''}
     ${r.total ? `<p class="small muted">${r.vault_docs === 0 ? 'Informations manquantes sur les fiches :' : 'ZotRH a d\'abord relu tous les documents des coffres-forts et rempli ce qu\'il a pu. Voici ce qu\'il ne peut pas faire seul, et pourquoi :'}</p>
     <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Le détail est dans le tableau ci-dessous : demandez-la au salarié (visite médicale, mutuelle, coordonnées), importez le document, ou saisissez l'information. « Rechercher partout » vérifie d'abord qu'il n'est pas rangé ailleurs.</li>` : ''}
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan. Activez la lecture par l'IA ci-dessous : ils seront lus et rangés automatiquement, au fur et à mesure.</li>` : ''}
@@ -5554,6 +5556,29 @@ async function todoPanel(box, emps, sites) {
   $('#tdnets')?.addEventListener('click', async () => {
     try { const r = await api('POST', '/api/salaires/ecarter-nets', {}); toast(r.dropped.length ? `${r.dropped.length} montant(s) qui étaient le net ont été retirés` : 'Aucun montant identique au net trouvé : comparez avec « Contrôler les salaires un par un »'); } catch (e) { toast(e.message); }
     todoPanel(box, emps, sites);
+  });
+  $('#tdall')?.addEventListener('click', async (ev) => {
+    const btn = ev.target, withAsk = $('#tdallask') ? $('#tdallask').checked : false;
+    if (!confirm(`Tout traiter d'un coup ? ZotRH va chercher les documents manquants, estimer les bruts à partir du net${withAsk ? ' et envoyer les demandes aux salariés' : ''}. Les dates de visite déjà saisies dans la liste seront aussi enregistrées.`)) return;
+    btn.disabled = true; btn.textContent = 'Traitement en cours… (jusqu\'à une minute)';
+    let med = 0;
+    for (const x of [...box.querySelectorAll('[data-tdmed]')].filter((y) => y.value)) { try { await api('PUT', `/api/employees/${x.dataset.tdmed}`, { medical_visit_date: x.value }); med++; } catch { /* ligne laissée dans la liste */ } }
+    let msg;
+    try {
+      const x = await api('POST', '/api/employees/a-completer/tout-traiter', { ask: withAsk });
+      const li = (a, f) => a.map((y) => `<li>${f(y)}</li>`).join('');
+      const left = x.by_reason || {};
+      msg = `<div class="alert ${x.estimated.skipped.length || x.suggestions.length ? 'medium' : 'info'}" style="display:block;margin:8px 0"><strong>C'est fait : ${x.before - x.after > 0 ? `${x.before - x.after} tâche(s) en moins` : 'aucune tâche de moins'}</strong> (il en reste ${x.after}).
+        <ul>${med ? `<li>${med} date(s) de visite enregistrée(s)</li>` : ''}
+          <li>Documents retrouvés et rangés : ${x.found.length}</li>
+          <li>Bruts estimés à partir du net : ${x.estimated.done.length}${x.estimated.done.length ? ' (dans « Bruts estimés à partir du net », en bas)' : ''}</li>
+          ${withAsk ? `<li>Demandes envoyées : ${x.asked.items} à ${x.asked.employees} salarié(s)</li>` : ''}</ul>
+        ${x.suggestions.length ? `<p><strong>À décider (${x.suggestions.length})</strong> : documents qui portent deux noms, voir « Rechercher partout ».</p>` : ''}
+        ${x.estimated.skipped.length ? `<p><strong>Bruts impossibles à estimer (${x.estimated.skipped.length})</strong> :</p><ul>${li(x.estimated.skipped, (y) => `${esc(y.employee)} : ${esc(y.reason)}`)}</ul>` : ''}
+        ${x.after ? `<p class="small">Ce qui reste demande votre regard : ${[left.check && `${left.check} montant(s) à confirmer avec un bulletin`, left.scan && `${left.scan} scan(s) à lire`, left.unread && `${left.unread} document(s) à vérifier`, left.none && `${left.none} information(s) à saisir ou à demander`].filter(Boolean).join(', ')}.</p>` : ''}</div>`;
+    } catch (e) { msg = `<div class="alert high" style="display:block;margin:8px 0">Traitement impossible : ${esc(e.message)}</div>`; }
+    await todoPanel(box, emps, sites);
+    const out = $('#tdallres') || box.querySelector('.card'); if (out) out.insertAdjacentHTML('beforeend', msg);
   });
   $('#tdaskall')?.addEventListener('click', () => { if (confirm(`Demander ces ${askList.length} information(s) aux salariés concernés ? Chacun les verra sur son accueil (« À compléter ») et recevra une notification.`)) ask(askList); });
   $('#tdsearch')?.addEventListener('click', async (ev) => {
