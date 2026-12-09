@@ -2628,14 +2628,15 @@ function orgEtab(all, layout, edit) {
   const fmt = (x) => String(x || '').replace(/(\d{3})(\d{3})(\d{3})(\d{5})/, '$1 $2 $3 $4');
   const sites = [...layout.sites.filter((s) => nodes.some((n) => n.site_id === s.id)), ...(nodes.some((n) => !n.site_id) ? [{ id: null, name: 'Sans site', siret: null }] : [])];
   const mgr = (n) => all.find((x) => x.id === n.manager_id);
-  const card = (n) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
-    <span><strong>${pn(n)}</strong><small>${esc(n.job_title || '')}${n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${pn(mgr(n))}</small>` : ''}</span></div>`;
-  return (top.length ? `<section class="oe-site"><h3>Direction</h3><div class="oe-row">${top.map((n) => card(n)).join('')}</div></section>` : '') + sites.map((st) => {
+  // Le service est déjà le titre de la colonne : il n'est rappelé que sur les cartes de la direction
+  const card = (n, dep) => `<div class="oe-card ol-${n.org_level}" data-oid="${n.id}" ${edit ? 'role="button" tabindex="0"' : ''}>${avatar(`${n.first_name} ${n.last_name}`, null, n.id)}
+    <span><strong>${pn(n)}</strong><small>${esc(n.job_title || '')}${dep === true && n.department ? ` · ${esc(n.department)}` : ''}</small>${mgr(n) ? `<small class="muted">↳ ${pn(mgr(n))}</small>` : ''}</span></div>`;
+  return (top.length ? `<section class="oe-site"><h3>Direction</h3><div class="oe-row">${top.map((n) => card(n, true)).join('')}</div></section>` : '') + sites.map((st) => {
     const here = nodes.filter((n) => (n.site_id || null) === st.id);
     return `<section class="oe-site"><h3>${ICO.pin} ${esc(st.name)} <small class="muted">${here.length} personne(s)${st.siret ? ` · SIRET ${esc(fmt(st.siret))}` : ''}</small></h3>
       ${(() => { const dir = here.filter((n) => n.org_level === 'direction'); const rest = here.filter((n) => n.org_level !== 'direction');
         const svcs = [...new Set(rest.map((n) => n.department || 'Autres'))].sort((a, b) => (a === 'Autres') - (b === 'Autres') || a.localeCompare(b, 'fr'));
-        return `${dir.length ? `<div class="oe-level"><div class="oe-lab">Direction</div><div class="oe-row">${dir.map(card).join('')}</div></div>` : ''}
+        return `${dir.length ? `<div class="oe-level"><div class="oe-lab">Direction</div><div class="oe-row">${dir.map((n) => card(n, true)).join('')}</div></div>` : ''}
         <div class="oe-svcs">${svcs.map((sv) => `<div class="oe-svc"><h4>${esc(sv)}</h4><div class="oe-row">${rest.filter((n) => (n.department || 'Autres') === sv).sort((a, b) => LV_ORDER[a.org_level] - LV_ORDER[b.org_level] || a.last_name.localeCompare(b.last_name, 'fr')).map(card).join('')}</div></div>`).join('')}</div>`; })()}</section>`;
   }).join('') || '<p class="muted">Aucun salarié</p>';
 }
