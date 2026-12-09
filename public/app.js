@@ -157,7 +157,7 @@ const ROUTES = {
   '#/simulateur': { group: 'Recruter et former', label: "Simulateur d'embauche", section: 'RH', roles: ['admin'], view: viewSimulateur },
   '#/virements': { label: 'Virements', section: 'Paie', roles: ['admin'], view: viewPayroll },
   '#/guide': { label: "Guide d'utilisation", section: 'Accueil', roles: ['admin', 'manager', 'employee'], view: viewGuide, nav: false },
-  '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewApprendre },
+  '#/apprendre': { label: 'Apprendre', section: 'Équipe', roles: ['admin', 'manager'], view: viewApprendre },
   '#/groupe': { label: 'Groupe et gérant', section: 'Paramètres', roles: ['admin', 'manager', 'employee'], view: viewGroupe, show: () => ME.group_viewer || ME.companies.some((c) => c.role === 'admin') },
   '#/appli': { label: 'Application et notifications', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewAppli },
   '#/securite': { label: 'Sécurité de mon compte', section: (r) => (r === 'employee' ? 'Mon espace' : 'Paramètres'), roles: ['admin', 'manager', 'employee'], view: viewSecurite },
@@ -7867,7 +7867,7 @@ const GUIDE = {
       ['Mes documents et mon dossier', [['#/coffre', 'Coffre-fort', 'Bulletins de paie, contrats, attestations : à consulter, télécharger, signer en ligne.'], ['#/documents-entreprise', "Documents de l'entreprise", 'Règlement intérieur, document unique, notes de service et autres documents mis à disposition.'], ['#/mes-coordonnees', 'Mes coordonnées', 'Adresse, téléphone, contact d\'urgence, choix bulletin papier ou numérique.'], ['#/mes-entretiens', 'Mes entretiens individuels', 'Préparer votre entretien (annuel, professionnel, de suivi), relire et signer le compte rendu.'], ['#/mutuelle', 'Ma mutuelle', 'Garanties, adhésion ou dispense, attestation.']]],
       ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signer un document en ligne : lecture, mention « Lu et approuvé », date et mot de passe, avec une preuve.'], ['#/securite', 'Sécurité de mon compte', 'Appareils connectés, dernières connexions, changement de mot de passe.']]],
       ['Bien-être', [['#/bien-etre', 'Bien-être', 'Dire anonymement comment vous allez cette semaine ; contacts d\'écoute et numéros d\'urgence.']]],
-      ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Discussions, annonces, événements, annuaire, actualités et affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Qui fait quoi dans l\'entreprise.'], ['#/apprendre', 'Apprendre', 'Dictionnaire des mots de la paie et des RH, mini-formations.']]],
+      ['Vie de l\'équipe', [['#/equipe', 'Communauté', 'Discussions, annonces, événements, annuaire, actualités et affichage obligatoire.'], ['#/organigramme', 'Organigramme', 'Qui fait quoi dans l\'entreprise.']]],
     ],
   },
   gerant: {
@@ -7925,7 +7925,6 @@ const CATALOGUE = {
   'salarie:#/bien-etre': { d: ['Une question par semaine : comment allez-vous ?', 'Réponse anonyme, résultats d\'équipe affichés à partir de 5 réponses', 'Personne de confiance et numéros d\'écoute et d\'urgence'], g: ['Vous pouvez dire comment vous allez sans être identifié', 'L\'entreprise repère un malaise collectif plus tôt', 'Les contacts d\'aide sont toujours à portée de main'] },
   'salarie:#/equipe': { d: ['Annonces et événements de l\'entreprise, avec inscription', 'Discussions d\'équipe et annuaire', 'Actualités et affichage obligatoire consultables à tout moment'], g: ['Toute l\'équipe reçoit la même information, au même moment', 'Les salariés sur le terrain ne sont plus oubliés', 'Les affichages obligatoires sont accessibles même hors des locaux'] },
   'salarie:#/organigramme': { d: ['Structure de l\'entreprise, services et responsables', 'Recherche d\'une personne', 'Coordonnées professionnelles quand elles sont partagées'], g: ['Vous savez à qui vous adresser', 'Les nouveaux arrivants trouvent leurs repères plus vite', 'Une vue toujours à jour'] },
-  'salarie:#/apprendre': { d: ['Dictionnaire des mots de la paie et des RH', 'Mini-formations courtes', 'Explications en mots simples'], g: ['Vous comprenez votre bulletin ligne par ligne', 'Vous connaissez mieux vos droits', 'Moins de questions sans réponse'] },
   // ---------- Gérant ----------
   'gerant:#/groupe': { d: ['Chaque société du groupe et ses établissements (SIRET)', 'Effectif par établissement, entrées et fins de contrat à venir', 'Visites médicales à prévoir et administrateurs de chaque société'], g: ['Une vue d\'ensemble du groupe en un écran', 'Vous repérez ce qui demande une décision', 'Sans risque de modifier les données par erreur : lecture seule'] },
   'gerant:#/equipe': { d: ['Annonces, événements et actualités de l\'entreprise', 'Affichage obligatoire', 'Vie de l\'équipe au quotidien'], g: ['Vous suivez le climat de l\'entreprise', 'Vous voyez ce qui est communiqué aux salariés', 'Un seul endroit pour l\'information interne'] },

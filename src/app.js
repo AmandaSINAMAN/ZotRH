@@ -1145,6 +1145,9 @@ function createApp(db, opts = {}) {
     const vals = new Set(q.all("SELECT ref FROM time_validations WHERE employee_id = ? AND scope = 'day' AND ref BETWEEN ? AND ?", employeeId, from, to).map((v) => v.ref));
     const wk = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
     const plannedWeeks = new Set(shifts.map((x) => wk(x.date)));
+    // Temps badgé à l'intérieur des créneaux prévus (le reste est hors planning : compté seulement avec un accord)
+    const TP = require('./lib/timepolicy');
+    const ivs = pairPunches(punchesBetween(employeeId, from, to)).intervals;
     const out = {};
     for (let d = from; d <= to; d = R.addDays(d, 1)) {
       if (vals.has(d) || !plannedWeeks.has(wk(d))) continue;
@@ -1156,7 +1159,14 @@ function createApp(db, opts = {}) {
       const lastEnd = sh.length ? Math.max(...sh.map((x) => toM(x.end_time))) : null;
       const extra = rq.reduce((sum, r) => sum + (['OVERRUN', 'EARLY_START'].includes(r.kind) ? r.minutes || 0 : 0)
         + (r.kind === 'EXTEND' && r.until_time && lastEnd != null ? Math.max(0, toM(r.until_time) - lastEnd) : 0), 0);
-      out[d] = planned + extra;
+      // Dans les créneaux : retard non rattrapé par un départ plus tard ; hors créneaux : seulement les minutes accordées
+      const win = sh.map((x) => [toM(x.start_time), toM(x.end_time) > toM(x.start_time) ? toM(x.end_time) : toM(x.end_time) + 1440]);
+      const inside = ivs.filter((i) => i.date === d).reduce((sum, i) => {
+        const a = TP.localMinutes(i.start); let b = a + i.minutes;
+        return sum + win.reduce((s2, [ws, we]) => s2 + Math.max(0, Math.min(b, we) - Math.max(a, ws)), 0);
+      }, 0);
+      const breaks = sh.reduce((sum, x) => sum + (x.break_minutes || 0), 0);
+      out[d] = Math.min(planned, Math.max(0, inside - breaks)) + extra;
     }
     return out;
   }

@@ -259,7 +259,16 @@ function register(app, ctx) {
       const rq = reqs.filter((r) => r.date === d);
       const anomaly = anomalies.some((a) => R.localDate(a.ts) === d);
       const todayStr = todayL;
-      const diff = d >= todayStr || absent ? null : actual - planned; // jour à venir, en cours ou d'absence : pas d'écart
+      // Journée d'aujourd'hui terminée (départ badgé, fin du planning passée) : traitée comme un jour passé
+      const nowMin = T.localMinutes(clock());
+      const lastEnd = sh.length ? Math.max(...sh.map((x) => T.toMin(x.end_time))) : 0;
+      const doneToday = d === todayStr && !liveMin && iv.length > 0 && nowMin >= lastEnd;
+      const past = d < todayStr || doneToday;
+      // Règle « hors planning compté seulement après accord » : l'écart se calcule sur le temps compté
+      const counted = caps[d] != null ? Math.min(actual, caps[d]) : actual;
+      const diff = !past || absent ? null : counted - planned; // jour à venir, en cours ou d'absence : pas d'écart
+      // Retard ou départ anticipé justifié et accepté : ce n'est plus un écart à traiter
+      const excused = rq.filter((r) => r.status === 'approved' && r.kind === 'LATE').reduce((s, r) => s + (r.minutes || 0), 0);
       const open = rq.filter((r) => r.status === 'to_justify' || r.status === 'pending' || r.status === 'refused');
       const weekend = [0, 6].includes(new Date(`${d}T12:00:00Z`).getUTCDay());
       let status = 'ok';
@@ -268,11 +277,11 @@ function register(app, ctx) {
       else if (open.some((r) => r.status === 'to_justify')) status = 'a_justifier';
       else if (vals.has(d)) status = 'valide';
       else if (d > todayStr) status = 'a_venir';
-      else if (d === todayStr) status = 'en_cours';
-      else if (Math.abs(diff ?? 0) > tol || anomaly || open.length) status = 'ecart';
+      else if (d === todayStr && !doneToday) status = 'en_cours';
+      else if (Math.abs((diff ?? 0) + (diff < 0 ? Math.min(excused, -diff) : 0)) > tol || anomaly || open.length) status = 'ecart';
       days.push({
         date: d, planned_minutes: planned, actual_minutes: actual, diff_minutes: diff, status, anomaly,
-        uncounted_minutes: caps[d] != null && d < todayStr ? Math.max(0, actual - caps[d]) : 0,
+        uncounted_minutes: caps[d] != null && past ? Math.max(0, actual - caps[d]) : 0, counted_minutes: counted,
         leave: leave ? leave.type : null, leave_pending: Boolean(leave?.pending), absence_minutes: absent ? shiftMin : 0, validated: vals.has(d), break_deducted: breakDeducted,
         planned: sh.map((s) => `${s.start_time}–${s.end_time}`), live_since: liveMin ? T.toHHMM(T.localMinutes(live.ts)) : null,
         actual: iv.map((i) => `${T.toHHMM(T.localMinutes(i.start))}–${T.toHHMM(T.localMinutes(i.end))}`),
