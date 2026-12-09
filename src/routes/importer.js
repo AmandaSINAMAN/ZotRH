@@ -974,12 +974,19 @@ function register(app, ctx) {
     const periods = [...new Set(after.map((x) => x.period))].sort();
     const last = periods.at(-1);
     const missing = [];
+    // Premier bulletin de chaque salarié : avant lui, un mois « manquant » vient presque toujours d'une date d'entrée
+    // fausse sur la fiche (reprise d'un ancien contrat, d'un stage…). Ces mois ne sont pas comptés manquants mais
+    // signalés à part (date d'entrée à vérifier).
+    const first = new Map(); for (const x of after) if (!first.has(x.employee_id) || x.period < first.get(x.employee_id)) first.set(x.employee_id, x.period);
+    const entryCheck = new Map();
     if (last) {
       const have = new Set(after.map((x) => `${x.employee_id}:${x.period}`));
       for (let i = 0; i < 6; i++) {
         const dt = new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5)) - 1 - i, 1)); const p = dt.toISOString().slice(0, 7);
         if (!periods.includes(p)) continue; // mois sans aucun bulletin déposé : pas encore traité
-        const names = emps.filter((e) => !e.hors_effectif && !isIntern(e) && !bogus(e) && e.start_date && e.start_date.slice(0, 7) <= p && !((e.exit_date || (!e.active && e.end_date)) && (e.exit_date || e.end_date).slice(0, 7) < p) && !have.has(`${e.id}:${p}`)).map(empName);
+        const absent = emps.filter((e) => !e.hors_effectif && !isIntern(e) && !bogus(e) && e.start_date && e.start_date.slice(0, 7) <= p && !((e.exit_date || (!e.active && e.end_date)) && (e.exit_date || e.end_date).slice(0, 7) < p) && !have.has(`${e.id}:${p}`));
+        for (const e of absent.filter((x) => first.has(x.id) && p < first.get(x.id))) entryCheck.set(e.id, { employee_id: e.id, name: empName(e), start_date: e.start_date, first_slip: first.get(e.id), first_label: paieTitle(first.get(e.id)).slice(5) });
+        const names = absent.filter((x) => !(first.has(x.id) && p < first.get(x.id))).map(empName);
         if (names.length) missing.push({ period: p, label: paieTitle(p).slice(5), names });
       }
     }
@@ -989,7 +996,8 @@ function register(app, ctx) {
       .filter((l) => /bulletin|paie|salaire/i.test(`${l.filename} ${l.path}`))
       .filter((l) => !q.get('SELECT 1 FROM import_log WHERE company_id = ? AND filename = ? AND result IN (\'range\', \'doublon\')', companyId, l.filename))
       .map((l) => ({ filename: l.filename, path: l.path, reason: l.reason, period: periodInName(String(l.filename).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ')), at: l.created_at }));
-    return { checked: docs.length, unreadable, problems, duplicates, missing, not_filed: tried, matricules, fixed: fix ? fixed : 0 };
+    const starts = Object.fromEntries(emps.filter((e) => e.start_date).map((e) => [empName(e), e.start_date]));
+    return { checked: docs.length, unreadable, problems, duplicates, missing, starts, entry_check: [...entryCheck.values()], not_filed: tried, matricules, fixed: fix ? fixed : 0 };
   }
   app.get('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { res.json(await checkBulletins(req, false)); } catch (err) { next(err); } });
   app.post('/api/import/bulletins/verifier', auth, role('admin'), async (req, res, next) => { try { await fixFinContrat(req.user.company_id); const r = await checkBulletins(req, true); const n = await renameBulletins(req.user.company_id); res.json({ ...r, renamed: n.renamed }); } catch (err) { next(err); } });
@@ -1019,6 +1027,17 @@ function register(app, ctx) {
             if (/solde de tout compte/.test(head)) title = 'Reçu pour solde de tout compte';
             else if (/certificat de travail/.test(head)) title = 'Certificat de travail';
             else if (/attestation (d.)?employeur|france travail|pole emploi/.test(head)) title = 'Attestation employeur France Travail';
+          }
+          if (!title) {
+            // Texte lisible (pas un scan) sans aucune ligne de paie : ce n'est pas un bulletin (attestation de salaire, courrier…)
+            const full = key(await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'));
+            if (full.length > 300 && !/net a payer|net paye|net imposable|salaire de base|cotisations? salariales?|total brut|brut fiscal/.test(full)) {
+              const orig = logs[0] || (d.original_name && !/^Paie /.test(d.original_name) ? d.original_name : null);
+              const k = /attestation de salaire/.test(full) ? 'attestation' : 'autre';
+              q.run('UPDATE documents SET kind = ?, period = NULL, title = ?, original_name = COALESCE(?, original_name) WHERE id = ?', k, orig ? noExt(orig).slice(0, 200) : 'Document à vérifier (pas un bulletin)', orig, d.id);
+              fixed.push({ id: d.id, title: orig || 'Document à vérifier' });
+              continue;
+            }
           }
         } catch { /* fichier illisible */ }
       }
@@ -1076,6 +1095,29 @@ function register(app, ctx) {
    * décision (homonymes, doublons, fichiers jamais rangés) est listé. Le compte rendu est conservé pour l'affichage.
    */
   try { db.exec('CREATE TABLE IF NOT EXISTS repair_reports (company_id INTEGER PRIMARY KEY, at TEXT NOT NULL, report TEXT NOT NULL)'); } catch { /* déjà présente */ }
+  // Fichiers du journal des imports que l'administrateur a écartés (inutiles, ou retirés volontairement) : plus listés
+  db.exec(`CREATE TABLE IF NOT EXISTS import_dismissed (company_id INTEGER NOT NULL, filename TEXT NOT NULL, by_user INTEGER, at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (company_id, filename))`);
+  require('../lib/corbeille').ensure(db);
+  app.post('/api/import/ecarter', auth, role('admin'), (req, res) => {
+    const names = (Array.isArray(req.body?.filenames) ? req.body.filenames : []).map((x) => String(x).slice(0, 500)).filter(Boolean).slice(0, 1000);
+    if (!names.length) throw bad('Aucun fichier');
+    for (const n of names) {
+      if (req.body.undo) q.run('DELETE FROM import_dismissed WHERE company_id = ? AND filename = ?', req.user.company_id, n);
+      else q.run('INSERT OR IGNORE INTO import_dismissed (company_id, filename, by_user) VALUES (?,?,?)', req.user.company_id, n, req.user.id);
+    }
+    // Compte rendu affiché mis à jour sans tout relire
+    const row = q.get('SELECT report FROM repair_reports WHERE company_id = ?', req.user.company_id);
+    if (row && !req.body.undo) {
+      const rep = JSON.parse(row.report); const set = new Set(names);
+      rep.left.never = (rep.left.never || []).filter((x) => !set.has(x.filename)); rep.left.lost = (rep.left.lost || []).filter((x) => !set.has(x.filename));
+      rep.left.dismissed = (rep.left.dismissed || 0) + names.length;
+      q.run('UPDATE repair_reports SET report = ? WHERE company_id = ?', JSON.stringify(rep), req.user.company_id);
+    }
+    audit(req, req.body.undo ? 'import.fichiers_remis' : 'import.fichiers_ecartes', { n: names.length });
+    res.json({ ok: true, n: names.length });
+  });
+  app.get('/api/import/ecartes', auth, role('admin'), (req, res) => res.json(q.all('SELECT filename, at FROM import_dismissed WHERE company_id = ? ORDER BY at DESC', req.user.company_id)));
   /** Bulletins rangés dans un dossier repris de l'import (« PAIE », « Bulletins 2025 »…) : remis dans « Bulletins de paie / année ». */
   function refileBulletins(companyId) {
     let n = 0;
@@ -2334,17 +2376,21 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       WHERE d.company_id = ? AND COALESCE(e.hors_effectif, 0) = 1 AND e.active = 0 GROUP BY e.id`, companyId)
       .map((x) => ({ employee: empName(x), n: x.n }));
     let lost = [], never = [];
+    const dismissed = new Set(q.all('SELECT filename FROM import_dismissed WHERE company_id = ?', companyId).map((x) => x.filename));
     try {
       // Fichiers rangés puis retirés depuis, sans autre exemplaire rangé
       lost = q.all(`SELECT l.filename, l.path, l.created_at FROM import_log l WHERE l.company_id = ? AND l.result = 'range'
           AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = l.document_id)
           AND NOT EXISTS (SELECT 1 FROM import_log l2 JOIN documents d2 ON d2.id = l2.document_id WHERE l2.company_id = l.company_id AND l2.filename = l.filename AND l2.result = 'range')
-          GROUP BY l.filename ORDER BY l.id DESC LIMIT 300`, companyId);
+          AND NOT EXISTS (SELECT 1 FROM documents d3 WHERE d3.company_id = l.company_id AND d3.original_name = l.filename)
+          AND NOT EXISTS (SELECT 1 FROM document_trash t WHERE t.company_id = l.company_id AND t.document_id = l.document_id)
+          GROUP BY l.filename ORDER BY l.id DESC LIMIT 500`, companyId).filter((l) => !dismissed.has(l.filename));
       // Fichiers jamais rangés (salarié non reconnu, refusé, erreur), quel que soit leur type
       never = q.all(`SELECT l.filename, l.path, l.reason, l.created_at FROM import_log l WHERE l.company_id = ? AND l.id IN (SELECT MAX(id) FROM import_log WHERE company_id = ? GROUP BY filename, path)
           AND l.result NOT IN ('range', 'doublon')
           AND NOT EXISTS (SELECT 1 FROM import_log l2 WHERE l2.company_id = l.company_id AND l2.filename = l.filename AND l2.result IN ('range', 'doublon'))
-          ORDER BY l.id DESC LIMIT 300`, companyId, companyId);
+          AND NOT EXISTS (SELECT 1 FROM documents d3 WHERE d3.company_id = l.company_id AND d3.original_name = l.filename)
+          ORDER BY l.id DESC LIMIT 500`, companyId, companyId).filter((l) => !dismissed.has(l.filename));
     } catch { /* journal absent */ }
     const report = {
       at: new Date().toISOString(),
@@ -2354,7 +2400,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       medical_to_check: dpae.medical_cleared,
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee, candidates: p.issues.find((i) => i.type === 'homonyme').candidates || [] })),
-        duplicates: chk.duplicates, missing: chk.missing, hidden, lost, never,
+        duplicates: chk.duplicates, missing: chk.missing, starts: chk.starts, entry_check: chk.entry_check, hidden, lost, never, dismissed: dismissed.size,
         no_month: ren.missing,
         no_matricule: q.all("SELECT first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND contract_type <> 'STAGE' AND (matricule IS NULL OR matricule = '') ORDER BY last_name", companyId).map(empName),
       },

@@ -1750,11 +1750,15 @@ async function vaultCheck(v, data) {
     const f = r.fixed, L = r.left, nFix = f.moved_from_hidden + f.bulletins + f.renamed + (f.refiled || 0) + (f.dpae || 0) + (f.fin_contrat || 0);
     // Bulletins manquants regroupés par salarié (plus lisible qu'une liste par mois)
     const missBy = new Map(); for (const m of [...L.missing].reverse()) for (const n of m.names) { if (!missBy.has(n)) missBy.set(n, []); missBy.get(n).push(m.label); }
+    const ratBtn = (k) => `<div class="row" style="margin:6px 0"><button type="button" class="small" data-vcrat="${k}">Rattraper depuis mon Drive</button><small class="muted">vous choisissez votre dossier, ZotRH n'envoie que ces fichiers-là</small></div><div class="vcrat" data-vcratbox="${k}"></div>`;
+    const disBtn = (x) => `<button type="button" class="linkbtn small" data-vcdis="${esc(x.filename)}" title="Fichier inutile ou retiré volontairement">ne plus afficher</button>`;
+    const reasons = (arr) => { const m = new Map(); for (const x of arr) { const r = /non reconnu/i.test(x.reason || '') ? 'Salarié non reconnu (nom du dossier différent de la fiche, ou personne sans fiche)' : /désigne|dossier de/i.test(x.reason || '') ? 'Rangé dans le dossier d\'un autre salarié (à vérifier)' : /Format/i.test(x.reason || '') ? 'Format refusé' : /volumineux/i.test(x.reason || '') ? 'Fichier trop lourd' : /connexion|interrompu|indisponible|Erreur/i.test(x.reason || '') ? 'Envoi interrompu (connexion)' : 'Autre'; m.set(r, (m.get(r) || 0) + 1); } return `<p class="small" style="margin:4px 0"><strong>Pourquoi :</strong> ${[...m].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${esc(r)} : ${n}`).join(' · ')}</p>`; };
     const help = (what, todo2) => `<p class="small" style="margin:4px 0"><strong>Ce que ça veut dire :</strong> ${what}</p><p class="small" style="margin:4px 0"><strong>Que faire :</strong> ${todo2}</p>`;
     const todo = [
-      L.never.length && [`${L.never.length} fichier(s) jamais rangé(s)`, help('à l\'import, ZotRH n\'a pas reconnu à qui appartenaient ces fichiers (nom illisible ou absent du fichier) : ils ne sont dans aucun coffre-fort. Les bulletins « manquants » plus bas sont souvent parmi eux.', 'onglet « Déposer » : redéposez chaque fichier en choisissant vous-même le salarié. Si un fichier ne sert à rien, ignorez-le.') + li(L.never, (x) => `${esc(x.path || x.filename)}${x.reason ? ` <span class="muted">· ${esc(x.reason)}</span>` : ''}`)],
-      L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s)`, help('ces fichiers ont été rangés lors d\'un import, puis supprimés du coffre-fort (par vous ou lors d\'un nettoyage).', 'si vous les avez supprimés volontairement, rien à faire. Sinon, ouvrez la « Corbeille » (plus bas sur cette page) : un document retiré depuis moins de 30 jours s\'y remet en un clic. Au-delà, ou s\'il a été retiré avant la mise en place de la corbeille, redéposez le fichier d\'origine depuis l\'onglet « Déposer ».') + li(L.lost, (x) => esc(x.path || x.filename))],
-      missBy.size && [`Bulletins manquants : ${missBy.size} salarié(s)`, help('le salarié était en poste ce mois-là, mais aucun bulletin n\'est dans son coffre-fort. Le plus souvent, les bulletins de ces mois n\'ont pas encore été importés, ou ils font partie des fichiers « jamais rangés » ci-dessus. Les stagiaires ne sont pas comptés.', 'importez les bulletins des mois concernés (Importer des dossiers ou onglet « Déposer »). Si un salarié n\'était en réalité pas payé ce mois-là, vérifiez ses dates d\'entrée et de sortie sur sa fiche.') + li([...missBy], ([n, months]) => `<strong>${esc(n)}</strong> : ${months.map(esc).join(', ')}`)],
+      L.never.length && [`${L.never.length} fichier(s) jamais rangé(s)`, ratBtn('never', L.never) + reasons(L.never) + help('à l\'import, ZotRH n\'a pas reconnu à qui appartenaient ces fichiers (nom illisible ou absent du fichier) : ils ne sont dans aucun coffre-fort. Les bulletins « manquants » plus bas sont souvent parmi eux.', 'cliquez « Rattraper depuis mon Drive » et choisissez votre dossier : ZotRH n\'envoie que ces fichiers-là. Ceux qu\'il reconnaît sont rangés tout seuls ; pour les autres, choisissez le salarié dans la liste, ou créez la fiche (stagiaire, ancien salarié). Si le nom du dossier ne correspond pas à la fiche (surnom, nom de jeune fille, faute de frappe), le plus rapide est de renommer le dossier dans le Drive comme la fiche, puis de rattraper. Un fichier inutile : « ne plus afficher ».') + li(L.never, (x) => `${esc(x.path || x.filename)}${x.reason ? ` <span class="muted">· ${esc(x.reason)}</span>` : ''} ${disBtn(x)}`)],
+      L.lost.length && [`${L.lost.length} fichier(s) importé(s) puis retiré(s)`, ratBtn('lost', L.lost) + `<button type="button" class="ghost small" data-vcdisall="lost">Je les ai tous retirés volontairement : ne plus les afficher</button>` + help('ces fichiers ont été rangés lors d\'un import, puis supprimés du coffre-fort (par vous ou lors d\'un nettoyage).', 'si vous les avez supprimés volontairement, rien à faire. Sinon, ouvrez la « Corbeille » (plus bas sur cette page) : un document retiré depuis moins de 30 jours s\'y remet en un clic. Au-delà, ou s\'il a été retiré avant la mise en place de la corbeille, redéposez le fichier d\'origine depuis l\'onglet « Déposer ».') + li(L.lost, (x) => `${esc(x.path || x.filename)} ${disBtn(x)}`)],
+      missBy.size && [`Bulletins manquants : ${missBy.size} salarié(s)`, help('le salarié était en poste ce mois-là, mais aucun bulletin n\'est dans son coffre-fort. Le plus souvent, les bulletins de ces mois n\'ont pas encore été importés, ou ils font partie des fichiers « jamais rangés » ci-dessus. Les stagiaires ne sont pas comptés.', 'importez les bulletins des mois concernés (Importer des dossiers ou onglet « Déposer »). Si un salarié n\'était en réalité pas payé ce mois-là, vérifiez ses dates d\'entrée et de sortie sur sa fiche.') + li([...missBy], ([n, months]) => `<strong>${esc(n)}</strong>${(L.starts || {})[n] ? ` <span class="muted">(entrée le ${fr(L.starts[n])})</span>` : ''} : ${months.map(esc).join(', ')}`)],
+      L.entry_check?.length && [`${L.entry_check.length} date(s) d'entrée à vérifier`, help('la date d\'entrée écrite sur la fiche est plus ancienne que le premier bulletin de la personne. Le plus souvent la date est fausse (reprise d\'un ancien contrat, d\'un stage ou d\'une DPAE), et ces mois ne sont donc pas comptés comme « bulletins manquants ».', 'Salariés › « Modifier » sur la personne, et corrigez la date d\'entrée si elle est fausse. Si elle est juste (la personne était bien là), importez les bulletins des mois avant le premier bulletin.') + li(L.entry_check, (x) => `<strong>${esc(x.name)}</strong> : entrée le ${fr(x.start_date)} sur la fiche, premier bulletin en ${esc(x.first_label)}`)],
       L.duplicates.length && [`${L.duplicates.length} mois avec deux documents classés en bulletin pour la même personne`, help('pour le même salarié et le même mois, deux documents sont classés en « bulletin de paie ». Ce n\'est pas forcément un doublon : ce peut être un bulletin et sa version corrigée, ou un document de fin de contrat (reçu pour solde de tout compte, attestation France Travail, certificat de travail) classé à tort en bulletin. Le nom d\'origine de chaque fichier est indiqué entre parenthèses.', 'ouvrez chaque document (clic sur son nom). Si l\'un n\'est pas un bulletin, cliquez « Ce n\'est pas un bulletin » : il retrouve son nom d\'origine et passe dans « Documents de fin de contrat ». Ne supprimez rien sans l\'avoir ouvert. Un document retiré reste 30 jours dans la corbeille.') + li(L.duplicates, (x) => `<strong>${esc(x.employee)} · ${esc(x.label)}</strong>${(x.files || []).map((f) => `<br><a href="#" data-vcv="${f.id}" data-t="${esc(f.title)}">${esc(f.title)}</a>${f.original_name && f.original_name.replace(/\.[a-z0-9]{2,5}$/i, '') !== f.title ? ` <span class="muted">(fichier d'origine : ${esc(f.original_name)})</span>` : ''} <button type="button" class="ghost small" data-vcfin="${f.id}" data-orig="${esc((f.original_name || '').replace(/\.[a-z0-9]{2,5}$/i, ''))}">Ce n'est pas un bulletin</button>`).join('')}`)],
       L.homonyms.length && [`${L.homonyms.length} bulletin(s) au nom de plusieurs fiches`, help('le nom lu sur le bulletin correspond à plusieurs fiches salarié (deux personnes au nom proche, ou la même personne créée deux fois).', 'pour chaque bulletin, cliquez sur le nom de la bonne personne : il est rangé chez elle. Si c\'est la même personne créée deux fois, fusionnez ensuite les fiches (Salariés › Fiches en double).') + li(L.homonyms, (x) => `<a href="#" data-vcv="${x.document_id}" data-t="${esc(x.title)}">${esc(x.title)}</a> · actuellement chez ${esc(x.employee)}${(x.candidates || []).length ? `<br>C'est le bulletin de : ${x.candidates.map((c) => `<button type="button" class="ghost small" data-vchom="${x.document_id}" data-emp="${c.id}">${esc(c.name)}</button>`).join(' ')}` : ''}`)],
       L.hidden.length && ['Documents restés sur une fiche masquée', help('des documents sont sur une fiche qui n\'apparaît plus (doublon, ancien compte), et ZotRH ne sait pas sur quelle fiche en poste les mettre.', '« Retrouver un document », puis « Déplacer vers… » le bon salarié.') + li(L.hidden, (x) => `${esc(x.employee)} : ${x.n} document(s)`)],
@@ -1769,6 +1773,20 @@ async function vaultCheck(v, data) {
       ${!me ? '<p class="small muted">Votre compte administrateur n\'est relié à aucune fiche salarié : vos propres bulletins se consultent ici, dans « Par salarié », pas dans « Mon espace ».</p>' : ''}`;
   }
   box.querySelectorAll('[data-vcv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.vcv}/file`, a.dataset.t); }));
+  box.querySelectorAll('[data-vcrat]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.vcrat, list = (r.left[k] || []).map((x) => String(x.filename).normalize('NFC'));
+    const zone = box.querySelector(`[data-vcratbox="${k}"]`);
+    zone.innerHTML = '<p class="muted small">Préparation…</p>'; b.disabled = true;
+    bulkImportPanel(zone, null, { only: new Set(list) });
+  }));
+  box.querySelectorAll('[data-vcdis]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', '/api/import/ecarter', { filenames: [b.dataset.vcdis] }); b.closest('li').remove(); } catch (e) { toast(e.message); }
+  }));
+  box.querySelectorAll('[data-vcdisall]').forEach((b) => b.addEventListener('click', async () => {
+    const list = (r.left[b.dataset.vcdisall] || []).map((x) => x.filename);
+    if (!confirm(`Ne plus afficher ces ${list.length} fichier(s) ? Rien n'est supprimé ; ils restent dans le journal des imports.`)) return;
+    try { await api('POST', '/api/import/ecarter', { filenames: list }); toast('Liste mise à jour'); vaultCheck(v); } catch (e) { toast(e.message); }
+  }));
   box.querySelectorAll('[data-vcfin]').forEach((b) => b.addEventListener('click', async () => {
     const def = b.dataset.orig && !/^Paie /.test(b.dataset.orig) ? b.dataset.orig : 'Reçu pour solde de tout compte';
     const title = prompt('Nom du document (le nom d\'origine du fichier est proposé) :', def);
@@ -4692,7 +4710,7 @@ async function entretiensRules(box, reload) {
 
 // ---------------- Import en masse de dossiers ----------------
 /** Panneau d'import : dossiers ou fichiers (PDF, Word, Excel, photos), rangés dans le coffre-fort de chaque salarié. */
-async function bulkImportPanel(box, onDone) {
+async function bulkImportPanel(box, onDone, opt = {}) {
   const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
   const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
   const entFolders = await api('GET', '/api/docs-entreprise').then((x) => x.folders || []).catch(() => []);
@@ -4706,6 +4724,12 @@ async function bulkImportPanel(box, onDone) {
     <details class="small danger-zone" id="breset"><summary><strong>Recommencer l'import</strong> <small class="muted">retirer les documents déjà importés</small></summary><div id="brbox"><p class="muted">Chargement…</p></div></details>
     <details class="small" id="bjour"><summary><strong>Journal des imports</strong> <small class="muted">ce qui a été rangé, ignoré ou refusé, fichier par fichier</small></summary><div id="bjbox"><p class="muted">Chargement…</p></div></details>
     <p class="small muted">ZotRH reconnaît le salarié par le nom du dossier (sinon du fichier), devine le type de document, conserve vos sous-dossiers dans son coffre-fort et complète sa fiche quand c'est possible : visite médicale, mutuelle, droit à l'image, classification, formation SST, entretiens. Les fichiers déjà présents ne sont pas importés deux fois. Pas de notification aux salariés pendant une reprise.</p>`;
+  if (opt.only) {
+    // Rattrapage : seuls les fichiers de la liste (jamais rangés, ou retirés) sont envoyés, tout le reste est ignoré
+    box.querySelector('#bdz strong').textContent = 'Choisissez le dossier de votre Drive (le dossier principal convient)';
+    box.querySelector('#bdz p').textContent = `ZotRH ne prend que les ${opt.only.size} fichier(s) de la liste et ignore tous les autres (déjà rangés). Ceux qu'il reconnaît sont rangés tout seuls ; pour les autres, vous choisissez le salarié dans la liste qui s'affiche, ou vous créez la fiche (stagiaire, ancien salarié).`;
+    ['#breset', '#bjour', '#brenpaie'].forEach((sel) => box.querySelector(sel)?.closest('details, div.row')?.remove());
+  }
   const results = [];
   let empList = emps;
   const render = () => {
@@ -4807,6 +4831,14 @@ async function bulkImportPanel(box, onDone) {
       results.push({ stored: false, filename: f.name, path: f.webkitRelativePath || f.relPath || f.name, reason: f.size === 0 ? 'Fichier vide' : /^\./.test(f.name) ? 'Fichier caché du système (ignoré)' : `Fichier trop volumineux (${Math.round(f.size / 1048576)} Mo ; maximum 20 Mo, 60 Mo pour un ZIP) : compressez-le ou scindez-le`, i: results.length });
     }
     files = files.filter((f) => !/^\./.test(f.name) && f.size > 0 && f.size <= (/\.zip$/i.test(f.name) ? 60 : 20) * 1024 * 1024);
+    if (opt.only) {
+      const nf = (x) => String(x).normalize('NFC');
+      files = files.filter((f) => opt.only.has(nf(f.name)));
+      const got = new Set(files.map((f) => nf(f.name)));
+      const absent = [...opt.only].filter((n) => !got.has(n));
+      box.querySelector('#bprog').insertAdjacentHTML('beforebegin', `<div class="alert ${absent.length ? 'warn' : 'info'} small"><strong>${got.size} fichier(s) de la liste retrouvé(s)</strong> dans le dossier choisi.${absent.length ? ` ${absent.length} introuvable(s) : ils ne sont pas dans ce dossier (ou ont été renommés). Choisissez un autre dossier pour les chercher.<details><summary>Voir les fichiers introuvables</summary><ul>${absent.slice(0, 200).map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>` : ''}</div>`);
+      if (!files.length) { render(); return; }
+    }
     if (!files.length) { render(); return; }
     if (!KINDS || !Object.keys(KINDS).length) KINDS = await api('GET', '/api/document-kinds').catch(() => ({}));
     const prog = box.querySelector('#bprog');
@@ -4853,7 +4885,7 @@ async function bulkImportPanel(box, onDone) {
     if ($('#bjtab')) tableFilters($('#bjtab'), { name: 'import-journal', statuses: RES });
     box.querySelectorAll('[data-jview]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); previewDoc(`/api/documents/${a.dataset.jview}/file`, a.dataset.t); }));
   };
-  box.querySelector('#bjour').addEventListener('toggle', (ev) => { if (ev.target.open) journal(); });
+  box.querySelector('#bjour')?.addEventListener('toggle', (ev) => { if (ev.target.open) journal(); });
   // Remise à zéro : retire les documents importés (ou tous) pour recommencer proprement
   const reset = async () => {
     const rb = box.querySelector('#brbox'); if (!rb) return;
@@ -4878,12 +4910,12 @@ async function bulkImportPanel(box, onDone) {
       } catch (e) { toast(e.message); go.disabled = false; }
     });
   };
-  box.querySelector('#brenpaie').addEventListener('click', async (ev) => {
+  box.querySelector('#brenpaie')?.addEventListener('click', async (ev) => {
     ev.target.disabled = true; ev.target.textContent = 'Lecture des bulletins…';
     try { const r = await api('POST', '/api/import/bulletins/renommer'); toast(`${r.renamed} bulletin(s) renommé(s)${r.missing.length ? ` ; ${r.missing.length} sans mois lisible (à renommer à la main dans le coffre-fort)` : ''}`); } catch (e) { toast(e.message); }
     ev.target.disabled = false; ev.target.textContent = 'Renommer les bulletins déjà importés (« Paie mois année »)';
   });
-  box.querySelector('#breset').addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
+  box.querySelector('#breset')?.addEventListener('toggle', (ev) => { if (ev.target.open) reset(); });
   box.querySelector('#bdir').addEventListener('change', (ev) => run([...ev.target.files]));
   box.querySelector('#bfiles').addEventListener('change', (ev) => run([...ev.target.files]));
   // Glisser-déposer de dossiers : parcours des sous-dossiers. Toute la page accepte le dépôt tant que ce panneau
