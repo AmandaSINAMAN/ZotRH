@@ -237,7 +237,13 @@ function register(app, ctx) {
     const r = q.run('INSERT INTO company_docs (company_id, folder, title, ext, storage_key, size_bytes, sha256, expires_on, uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)',
       req.user.company_id, folder, title, ext, key, buf.length, crypto.createHash('sha256').update(buf).digest('hex'), expires, req.user.id);
     audit(req, 'docs_entreprise.ajout', { id: Number(r.lastInsertRowid), folder });
-    res.status(201).json({ id: Number(r.lastInsertRowid), title, ext, folder });
+    const out = { id: Number(r.lastInsertRowid), title, ext, folder };
+    // Bulletin, contrat, RIB… déposé ici par erreur : remis dans le coffre-fort du salarié (ou mis en lieu confidentiel)
+    const rescue = ctx.hooks?.rescuePersonal;
+    if (!rescue) return res.status(201).json(out);
+    rescue(req.user.company_id, { ids: [out.id], userId: req.user.id })
+      .then((moved) => res.status(201).json(moved.length ? { ...out, personal: moved[0] } : out))
+      .catch(() => res.status(201).json(out));
   });
 
   const own = (req) => {

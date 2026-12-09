@@ -2385,7 +2385,8 @@ function createApp(db, opts = {}) {
   const mutuelleHooks = [];
   const mdl = modeles.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath });
   const ent = entretiens.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
-  docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express });
+  const entHooks = {}; // l'import (enregistré plus bas) y ajoute la vérification des documents personnels
+  docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express, hooks: entHooks });
   fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
   demandes.register(app, { q, auth, bad });
   banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged, verifyPassword, vaultPath });
@@ -2414,7 +2415,7 @@ function createApp(db, opts = {}) {
   mutuelle.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, vaultPath, mutuelleHooks });
   chat.register(app, { q, auth, audit, bad, HttpError, clock, anthropic: opts.anthropic });
   groupe.register(app, { q, db, auth, role, audit, bad, HttpError, clock, assertCanGrantAdmin, mail, token, sha256 });
-  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath, anthropic: opts.anthropic, push, noTimer: Boolean(opts.noTimers) });
+  importer.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, storeDocument, insertRecord: sv.insertRecord, tools: sv.tools, clock, vaultPath, anthropic: opts.anthropic, push, noTimer: Boolean(opts.noTimers), entHooks });
   const dp = dpae.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   mailRoutes.register(app, { q, auth, role, audit, bad, clock, mail, dpaeMissing: dp.missing, noTimer: Boolean(opts.noTimers) });
   // RGPD : registre des traitements (Excel pré-rempli) et durées de conservation appliquées automatiquement

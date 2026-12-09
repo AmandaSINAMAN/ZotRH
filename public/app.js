@@ -3656,7 +3656,7 @@ async function viewDocsEntreprise(v) {
         <div><button type="submit">Ajouter</button></div></form>
       <p class="small muted">PDF, Word, LibreOffice, Excel, PowerPoint ou photo, 20 Mo maximum.</p></div>` : `<p class="muted">Documents de l'entreprise mis à votre disposition par le service RH${ME.user.role === 'manager' ? ' (y compris ceux réservés aux responsables)' : ''}.</p>`}
     <div class="card"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 style="margin:0">Dossiers</h2>
-        <span class="row" style="gap:6px"><button type="button" class="ghost small" id="dopenall">Tout ouvrir</button><button type="button" class="ghost small" id="dcloseall">Tout fermer</button>${admin ? '<button type="button" class="ghost small" id="dnewf">Nouveau dossier</button>' : ''}</span></div>
+        <span class="row" style="gap:6px"><button type="button" class="ghost small" id="dopenall">Tout ouvrir</button><button type="button" class="ghost small" id="dcloseall">Tout fermer</button>${admin ? '<button type="button" class="ghost small" id="dperso" title="Bulletins, contrats, RIB… rangés ici par erreur : remis dans le coffre-fort du salarié">Vérifier les documents personnels</button><button type="button" class="ghost small" id="dnewf">Nouveau dossier</button>' : ''}</span></div>
       <div class="dsearch"><input type="search" id="dq" placeholder="Rechercher un document (nom, type…)" autocomplete="off">
         <select id="dqf" aria-label="Dans le dossier"><option value="">Dans tous les dossiers</option>${opts}</select>
         <select id="dqt" aria-label="Type de fichier"><option value="">Tous les types</option><option value="pdf">PDF</option><option value="word">Word / LibreOffice</option><option value="excel">Excel / tableur</option><option value="img">Photo</option><option value="ppt">PowerPoint</option></select>
@@ -3725,6 +3725,18 @@ async function viewDocsEntreprise(v) {
   $('#dopenall').addEventListener('click', () => tree.querySelectorAll('details.dfold2').forEach((el) => { if (!isArchive(el.dataset.path)) el.open = true; }));
   $('#dcloseall').addEventListener('click', () => tree.querySelectorAll('details.dfold2').forEach((el) => { el.open = false; }));
   function bindDocs() {
+  $('#dperso')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('POST', '/api/docs-entreprise/verifier-personnels');
+      if (!r.moved.length) toast('Aucun document personnel trouvé dans les documents de l\'entreprise');
+      else {
+        const box = document.createElement('div'); box.className = 'card'; box.style.borderLeft = '4px solid var(--warn, #c80)';
+        box.innerHTML = `<h2>${r.moved.length} document(s) personnel(s) retiré(s)</h2><ul class="small">${r.moved.map((m) => `<li><strong>${esc(m.title)}</strong> (${esc(m.from)}) : ${m.employee ? `rangé dans le coffre-fort de <strong>${esc(m.employee)}</strong>` : 'placé dans « Direction (confidentiel) », à ranger à la main'} <span class="muted">· repéré par ${esc(m.why)}</span></li>`).join('')}</ul>`;
+        await viewDocsEntreprise(v); v.querySelector('h1')?.after(box);
+      }
+    } catch (e) { toast(e.message); } finally { ev.target.disabled = false; }
+  });
   tree.querySelectorAll('[data-dview]').forEach((b) => b.addEventListener('click', () => previewDoc(`/api/docs-entreprise/${b.dataset.dview}/file`, b.dataset.t)));
   tree.querySelectorAll('[data-ddl]').forEach((b) => b.addEventListener('click', () => download(`/api/docs-entreprise/${b.dataset.ddl}/file`, b.dataset.n).catch((e) => toast(e.message))));
   if (!admin) return;
@@ -3765,7 +3777,7 @@ async function viewDocsEntreprise(v) {
     const el = ev.target.elements, file = el.file.files[0]; if (!file) return;
     const qs = new URLSearchParams({ folder: el.folder.value, name: file.name, title: el.title.value || file.name });
     if (el.expires_on.value) qs.set('expires_on', el.expires_on.value);
-    try { const r = await fetch(`/api/docs-entreprise?${qs}`, { method: 'POST', body: file }); const x = await r.json(); if (!r.ok) throw new Error(x.error); toast('Document ajouté'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
+    try { const r = await fetch(`/api/docs-entreprise?${qs}`, { method: 'POST', body: file }); const x = await r.json(); if (!r.ok) throw new Error(x.error); toast(x.personal ? (x.personal.employee ? `Document personnel (${x.personal.why}) : rangé dans le coffre-fort de ${x.personal.employee}, pas dans les documents de l'entreprise` : `Document personnel (${x.personal.why}) : placé dans « Direction (confidentiel) », visible des administrateurs seulement`) : 'Document ajouté'); viewDocsEntreprise(v); } catch (e) { toast(e.message); }
   });
 }
 
@@ -5295,6 +5307,7 @@ async function viewEmployees(v) {
       <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
       <button type="button" id="todobtn">Ce qu'il me reste à faire</button>
       <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
+      <button type="button" class="secondary" id="salbp" title="Lit le salaire de base et le net payé sur le dernier bulletin importé de chaque salarié">Reprendre le brut et le net des bulletins</button>
       <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
       <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
       <div id="bankbox"></div><div id="susbox"></div><div id="placebox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
@@ -5308,7 +5321,7 @@ async function viewEmployees(v) {
         <td>${CONTRACTS[e.contract_type]}${e.end_date ? `<small class="muted" style="display:block">fin ${fr(e.end_date)}</small>` : ''}${e.weekly_hours && e.weekly_hours !== 35 ? `<small class="muted" style="display:block">${num(e.weekly_hours)} h / sem.</small>` : ''}</td>
         <td class="conf-start">${e.has_account ? '<span class="pill ok">créé</span>' : e.invited ? '<span class="pill warn">invité(e)</span>' : '<span class="pill">non invité(e)</span>'}</td>
         ${admin ? (() => { const p = perso[e.id] || {}; return `<td class="small">${p.phone ? `<a href="tel:${esc(p.phone.replace(/[^+0-9]/g, ''))}">${esc(p.phone)}</a>` : ''}${p.email ? `<a style="display:block" href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : ''}${p.city ? `<small class="muted" style="display:block">${esc(p.city)}</small>` : ''}${!p.phone && !p.email ? '<span class="pill warn">à compléter</span>' : ''}</td>`; })() : ''}
-        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${p?.base_brut != null && sameBrut.get(p.base_brut) >= 3 ? `<small style="display:block"><span class="pill bad" title="Le même salaire chez plusieurs salariés vient presque toujours d'une erreur de lecture : bouton « Contrôler les salaires » en haut de la page">identique chez ${sameBrut.get(p.base_brut)}</span></small>` : ''}${e.base_salary_src ? (/grille_apprenti/.test(e.base_salary_src) ? '<small style="display:block"><span class="pill ok" title="Minimum légal de l\'apprenti, recalculé chaque mois selon son âge et l\'année du contrat">grille légale</span></small>' : '<small style="display:block"><span class="pill warn" title="Rempli automatiquement : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>') : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : ''}</td>`; })() : ''}
+        ${admin ? (() => { const p = pay.get(e.id); return `<td class="num">${money(p?.base_brut)}${p?.base_brut != null && sameBrut.get(p.base_brut) >= 3 ? `<small style="display:block"><span class="pill bad" title="Le même salaire chez plusieurs salariés vient presque toujours d'une erreur de lecture : bouton « Contrôler les salaires » en haut de la page">identique chez ${sameBrut.get(p.base_brut)}</span></small>` : ''}${e.base_salary_src ? (/grille_apprenti/.test(e.base_salary_src) ? '<small style="display:block"><span class="pill ok" title="Minimum légal de l\'apprenti, recalculé chaque mois selon son âge et l\'année du contrat">grille légale</span></small>' : /"how":"bulletin"/.test(e.base_salary_src) ? `<small class="muted" style="display:block">bulletin ${p?.doc?.period ? monthLabel(p.doc.period) : ''}</small>` : '<small style="display:block"><span class="pill warn" title="Rempli automatiquement : à vérifier avec « Contrôler les salaires »">à vérifier</span></small>') : ''}</td><td class="num">${p?.estimate ? money(p.estimate.net_paid) : '—'}${p?.estimate ? `<small class="muted" style="display:block">avant impôt ${money(p.estimate.net_before_tax)}</small>` : ''}${p?.last ? `<small class="muted" style="display:block">bulletin ${monthLabel(p.last.period)} : ${money(p.last.net_paid)}</small>` : p?.doc?.net != null ? `<small class="muted" style="display:block">payé sur le bulletin${p.doc.period ? ` de ${monthLabel(p.doc.period)}` : ''} : <strong>${money(p.doc.net)}</strong></small>` : ''}</td>`; })() : ''}
         <td>${e.medical_visit_date ? fr(e.medical_visit_date) : '<span class="pill warn">à faire</span>'}</td>
         <td>${{ adherent: '<span class="pill ok">adhérent</span>', dispense: e.mutuelle_proof ? '<span class="pill">dispense</span>' : '<span class="pill warn">dispense sans justif.</span>', a_traiter: '<span class="pill warn">à traiter</span>' }[e.mutuelle]}</td>
         <td>${e.ebulletin_optout ? '<span class="pill bad">papier</span>' : e.ebulletin_info_at ? `<span class="pill ok">électronique</span> <small class="muted">informé le ${fr(e.ebulletin_info_at)}</small>` : '<span class="pill warn">non informé</span>'}</td>
@@ -5355,6 +5368,15 @@ async function viewEmployees(v) {
   });
   $('#todobtn')?.addEventListener('click', () => todoPanel($('#impbox'), emps, sites));
   $('#salchk')?.addEventListener('click', () => salaryPanel($('#impbox')));
+  $('#salbp')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('POST', '/api/salaires/depuis-bulletins');
+      toast(r.changes.length ? `${r.changes.length} salaire(s) de base mis à jour d'après les bulletins` : 'Salaires de base déjà à jour (ou aucun bulletin lisible)');
+      await viewEmployees(v);
+      if (r.changes.length) { const box = $('#impbox'); if (box) box.innerHTML = `<div class="card"><h2>Salaires repris des bulletins</h2><ul class="small">${r.changes.map((c) => `<li><strong>${esc(c.employee)}</strong> : brut de base ${c.from_cents != null ? `${money(c.from_cents / 100)} → ` : ''}<strong>${money(c.to_cents / 100)}</strong>${c.net_cents != null ? ` · net payé ${money(c.net_cents / 100)}` : ''}${c.period ? ` <span class="muted">(bulletin ${monthLabel(c.period)})</span>` : ''}</li>`).join('')}</ul><p class="small muted">Le net de chaque salarié (apprenti, CDD, CDI, stagiaire) est ensuite estimé automatiquement à partir de ce brut, et le net réellement payé sur le bulletin est affiché à côté.</p></div>`; }
+    } catch (e) { toast(e.message); } finally { ev.target.disabled = false; }
+  });
   api('GET', '/api/employees/a-completer').then((r) => { if (r.total) $('#todobtn').innerHTML += ` <span class="pill warn">${r.total}</span>`; }).catch(() => {});
   $('#persodocbtn')?.addEventListener('click', async (ev) => {
     const b = ev.currentTarget; b.disabled = true; const t = b.textContent; b.textContent = 'Lecture des documents…';

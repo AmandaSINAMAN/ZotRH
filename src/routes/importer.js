@@ -634,6 +634,38 @@ function register(app, ctx) {
     const live = hits.filter((e) => e.active && !e.hors_effectif);
     return hits.length > 1 && live.length === 1 && new Set(hits.map((e) => `${norm(e.first_name)} ${norm(e.last_name)}`)).size === 1 ? live[0] : null;
   }
+  /** Nom collé dans un nom de fichier : « MGOUARD » (initiale + nom), « GOUARDM », « MARIONGOUARD », « GOUARD_M ». */
+  function gluedName(emps, text) {
+    const toks = norm(String(text || '')).split(' ').filter((w) => w.length >= 4);
+    const pairs = norm(String(text || '')).split(' ').filter(Boolean);
+    const hits = emps.filter((e) => {
+      const f = norm(e.first_name).replace(/ /g, ''), l = norm(e.last_name).replace(/ /g, '');
+      if (f.length < 2 || l.length < 3) return false;
+      const forms = [f[0] + l, l + f[0], f + l, l + f];
+      if (toks.some((w) => forms.includes(w))) return true;
+      // « GOUARD M » / « M GOUARD » : nom entier + initiale seule juste à côté
+      return pairs.some((w, i) => w === l && ((pairs[i + 1] === f[0]) || (pairs[i - 1] === f[0])));
+    });
+    if (hits.length === 1) return hits[0];
+    const live = hits.filter((e) => e.active && !e.hors_effectif);
+    return live.length === 1 ? live[0] : null;
+  }
+  // Documents personnels d'un salarié : jamais dans les documents de l'entreprise (visibles par tous)
+  const PERSONAL_NAME = /\b(bulletins?|fiche de paie|bulletin de salaire|bp|paie (de |d.)?[a-z]+ ?\d{4}|dpae|rib|iban|avenant|contrat de travail|cdd|cdi|stc|solde de tout compte|certificat de travail|attestation (pole emploi|france travail|employeur)|rupture conventionnelle|licenciement|demission|avertissement|mise a pied|arret de travail|arret maladie|visite medicale|aptitude|inaptitude|cni|carte (d.)?identite|titre de sejour|passeport|carte vitale|permis de conduire|justificatif de domicile|mutuelle (dispense|refus)|dispense (de )?mutuelle|refus (d.)?adhesion|entretien (annuel|professionnel)|fiche (d.)?embauche|cv)\b/;
+  const PERSONAL_TEXT = /bulletin de (paie|salaire)|net a payer|salaire de base.{0,400}cotisation|declaration prealable a l.?embauche|releve d.?identite bancaire|contrat de travail a duree|contrat d.apprentissage|avenant (n.? ?\d+ )?au contrat|certificat de travail|solde de tout compte|attestation (d.)?employeur destinee|avis d.(in)?aptitude|attestation de suivi individuel|dispense d.adhesion|refus d.adhesion|rupture conventionnelle|convocation a (un )?entretien prealable|arret de travail|avis d.arret/;
+  /** Raison pour laquelle un fichier est un document personnel (null si rien ne l'indique). */
+  function personalReason(filename, text) {
+    const n = key(String(filename || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+    const m = /\b(modele|modeles|model|template|trame|vierge|exemple|type)\b/.test(n) ? null : PERSONAL_NAME.exec(n);
+    if (m) return `nom du fichier (« ${m[0]} »)`;
+    const t = key(String(text || '').slice(0, 6000));
+    const k = PERSONAL_TEXT.exec(t);
+    if (k) return `contenu (« ${k[0].slice(0, 40)} »)`;
+    // Numéro de sécurité sociale ou IBAN écrit dans le document
+    if (/\b[12] ?\d{2} ?(0[1-9]|1[0-2]) ?(\d{2}|2a|2b) ?\d{3} ?\d{3} ?\d{2}\b/.test(t)) return 'numéro de sécurité sociale';
+    if (/\bfr\d{2} ?(\d{4} ?){5}\d{3}\b/.test(t)) return 'IBAN';
+    return null;
+  }
   /** Scan ou photo sans texte : l'IA lit seulement le nom de la personne concernée (option activée par l'administrateur). */
   const AI_NAME_SCHEMA = { type: 'object', properties: { nom_et_prenom: { type: 'string' } }, required: ['nom_et_prenom'], additionalProperties: false };
   async function aiNameOf(companyId, buf, mime) {
@@ -694,11 +726,14 @@ function register(app, ctx) {
       for (let i = dirs.length - 1; !found && !opts.company_folder && i >= 0; i--) { if (genericDir(dirs[i], coKey)) continue; const m = matchEmployee(emps, dirs[i].replace(/[_\-.]+/g, ' ')); if (m) { found = { ...m, method: `dossier « ${dirs[i]} »` }; depth = i; } }
       const clean = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ');
       if (!found && !opts.company_folder) found = matchEmployee(emps, clean);
+      if (!found && !opts.company_folder) { const g = gluedName(emps, clean); if (g) found = { emp: g, method: 'nom du fichier' }; }
       // Document de l'entreprise (livret d'accueil, charte, règlement, plan de formation, DSN…) : rangé dans « Documents de l'entreprise »
       if (!found) {
         // Prudence : un document signé ou rangé dans le dossier d'une personne reste personnel (jamais exposé à tous)
-        const personal = !opts.company_folder && (personDir(dirs, coKey) || /\bsigne|\bnom du salarie|\bpour (m|mme|monsieur|madame)\b/.test(key(filename)));
-        const companyFolder = opts.company_folder || (personal ? null : DocEnt.folderFor(filename, dirs.join('/'), mime === 'application/pdf' ? await textOf(buf, mime) : ''));
+        const t0 = mime === 'application/pdf' ? await textOf(buf, mime) : '';
+        // Bulletin, contrat, RIB, arrêt… : document personnel, même si son texte cite la convention collective ou le règlement
+        const personal = !opts.company_folder && (personDir(dirs, coKey) || /\bsigne|\bnom du salarie|\bpour (m|mme|monsieur|madame)\b/.test(key(filename)) || personalReason(filename, t0));
+        const companyFolder = opts.company_folder || (personal ? null : DocEnt.folderFor(filename, dirs.join('/'), t0));
         if (companyFolder) {
           let r;
           try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, companyFolder, filename, buf, req.user.id); } catch { r = { stored: false, reason: 'Rangement impossible dans les documents de l\'entreprise' }; }
@@ -1487,6 +1522,57 @@ function register(app, ctx) {
   ctx.departsPasses = departsPasses;
   try { departsPasses(); } catch { /* base en cours de création */ }
   if (!ctx.noTimer) { const tt = setInterval(() => { try { departsPasses(); } catch { /* */ } }, 6 * 3600 * 1000); tt.unref?.(); }
+  // ---------- Documents personnels rangés à tort dans les documents de l'entreprise ----------
+  // Un bulletin, un contrat, un RIB… trouvé dans un dossier de l'entreprise est remis dans le coffre-fort du salarié.
+  // Salarié introuvable : le document passe dans « Direction (confidentiel) » (administrateurs seulement), jamais visible de tous.
+  const CONFIDENTIAL = 'Direction (confidentiel)';
+  async function rescuePersonal(companyId, { ids = null, userId = null } = {}) {
+    const emps = q.all('SELECT * FROM employees WHERE company_id = ?', companyId);
+    const rows = q.all('SELECT * FROM company_docs WHERE company_id = ?', companyId)
+      .filter((d) => (!ids || ids.includes(d.id)) && !d.folder.startsWith(CONFIDENTIAL) && !d.folder.startsWith('Archives'));
+    const moved = [];
+    const fakeReq = { user: { company_id: companyId, id: userId, employee_id: null } };
+    for (const d of rows) {
+      let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { continue; }
+      const mime = d.ext === 'pdf' ? 'application/pdf' : d.ext === 'jpg' ? 'image/jpeg' : d.ext === 'png' ? 'image/png' : 'application/octet-stream';
+      let text = ''; if (mime === 'application/pdf') { try { text = await textOf(buf, mime); } catch { text = ''; } }
+      const why = personalReason(d.title, text);
+      if (!why) continue;
+      const vis = DocEnt.defaultVisibility(d.folder, q, companyId);
+      const label = d.title.replace(/[_\-.]+/g, ' ');
+      const emp = matchEmployee(emps, label)?.emp || gluedName(emps, label) || (await personInContent(companyId, emps, buf, mime, text, { noAi: true }))?.emp || null;
+      // Dossier réservé aux administrateurs (livre de paie, DSN…) : déplacé seulement si une seule personne est concernée
+      if (!emp && vis === 'admin') continue;
+      if (emp) {
+        const low = key(label);
+        const kind = KIND_WORDS.find(([, re]) => re.test(low))?.[0] || TEXT_WORDS.find(([, re]) => re.test(key(text.slice(0, 3000))))?.[0] || 'autre';
+        const period = (kind === 'bulletin' && text ? findPeriod(text) : null) || periodInName(label) || (kind === 'bulletin' && text ? periodInText(text) : null);
+        const dup = q.get('SELECT id FROM documents WHERE employee_id = ? AND sha256 = ?', emp.id, d.sha256);
+        let docId = dup?.id;
+        if (!dup) {
+          docId = storeDocument(fakeReq, emp.id, kind, period, kind === 'bulletin' && period ? paieTitle(period) : d.title, buf, { notify: false });
+          q.run('UPDATE documents SET mime = ?, original_name = ?, imported = 1 WHERE id = ?', mime, `${d.title}.${d.ext}`.slice(0, 250), docId);
+          if (CONTRACT_KINDS.includes(kind) && text) { try { saveContractRead({ id: docId, company_id: companyId, employee_id: emp.id, kind }, readContract(text, kind), 'texte'); syncContractDates(emp.id); } catch { /* lecture facultative */ } }
+        }
+        fs.rmSync(vaultPath(d.storage_key), { force: true });
+        q.run('DELETE FROM company_docs WHERE id = ?', d.id);
+        moved.push({ title: d.title, from: d.folder, employee_id: emp.id, employee: empName(emp), document_id: docId, why });
+      } else {
+        q.run('UPDATE company_docs SET folder = ? WHERE id = ?', CONFIDENTIAL, d.id);
+        moved.push({ title: d.title, from: d.folder, to: CONFIDENTIAL, why });
+      }
+    }
+    if (moved.length) console.log(`[documents] société ${companyId} : ${moved.length} document(s) personnel(s) retiré(s) des documents de l'entreprise`);
+    return moved;
+  }
+  ctx.rescuePersonal = rescuePersonal;
+  if (ctx.entHooks) ctx.entHooks.rescuePersonal = rescuePersonal;
+  app.post('/api/docs-entreprise/verifier-personnels', auth, role('admin'), async (req, res, next) => {
+    try { const moved = await rescuePersonal(req.user.company_id, { userId: req.user.id }); audit(req, 'docs_entreprise.personnels', { n: moved.length }); res.json({ moved }); } catch (err) { next(err); }
+  });
+  setTimeout(async () => {
+    try { for (const c of q.all('SELECT id FROM companies')) await rescuePersonal(c.id); } catch (err) { console.error('[documents] vérification', err.message); }
+  }, 12000).unref();
   // Au démarrage : lecture des contrats déjà importés (texte seulement, jamais d'appel payant)
   setTimeout(async () => {
     try { for (const c of q.all('SELECT id FROM companies')) { const r = await contractDatesFromDocs(c.id, { budgetMs: 60000 }); if (r.filled.length) console.log(`[contrats] société ${c.id} : ${r.filled.length} fiche(s) mise(s) à jour`); } } catch (err) { console.error('[contrats] lecture des dates', err.message); }
@@ -1544,6 +1630,42 @@ function register(app, ctx) {
     const SUSPECT = ['identique', 'document_commun', 'different', 'apprenti', 'trop_eleve', 'sous_minimum'];
     return { rows, suspects: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).length, suspect_ids: rows.filter((r) => r.flags.some((f) => SUSPECT.includes(f))).map((r) => r.employee_id) };
   }
+  // ---------- Brut et net repris du dernier bulletin importé ----------
+  // Le bulletin le plus récent fait foi : salaire de base (lecture stricte base × taux = montant) et net payé.
+  // Les apprentis en « grille légale » gardent leur calcul automatique ; l'écart éventuel est signalé.
+  try { db.exec('ALTER TABLE employees ADD COLUMN pay_ref TEXT'); } catch { /* déjà présente */ }
+  const { netFrom } = require('../lib/fichefill');
+  async function payFromBulletins(companyId) {
+    const changes = [];
+    for (const e of q.all("SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0", companyId)) {
+      const slips = q.all("SELECT id, title, period, mime, storage_key, sha256 FROM documents WHERE employee_id = ? AND kind = 'bulletin' AND (mime IS NULL OR mime = 'application/pdf') ORDER BY COALESCE(period, '') DESC, uploaded_at DESC LIMIT 4", e.id);
+      for (const d of slips) {
+        if (sharedDoc(companyId, d.sha256)) continue;
+        let text = ''; try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'); } catch { continue; }
+        const g = grossFrom(text, 'bulletin'), net = netFrom(text);
+        if (!g && !net) continue;
+        const ref = { period: d.period, doc_id: d.id, title: d.title, base_cents: g ? Math.round(g * 100) : null, net_cents: net ? Math.round(net * 100) : null };
+        q.run('UPDATE employees SET pay_ref = ? WHERE id = ?', JSON.stringify(ref), e.id);
+        let src = null; try { src = e.base_salary_src ? JSON.parse(e.base_salary_src) : null; } catch { src = null; }
+        if (ref.base_cents != null && ref.base_cents !== e.base_salary_cents && src?.how !== 'grille_apprenti') {
+          q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', ref.base_cents,
+            JSON.stringify({ doc_id: d.id, title: d.title, how: 'bulletin', period: d.period }), e.id);
+          changes.push({ employee_id: e.id, employee: empName(e), from_cents: e.base_salary_cents, to_cents: ref.base_cents, period: d.period, net_cents: ref.net_cents });
+        } else if (ref.base_cents != null && ref.base_cents === e.base_salary_cents && src && src.how !== 'grille_apprenti') {
+          q.run('UPDATE employees SET base_salary_src = ? WHERE id = ?', JSON.stringify({ doc_id: d.id, title: d.title, how: 'bulletin', period: d.period }), e.id);
+        }
+        break;
+      }
+    }
+    return changes;
+  }
+  app.post('/api/salaires/depuis-bulletins', auth, role('admin'), async (req, res, next) => {
+    try { const changes = await payFromBulletins(req.user.company_id); audit(req, 'salaires.bulletins', { n: changes.length }); res.json({ changes }); } catch (err) { next(err); }
+  });
+  setTimeout(async () => {
+    try { for (const c of q.all('SELECT id FROM companies')) { const ch = await payFromBulletins(c.id); if (ch.length) console.log(`[salaires] société ${c.id} : ${ch.length} salaire(s) repris du dernier bulletin`); } } catch (err) { console.error('[salaires] reprise des bulletins', err.message); }
+  }, 15000).unref();
+
   app.get('/api/salaires/controle', auth, role('admin'), async (req, res, next) => {
     try { res.json(await salaryCheck(req.user.company_id)); } catch (err) { next(err); }
   });

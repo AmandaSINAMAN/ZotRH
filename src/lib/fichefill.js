@@ -64,4 +64,21 @@ function ibanFrom(text, exclude = []) {
   return null;
 }
 
-module.exports = { grossFrom, ibanFrom, amount };
+/**
+ * Net d'un bulletin (en euros) : « Net à payer avant impôt sur le revenu », sinon « Net payé » / « Net à payer ».
+ * Premier montant à deux décimales qui suit l'intitulé (sur la même ligne).
+ */
+function netFrom(text) {
+  const t = flat(text), low = n(t);
+  for (const re of [/net a payer avant impot( sur le revenu)?/, /net paye( en euros)?|net verse/, /net a payer/]) {
+    const i = low.search(re);
+    if (i < 0) continue;
+    const after = t.slice(i, i + 140).replace(/^[^\d]*/, '');
+    const m = after.match(/\d{1,3}(?:[\s .]\d{3})*[.,]\d{2}(?!\d)/);
+    const v = m ? amount(m[0]) : null;
+    if (v != null && v >= 50 && v <= 20000) return v;
+  }
+  return null;
+}
+
+module.exports = { grossFrom, netFrom, ibanFrom, amount };

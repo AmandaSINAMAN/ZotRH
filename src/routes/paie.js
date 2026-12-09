@@ -310,7 +310,8 @@ function register(app, ctx) {
         }
         let lastOut = null;
         if (last) { try { const d = JSON.parse(last.data); lastOut = { period: last.period, brut: d.brut, net_paid: last.net_paid_cents / 100 }; } catch { /* bulletin illisible */ } }
-        out.push({ employee_id: e.id, base_brut: e.base_salary_cents != null ? e.base_salary_cents / 100 : null, estimate, last: lastOut });
+        let doc = null; try { const r = e.pay_ref ? JSON.parse(e.pay_ref) : null; if (r) doc = { period: r.period, base: r.base_cents != null ? r.base_cents / 100 : null, net: r.net_cents != null ? r.net_cents / 100 : null }; } catch { doc = null; }
+        out.push({ employee_id: e.id, base_brut: e.base_salary_cents != null ? e.base_salary_cents / 100 : null, estimate, last: lastOut, doc });
       }
       res.json(out);
     } catch (err) { next(err); }

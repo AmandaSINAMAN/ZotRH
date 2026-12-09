@@ -327,3 +327,44 @@ test('RIB : IBAN gardé et confirmé seulement s\'il est au nom du salarié ; in
   await call('POST', '/api/contrats/lire-dates');
   assert.equal(emp(A.id).active, 0);
 });
+
+test('documents personnels jamais visibles de tous ; brut et net repris des bulletins', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dos8-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  const up = (buf, p) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(p.split('/').pop())}&path=${encodeURIComponent(p)}`, buf, 'application/octet-stream');
+  await call('POST', '/api/signup', { companyName: 'Démo Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08', contract_type: 'CDI' })).data;
+  const slip = (name) => pdf(['BULLETIN DE PAIE', 'Periode du 01/10/2026 au 31/10/2026', name, 'Convention collective nationale des organismes de formation',
+    'Salaire de base 151,67 11,8800 1 801,84', 'Total cotisations 389,49', 'NET A PAYER AVANT IMPOT 1 412,35']);
+  // Nom collé « LTESTA » (initiale + nom) et texte qui cite la convention collective : coffre-fort du salarié
+  const r1 = (await up(await slip('Mme Lina TESTA'), 'Import/bulletin-LTESTA.pdf')).data;
+  assert.ok(!r1.company, JSON.stringify(r1));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM documents WHERE employee_id = ? AND kind = 'bulletin'").get(A.id).n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM company_docs').get().n, 0);
+  // Déposé à la main dans un dossier visible de tous : remis dans le coffre-fort
+  const r2 = await call('POST', `/api/docs-entreprise?folder=${encodeURIComponent('Obligations légales/Convention collective et accords')}&name=bp-novembre.pdf`,
+    await pdf(['BULLETIN DE PAIE', 'Periode du 01/11/2026 au 30/11/2026', 'Mme Lina TESTA', 'Salaire de base 151,67 11,8800 1 801,84', 'NET A PAYER AVANT IMPOT 1 412,35']), 'application/pdf');
+  assert.equal(r2.status, 201);
+  assert.equal(r2.data.personal?.employee_id, A.id, JSON.stringify(r2.data));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM company_docs').get().n, 0);
+  // Document personnel sans salarié identifiable : mis en lieu confidentiel ; vrai document de l'entreprise : laissé
+  db.prepare("INSERT INTO company_docs (company_id, folder, title, ext, storage_key, size_bytes, sha256) VALUES (1, 'Vie de l''entreprise/Livret d''accueil', 'Livret accueil 2026', 'pdf', 'x', 1, 'y')").run();
+  await call('POST', `/api/docs-entreprise?folder=${encodeURIComponent('Vie de l\'entreprise/Livret d\'accueil')}&name=RIB inconnu.pdf`, await pdf(['Releve d identite bancaire', 'Titulaire : M PERSONNE INCONNUE']), 'application/pdf');
+  const left = db.prepare('SELECT title, folder FROM company_docs ORDER BY id').all();
+  assert.deepEqual(left.map((d) => d.folder), ["Vie de l'entreprise/Livret d'accueil", 'Direction (confidentiel)']);
+  assert.ok(Array.isArray((await call('POST', '/api/docs-entreprise/verifier-personnels')).data.moved));
+  // Brut et net repris du dernier bulletin
+  const pr = (await call('POST', '/api/salaires/depuis-bulletins')).data;
+  const e = db.prepare('SELECT base_salary_cents, pay_ref FROM employees WHERE id = ?').get(A.id);
+  assert.equal(e.base_salary_cents, 180184, JSON.stringify(pr));
+  assert.equal(JSON.parse(e.pay_ref).net_cents, 141235);
+  const rem = (await call('GET', '/api/remunerations')).data;
+  const mine = (rem.employees || rem).find?.((x) => x.employee_id === A.id || x.id === A.id);
+  if (mine) assert.equal(mine.doc?.net, 1412.35);
+});

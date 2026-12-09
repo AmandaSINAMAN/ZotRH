@@ -79,7 +79,7 @@ function register(app, ctx) {
   app.get('/api/suivi', auth, role('admin'), (req, res) => {
     const all = req.query.all === '1';
     const emps = q.all(`SELECT e.*, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
-      WHERE e.company_id = ? ${all ? '' : 'AND e.active = 1'} ORDER BY e.department, e.last_name`, req.user.company_id);
+      WHERE e.company_id = ? ${all ? '' : 'AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0'} ORDER BY e.department, e.last_name`, req.user.company_id);
     res.json({
       tools: tools(req.user.company_id),
       rows: emps.map((e) => {
