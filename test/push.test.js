@@ -56,3 +56,24 @@ test('application installable et notifications : service worker versionné, abon
   assert.equal((await lea('POST', '/api/push/test')).data.sent, 0);
   assert.equal((await lea('GET', '/api/push/status')).data.devices, 0);
 });
+
+test('notifications : l\'essai donne la raison d\'un refus, appareil par appareil', async (t) => {
+  const { openDb } = require('../src/db');
+  const { createApp } = require('../src/app');
+  const server = createApp(openDb(':memory:'), { noTimers: true, pushSender: async () => { const e = new Error('refus'); e.statusCode = 403; e.body = '{"reason":"BadJwtToken"}'; throw e; } }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const endpoint = 'https://web.push.apple.com/abc';
+  await call('POST', '/api/push/subscribe', { subscription: { endpoint, keys: { p256dh: 'x', auth: 'y' } }, device: 'iPhone/iPad (application)' });
+  const st = (await call('GET', `/api/push/status?endpoint=${encodeURIComponent(endpoint)}`)).data;
+  assert.equal(st.this_device, true);
+  const r = (await call('POST', '/api/push/test', { endpoint })).data;
+  assert.equal(r.sent, 0);
+  assert.equal(r.results[0].ok, false);
+  assert.equal(r.results[0].this_device, true);
+  assert.match(r.results[0].message, /BadJwtToken/);
+  assert.equal(r.results[0].service, 'web.push.apple.com');
+});

@@ -440,11 +440,11 @@ test('reste à faire sur les fiches : raison (document manquant, scan illisible,
   assert.ok(!r.employees.some((e) => e.employee_id === old.id), 'les anciens salariés ne sont pas listés');
   const L = r.employees.find((e) => e.employee_id === lea.id);
   const it = (f) => L.items.find((i) => i.field === f);
-  assert.equal(it('iban').reason, 'scan'); assert.equal(it('iban').doc.title, 'RIB scanné');
+  assert.equal(it('iban').reason, 'employee', 'RIB : action du salarié, pas de l\'administrateur');
   assert.equal(it('medical').reason, 'none');
   assert.equal(it('mutuelle_proof').reason, 'none');
   assert.equal(it('ebulletin').reason, 'employee'); assert.match(it('ebulletin').todo, /Accès des salariés/);
-  assert.ok(r.by_reason.scan >= 1 && r.total >= 4);
+  assert.ok(r.total >= 2, 'visite médicale et justificatif de dispense restent à faire');
 });
 
 test('lecture des scans par l\'IA : option à activer, cases vides remplies, IBAN à confirmer, document lu une seule fois', async (t) => {
@@ -760,4 +760,21 @@ test('régularisation : correction proposée (entrée changée en départ, heure
   assert.equal(up.ts, new Date('2026-12-08T08:00:00+04:00').toISOString());
   assert.equal((await a('PUT', `/api/punches/${p814.id}`, { time: '08:00' })).error, 'Motif obligatoire');
   assert.ok((await a('DELETE', `/api/punches/${p814.id}`, { note: 'Doublon' })).ok);
+});
+
+test('reste à faire : « Rechercher partout » retrouve un document rangé chez un autre salarié', async (t) => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  const client = setup(t); const a = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const lina = await (await a('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2020-01-06', contract_type: 'CDI' })).json();
+  const paul = await (await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2020-01-06', contract_type: 'CDI' })).json();
+  const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica);
+  d.addPage([595, 842]).drawText('Attestation de suivi individuel de l\'etat de sante - Madame Lina TESTA - vue le 03/02/2025', { x: 40, y: 700, size: 10, font: f });
+  await a('POST', `/api/documents/upload?employee_id=${paul.id}&kind=medecine&title=${encodeURIComponent('Visite médicale')}`, null, Buffer.from(await d.save()));
+  const r = await (await a('POST', '/api/employees/a-completer/rechercher', {})).json();
+  const hit = r.found.find((x) => x.employee_id === lina.id && x.field === 'medical');
+  assert.ok(hit, JSON.stringify(r));
+  assert.equal(hit.from, 'Paul EXEMPLO');
+  const docs = await (await a('GET', '/api/documents?scope=all')).json();
+  assert.equal(docs.find((x) => x.title === 'Visite médicale').first_name, 'Lina', 'document rangé chez Lina');
 });

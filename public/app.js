@@ -3564,7 +3564,14 @@ async function disablePush() {
 }
 
 async function viewAppli(v) {
-  const [sub, st, ver] = await Promise.all([pushSubscription().catch(() => null), api('GET', '/api/push/status').catch(() => ({ devices: 0 })), api('GET', '/api/version').catch(() => ({}))]);
+  const sub0 = await pushSubscription().catch(() => null);
+  let [st, ver] = await Promise.all([api('GET', `/api/push/status${sub0 ? `?endpoint=${encodeURIComponent(sub0.endpoint)}` : ''}`).catch(() => ({ devices: 0 })), api('GET', '/api/version').catch(() => ({}))]);
+  // Abonnement présent sur l'appareil mais inconnu du serveur (réinstallation, changement de compte) : réenregistré sans rien demander
+  if (sub0 && st.this_device === false && Notification.permission === 'granted') {
+    await api('POST', '/api/push/subscribe', { subscription: sub0.toJSON(), device: `${IS_IOS() ? 'iPhone/iPad' : /android/i.test(navigator.userAgent) ? 'Android' : 'Ordinateur'}${IS_STANDALONE() ? ' (application)' : ''}` }).catch(() => {});
+    st = await api('GET', `/api/push/status?endpoint=${encodeURIComponent(sub0.endpoint)}`).catch(() => st);
+  }
+  const sub = sub0 && Notification.permission === 'granted' ? sub0 : null;
   const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
   v.innerHTML = `<h1>Application et notifications</h1>
@@ -3578,12 +3585,31 @@ async function viewAppli(v) {
     <div class="card"><h2>Notifications</h2>
       <p class="small">${mgr ? 'Demandes de congé, notes de frais et arrêts à valider, annonces à valider, messages privés.' : 'Réponse à vos demandes de congé et notes de frais, nouveau document dans votre coffre-fort (bulletin, document à signer), messages privés.'} Le contenu reste discret : ni montant, ni motif.</p>
       ${!supported ? `<p class="small warn-t">${IS_IOS() && !IS_STANDALONE() ? "Sur iPhone et iPad, les notifications fonctionnent une fois ZotRH installée sur l'écran d'accueil (iOS 16.4 ou plus récent)." : 'Ce navigateur ne permet pas les notifications.'}</p>`
-      : sub ? `<p><span class="pill ok">activées sur cet appareil</span>${st.devices > 1 ? ` <small class="muted">${st.devices} appareils au total</small>` : ''}</p><div class="row"><button type="button" class="ghost" id="pushtest">Envoyer une notification d'essai</button><button type="button" class="ghost" id="pushoff">Désactiver sur cet appareil</button></div>`
+      : sub ? `<p><span class="pill ok">activées sur cet appareil</span>${st.devices > 1 ? ` <small class="muted">${st.devices} appareils au total</small>` : ''}</p><div class="row"><button type="button" class="ghost" id="pushtest">Envoyer une notification d'essai</button><button type="button" class="ghost" id="pushlocal">Tester l'affichage sur cet appareil</button><button type="button" class="ghost" id="pushreset">Réinitialiser les notifications sur cet appareil</button><button type="button" class="ghost" id="pushoff">Désactiver sur cet appareil</button></div><div id="pushres"></div>
+        ${st.list?.length ? `<details class="small" style="margin-top:8px"><summary>Mes appareils (${st.list.length})</summary><ul>${st.list.map((x) => `<li>${esc(x.device || 'Appareil')}${x.this_device ? ' <strong>(celui-ci)</strong>' : ''} · ${x.last_ok_at ? `dernière notification reçue par le service le ${fr(x.last_ok_at)}` : 'aucune notification encore envoyée'}</li>`).join('')}</ul></details>` : ''}
+        <details class="small" style="margin-top:8px"><summary>Rien ne s'affiche ?</summary><ol>
+          <li><strong>iPhone</strong> : ZotRH doit être ouverte depuis l'icône de l'écran d'accueil (pas dans Safari). Réglages › Notifications › ZotRH : « Autoriser les notifications » et « Bannières » activés. Le mode Concentration (Ne pas déranger) masque les notifications.</li>
+          <li><strong>Android</strong> : Paramètres › Applications › ZotRH (ou Chrome) › Notifications : activées. Désactivez l'économiseur de batterie pour ZotRH.</li>
+          <li>Touchez « Tester l'affichage sur cet appareil » : si cette notification n'apparaît pas, c'est un réglage du téléphone. Si elle apparaît mais pas l'essai, touchez « Réinitialiser les notifications sur cet appareil ».</li></ol></details>`
       : `<button type="button" id="pushon">Activer les notifications sur cet appareil</button>${st.devices ? ` <small class="muted">déjà activées sur ${st.devices} autre(s) appareil(s)</small>` : ''}`}</div>`;
   v.querySelectorAll('[data-install]').forEach((b) => b.addEventListener('click', async () => { if (!INSTALL_PROMPT) return; INSTALL_PROMPT.prompt(); await INSTALL_PROMPT.userChoice.catch(() => {}); INSTALL_PROMPT = null; viewAppli(v); }));
   $('#pushon')?.addEventListener('click', async () => { try { await enablePush(); toast('Notifications activées'); viewAppli(v); } catch (e) { toast(e.message); } });
   $('#pushoff')?.addEventListener('click', async () => { await disablePush(); toast('Notifications désactivées sur cet appareil'); viewAppli(v); });
-  $('#pushtest')?.addEventListener('click', async () => { const r = await api('POST', '/api/push/test').catch((e) => { toast(e.message); return null; }); if (r) toast(r.sent ? 'Notification envoyée' : "Aucun appareil n'a reçu la notification : désactivez puis réactivez"); });
+  $('#pushtest')?.addEventListener('click', async () => {
+    const r = await api('POST', '/api/push/test', { endpoint: sub?.endpoint || '' }).catch((e) => { toast(e.message); return null; });
+    if (!r) return;
+    const me = r.results.find((x) => x.this_device);
+    $('#pushres').innerHTML = `<div class="alert ${me && !me.ok ? 'medium' : 'info'}" style="display:block;margin-top:8px">
+      ${!r.results.length ? 'Aucun appareil abonné : touchez « Réinitialiser les notifications sur cet appareil ».' : `<ul style="margin:0">${r.results.map((x) => `<li>${esc(x.device || 'Appareil')}${x.this_device ? ' <strong>(celui-ci)</strong>' : ''} : ${x.ok ? '<span class="pill ok">envoyée</span> elle doit apparaître dans quelques secondes' : `<span class="pill bad">échec</span> ${esc(x.message)}${x.hint ? `<br><small>${esc(x.hint)}</small>` : ''}`}</li>`).join('')}</ul>`}
+      ${me?.ok ? '<p class="small" style="margin:6px 0 0">Envoyée mais rien ne s\'affiche ? C\'est un réglage du téléphone : voir « Rien ne s\'affiche ? » ci-dessous.</p>' : ''}
+      ${sub && !me ? '<p class="small" style="margin:6px 0 0">Cet appareil n\'est pas dans la liste : touchez « Réinitialiser les notifications sur cet appareil ».</p>' : ''}</div>`;
+  });
+  $('#pushlocal')?.addEventListener('click', async () => {
+    try { const reg = await navigator.serviceWorker.ready; await reg.showNotification('ZotRH', { body: 'Affichage des notifications : OK sur cet appareil.', icon: '/icons/icon-192.png', tag: `local-${Date.now()}` }); toast('Notification affichée ? Sinon, vérifiez les réglages du téléphone'); } catch (e) { toast(`Affichage impossible : ${e.message}`); }
+  });
+  $('#pushreset')?.addEventListener('click', async () => {
+    try { await disablePush(); await enablePush(); toast('Notifications réinitialisées : faites un essai'); viewAppli(v); } catch (e) { toast(e.message); }
+  });
 }
 
 // ---------------- Logo et modèles de documents ----------------
@@ -5437,21 +5463,37 @@ async function salaryPanel(box) {
 const FIN_DOCS = ['Certificat de travail', 'Attestation France Travail', 'Reçu pour solde de tout compte', 'Rupture conventionnelle (convention et homologation)', 'Lettre de démission', 'Lettre de licenciement', 'Autre document de fin de contrat'];
 const key0 = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+/** Listes « à faire » par motif : documents manquants, scans illisibles, à vérifier, à confirmer, en attente des salariés. */
+function todoSections(r) {
+  const rows = (reasons) => r.employees.flatMap((e) => e.items.filter((i) => reasons.includes(i.reason)).map((i) => ({ e, i })));
+  const btns = (e, i) => `<span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir le document</button>` : ''}${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Saisir dans la fiche</button></span>`;
+  const table = (list, withDoc) => `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th>${withDoc ? '<th>Document</th>' : ''}<th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
+    ${list.map(({ e, i }) => `<tr><td><strong>${esc(e.employee)}</strong></td><td>${esc(i.label)}</td>${withDoc ? `<td class="small">${i.doc ? esc(i.doc.title) : '—'}</td>` : ''}<td class="small" style="white-space:normal;max-width:460px">${esc(i.todo)}</td><td>${btns(e, i)}</td></tr>`).join('')}</tbody></table></div>`;
+  const none = rows(['none']), scan = rows(['scan']), unread = rows(['unread']), check = rows(['check']), wait = rows(['employee', 'asked']);
+  const sec = (id, title, n, hint, body, open = true) => n ? `<details class="tdsec" id="${id}" ${open ? 'open' : ''}><summary><strong>${title}</strong> <span class="pill">${n}</span></summary><p class="small muted">${hint}</p>${body}</details>` : '';
+  return sec('tdnone', 'Documents manquants', none.length, 'Aucun document dans le coffre-fort du salarié pour retrouver l\'information. « Rechercher partout » fouille les documents de l\'entreprise et les coffres-forts des autres salariés (document mal rangé) ; ce qui n\'est trouvé nulle part est à demander au salarié ou à saisir.',
+    `<p><button type="button" id="tdsearch">Rechercher partout</button> <span id="tdsearchres" class="small"></span></p>${table(none, false)}`)
+    + sec('tdscan', 'Scans illisibles', scan.length, 'Le document existe mais c\'est une photo ou un scan : ZotRH ne peut pas lire le texte. Pour chacun, décidez : 1. « Voir le document », 2. si c\'est le bon document, recopiez l\'information avec « Saisir dans la fiche » ; sinon « Demander au salarié ». Avec la lecture par l\'IA activée, ils sont lus automatiquement.', table(scan, true))
+    + sec('tdunread', 'À vérifier', unread.length, 'Le document a du texte mais l\'information n\'y est pas écrite clairement : ouvrez-le, puis saisissez l\'information ou demandez-la au salarié.', table(unread, true))
+    + sec('tdcheck', 'À confirmer', check.length, 'Information lue dans un document : vérifiez-la une fois avec un bulletin, puis confirmez dans la fiche.', table(check, true))
+    + sec('tdwait', 'En attente des salariés (rien à faire de votre côté)', wait.length, 'Chaque salarié voit ces demandes dans « À compléter » sur son accueil (RIB, justificatifs, bulletin en ligne…) et reçoit une notification. Ils ne comptent pas dans votre total.', table(wait, false), false)
+    || '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>';
+}
+
 async function todoPanel(box, emps, sites) {
   box.innerHTML = '<div class="card"><p class="muted">Lecture des documents des coffres-forts…</p></div>';
   const [r, ia] = await Promise.all([api('GET', '/api/employees/a-completer'), api('GET', '/api/lecture-ia').catch(() => null)]);
   const TAG = { none: ['warn', 'document manquant'], scan: ['warn', 'scan illisible'], unread: ['', 'à vérifier'], employee: ['', 'en attente du salarié'], check: ['', 'à confirmer'], asked: ['ok', 'demandé au salarié'] };
   const askList = r.employees.flatMap((e) => e.items.filter((i) => i.askable).map((i) => ({ employee_id: e.employee_id, field: i.field })));
   const b = r.by_reason;
-  const ibanIds = r.employees.filter((e) => e.items.some((i) => i.field === 'iban_check')).map((e) => e.employee_id);
   box.innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2>Ce qu'il vous reste à faire (${r.total})</h2><button type="button" class="ghost small" id="todoclose">Fermer</button></div>
     ${r.vault_docs === 0 ? `<div class="alert info" style="display:block"><strong>Votre coffre-fort est vide.</strong> Cette liste ne compte pas des documents : ce sont les informations qui manquent sur les fiches de vos salariés en poste (visite médicale, mutuelle, IBAN, salaire…). Elle se videra au fur et à mesure : quand vous réimporterez vos dossiers (« Importer des dossiers »), ZotRH remplira lui-même ce qu'il trouve, et quand les salariés compléteront leur espace.</div>` : ''}
     ${r.total ? `<p class="small muted">${r.vault_docs === 0 ? 'Informations manquantes sur les fiches :' : 'ZotRH a d\'abord relu tous les documents des coffres-forts et rempli ce qu\'il a pu. Voici ce qu\'il ne peut pas faire seul, et pourquoi :'}</p>
-    <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Le détail est dans le tableau ci-dessous : demandez-la au salarié (visite médicale, mutuelle, RIB, coordonnées), importez le document, ou saisissez l'information.</li>` : ''}
+    <ul class="small">${b.none ? `<li><strong>${b.none} information(s) manquante(s)</strong> : aucun document dans le coffre-fort pour la retrouver. Le détail est dans le tableau ci-dessous : demandez-la au salarié (visite médicale, mutuelle, coordonnées), importez le document, ou saisissez l'information. « Rechercher partout » vérifie d'abord qu'il n'est pas rangé ailleurs.</li>` : ''}
       ${b.scan ? `<li><strong>${b.scan} scan(s) illisible(s)</strong> : le document est une photo ou un scan. Activez la lecture par l'IA ci-dessous : ils seront lus et rangés automatiquement, au fur et à mesure.</li>` : ''}
       ${b.unread ? `<li><strong>${b.unread} à vérifier</strong> : le document a du texte, mais l'information n'y est pas écrite clairement (mise en page inhabituelle). La lecture par l'IA les relit aussi ; sinon, demandez l'information au salarié.</li>` : ''}
-      ${askList.length ? `<li><button type="button" class="small" id="tdaskall">Demander aux salariés concernés (${askList.length})</button> <span class="muted">visite médicale, mutuelle, RIB, coordonnées : chacun le verra dans « À compléter » sur son accueil, avec un bouton pour envoyer son justificatif</span></li>` : ''}
-      ${b.check ? `<li><strong>${b.check} à confirmer</strong> (IBAN sans RIB à son nom, salaires lus dans un document)${ibanIds.length ? ` <button type="button" class="ghost small" id="tdibanask">Supprimer ces RIB et demander le compte aux salariés (${ibanIds.length})</button>` : ''}</li>` : ''}</ul>
+      ${askList.length ? `<li><button type="button" class="small" id="tdaskall">Demander aux salariés concernés (${askList.length})</button> <span class="muted">visite médicale, mutuelle, coordonnées : chacun le verra dans « À compléter » sur son accueil, avec un bouton pour envoyer son justificatif</span></li>` : ''}
+      ${b.check ? `<li><strong>${b.check} à confirmer</strong> : salaire lu dans un document, à vérifier avec un bulletin.</li>` : ''}</ul>
     ${b.employee || b.asked ? `<p class="small muted">En attente des salariés, rien à faire de votre côté : ${b.asked ? `${b.asked} information(s) demandée(s)` : ''}${b.asked && b.employee ? ' · ' : ''}${b.employee ? `${b.employee} salarié(s) n'ont pas encore lu l'information sur le bulletin de paie en ligne (la loi impose de les informer et de leur laisser le choix du papier : ils confirment eux-mêmes à leur première connexion ; ceux qui n'ont pas encore d'espace doivent d'abord être invités)` : ''}. Ces lignes ne comptent pas dans votre total.</p>` : ''}
     ${ia && ia.available ? `<details class="alert low" id="iabox" style="display:block;margin:10px 0"${ia.available && ia.enabled ? ' open' : ''}><summary style="cursor:pointer"><strong>Lecture des scans par l'intelligence artificielle</strong> <small class="muted">${!ia.available ? 'non configurée' : ia.enabled ? 'activée' : 'désactivée'} (facultatif)</small></summary>
       <p class="small" style="margin:4px 0">Pour les documents que ZotRH ne sait pas lire (scans, photos), le document est envoyé à Claude (Anthropic, États-Unis), <strong>sans le nom du salarié</strong>. Seules les cases vides sont remplies ; un IBAN lu ainsi reste à confirmer avec le salarié avant le virement. Le registre RGPD et la note d'information des salariés le mentionnent.</p>
@@ -5460,19 +5502,26 @@ async function todoPanel(box, emps, sites) {
         <button type="button" class="ghost small" id="iatest">Tester la connexion</button> <span id="iatestres"></span></p>
       ${ia.enabled ? `<p class="small" style="margin:6px 0">Les scans sont lus <strong>automatiquement, au fur et à mesure</strong> (quelques documents toutes les 4 minutes, nouveaux imports compris), puis rangés et reportés sur les fiches. Un RIB n'est gardé que s'il est au nom du salarié.</p>` : ''}
       ${ia.enabled ? (ia.pending ? `<p style="margin-top:8px"><button type="button" id="iago">Tout lire maintenant (${ia.pending})</button> <small class="muted">sinon la lecture se fait toute seule ; environ 10 secondes par document</small></p>` : '<p class="small muted" style="margin-top:6px">Aucun document en attente : l\'IA a déjà lu tous les documents utiles. Ce qui reste ci-dessous est à demander au salarié ou à saisir.</p>') : ''}<div id="iares"></div>`}</details>` : ''}
-    <div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th><th>Pourquoi</th><th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
-    ${r.employees.map((e) => e.items.map((i, n) => `<tr>${n ? '<td></td>' : `<td><strong>${esc(e.employee)}</strong></td>`}<td>${esc(i.label)}</td><td><span class="pill ${TAG[i.reason][0]}">${TAG[i.reason][1]}</span></td>
-      <td class="small" style="white-space:normal;max-width:520px">${esc(i.todo)}</td>
-      <td><span class="slipbtns">${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Ouvrir la fiche</button></span></td></tr>`).join('')).join('')}
-    </tbody></table></div>` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
+    ${todoSections(r)}` : '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>'}</div>`;
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#todoclose').addEventListener('click', () => { box.innerHTML = ''; });
   const ask = async (items) => { try { const x = await api('POST', '/api/employees/demander', { items }); toast(`${x.asked} demande(s) envoyée(s) à ${x.employees} salarié(s)`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); } };
   box.querySelectorAll('[data-tdask]').forEach((x) => x.addEventListener('click', () => ask([{ employee_id: Number(x.dataset.tdask), field: x.dataset.f }])));
   $('#tdaskall')?.addEventListener('click', () => { if (confirm(`Demander ces ${askList.length} information(s) aux salariés concernés ? Chacun les verra sur son accueil (« À compléter ») et recevra une notification.`)) ask(askList); });
-  $('#tdibanask')?.addEventListener('click', async () => {
-    if (!confirm(`Pour ${ibanIds.length} salarié(s), aucun RIB à leur nom ne confirme l'IBAN lu. Effacer ces IBAN et supprimer ces RIB ? Chaque salarié indiquera son compte dans son espace (« À compléter »), avec son RIB. Les salariés sans compte ZotRH devront d'abord être invités.`)) return;
-    try { const x = await api('POST', '/api/banque/iban-a-demander'); toast(`${x.cleared} IBAN effacé(s), ${x.removed} RIB supprimé(s) : les salariés sont invités à indiquer leur compte`); todoPanel(box, emps, sites); } catch (e) { toast(e.message); }
+  $('#tdsearch')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; $('#tdsearchres').textContent = 'Recherche dans tous les documents… (jusqu\'à une minute)';
+    try {
+      const x = await api('POST', '/api/employees/a-completer/rechercher', {});
+      const li = (a, f) => a.map((y) => `<li>${f(y)}</li>`).join('');
+      await todoPanel(box, emps, sites);
+      const out = $('#tdsearchres'); if (!out) return;
+      out.innerHTML = `<div class="alert info" style="display:block;margin-top:8px"><strong>Recherche terminée</strong> : ${x.documents_checked} document(s) parcouru(s) pour ${x.searched} information(s) manquante(s).${x.rescued ? ` ${x.rescued} document(s) personnel(s) retiré(s) des documents de l'entreprise et rangé(s) chez le salarié.` : ''}
+        ${x.found.length ? `<p><strong>Retrouvés et rangés (${x.found.length})</strong></p><ul>${li(x.found, (y) => `${esc(y.employee)} — ${esc(y.label)} : « ${esc(y.title)} »${y.from ? ` (était chez ${esc(y.from)})` : ''}`)}</ul>` : ''}
+        ${x.suggestions.length ? `<p><strong>À décider (${x.suggestions.length})</strong> : le document porte aussi le nom de la personne chez qui il est rangé.</p><ul>${li(x.suggestions, (y) => `${esc(y.employee)} — ${esc(y.label)} : « ${esc(y.title)} » chez ${esc(y.from || '?')} <button type="button" class="ghost small" data-tdv="${y.doc_id}" data-t="${esc(y.title)}">Voir</button> <button type="button" class="small" data-tdmv="${y.doc_id}" data-e="${y.employee_id}">Ranger chez ${esc(y.employee)}</button>`)}</ul>` : ''}
+        ${x.not_found.length ? `<p><strong>Introuvables (${x.not_found.length})</strong> : aucun document nulle part. Demandez-les au salarié (bouton « Demander aux salariés concernés ») ou saisissez l'information.</p><ul>${li(x.not_found, (y) => `${esc(y.employee)} — ${esc(y.label)}`)}</ul>` : ''}</div>`;
+      out.querySelectorAll('[data-tdv]').forEach((y) => y.addEventListener('click', () => previewDoc(`/api/documents/${y.dataset.tdv}/file`, y.dataset.t)));
+      out.querySelectorAll('[data-tdmv]').forEach((y) => y.addEventListener('click', async () => { try { await api('POST', '/api/employees/a-completer/ranger', { doc_id: Number(y.dataset.tdmv), employee_id: Number(y.dataset.e) }); toast('Document rangé'); y.closest('li').remove(); } catch (e) { toast(e.message); } }));
+    } catch (e) { toast(e.message); ev.target.disabled = false; $('#tdsearchres').textContent = ''; }
   });
   $('#iaon')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: true }); toast('Lecture par l\'IA activée'); todoPanel(box, emps, sites); });
   $('#iaoff')?.addEventListener('click', async () => { await api('PUT', '/api/lecture-ia', { enabled: false }); toast('Lecture par l\'IA désactivée'); todoPanel(box, emps, sites); });

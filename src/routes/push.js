@@ -18,10 +18,22 @@ function create({ q, sender, also }) {
     }
     return keys;
   }
+  const subject = () => { const u = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''); return /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/i.test(u) && !/localhost/i.test(u) ? u : 'https://app.zotrh.com'; };
+  /** Explication d'un refus du service de notifications (Apple, Google, Mozilla, Microsoft), en clair. */
+  function explain(err) {
+    const code = err?.statusCode, body = String(err?.body || err?.message || '').slice(0, 200);
+    if ([404, 410].includes(code)) return { code, message: 'Abonnement expiré (application réinstallée ou notifications retirées)', hint: 'Sur cet appareil, touchez « Réinitialiser les notifications sur cet appareil ».' };
+    if (code === 403 || /BadJwtToken|VapidPkHashMismatch|InvalidJwt/i.test(body)) return { code, message: `Refusé par le service de notifications (${body || code})`, hint: 'Réinitialisez les notifications sur cet appareil. Si cela persiste, vérifiez PUBLIC_URL (https://app.zotrh.com) dans la configuration du serveur.' };
+    if (code === 413) return { code, message: 'Notification trop longue', hint: '' };
+    if (code === 429) return { code, message: 'Trop de notifications envoyées, réessayez dans quelques minutes', hint: '' };
+    if (/ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|timeout/i.test(`${err?.code || ''} ${body}`)) return { code: err?.code || 'réseau', message: 'Le serveur ne parvient pas à joindre le service de notifications', hint: 'Vérifiez que le serveur peut sortir vers Internet en HTTPS (port 443).' };
+    return { code: code || 'erreur', message: body || 'Erreur inconnue', hint: '' };
+  }
   const send = sender || ((sub, payload) => {
     const k = vapid();
     return webpush.sendNotification(sub, payload, {
-      vapidDetails: { subject: process.env.PUBLIC_URL || 'https://app.zotrh.com', publicKey: k.publicKey, privateKey: k.privateKey }, TTL: 24 * 3600,
+      // Apple exige un « sujet » https:// (ou mailto:) valide ; urgence haute : livrée tout de suite même téléphone en veille (Android)
+      vapidDetails: { subject: subject(), publicKey: k.publicKey, privateKey: k.privateKey }, TTL: 24 * 3600, urgency: 'high', timeout: 10000,
     });
   });
 
@@ -40,6 +52,7 @@ function create({ q, sender, also }) {
       } catch (err) {
         // Abonnement expiré ou retiré par l'appareil : on l'oublie
         if (err && [404, 410].includes(err.statusCode)) q.run('DELETE FROM push_subscriptions WHERE id = ?', s.id);
+        else console.error(`[push] envoi refusé : ${explain(err).code} ${explain(err).message}`);
         return 0;
       }
     })).then((r) => r.reduce((a, b) => a + b, 0)).catch(() => 0);
@@ -73,9 +86,33 @@ function create({ q, sender, also }) {
       q.run('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?', String((req.body || {}).endpoint || ''), req.user.id);
       res.json({ ok: true });
     });
-    app.get('/api/push/status', auth, (req, res) => res.json({ devices: q.get('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?', req.user.id).n }));
+    app.get('/api/push/status', auth, (req, res) => {
+      const list = q.all('SELECT endpoint, device, last_ok_at FROM push_subscriptions WHERE user_id = ? ORDER BY id', req.user.id);
+      const ep = String(req.query.endpoint || '');
+      res.json({ devices: list.length, this_device: ep ? list.some((x) => x.endpoint === ep) : null,
+        list: list.map((x) => ({ device: x.device, last_ok_at: x.last_ok_at, service: (() => { try { return new URL(x.endpoint).hostname; } catch { return ''; } })(), this_device: x.endpoint === ep })) });
+    });
     app.post('/api/push/test', auth, async (req, res, next) => {
-      try { res.json({ sent: await toUsers([req.user.id], { title: 'ZotRH', body: 'Les notifications fonctionnent sur cet appareil.', url: '/', tag: 'test' }) }); } catch (err) { next(err); }
+      // Essai détaillé, appareil par appareil : la raison d'un échec est affichée (au lieu d'un simple « 0 envoyé »)
+      try {
+        const subs = q.all('SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY id', req.user.id);
+        const ep = String(req.body?.endpoint || '');
+        const payload = JSON.stringify({ title: 'ZotRH', body: 'Les notifications fonctionnent sur cet appareil.', url: '/', tag: `test-${Date.now()}` });
+        const results = await Promise.all(subs.map(async (sb) => {
+          const base = { device: sb.device, this_device: sb.endpoint === ep, service: (() => { try { return new URL(sb.endpoint).hostname; } catch { return ''; } })() };
+          try {
+            await send({ endpoint: sb.endpoint, keys: JSON.parse(sb.keys) }, payload);
+            q.run("UPDATE push_subscriptions SET last_ok_at = datetime('now') WHERE id = ?", sb.id);
+            return { ...base, ok: true };
+          } catch (err) {
+            const x = explain(err);
+            if ([404, 410].includes(err?.statusCode)) q.run('DELETE FROM push_subscriptions WHERE id = ?', sb.id);
+            console.error(`[push] essai refusé (${base.service}) : ${x.code} ${x.message}`);
+            return { ...base, ok: false, ...x };
+          }
+        }));
+        res.json({ sent: results.filter((r) => r.ok).length, results });
+      } catch (err) { next(err); }
     });
   }
 

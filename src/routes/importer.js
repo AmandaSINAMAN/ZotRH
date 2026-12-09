@@ -1242,6 +1242,18 @@ function register(app, ctx) {
     if (e.mutuelle === 'a_traiter') items.push({ key: 'mutuelle', label: 'Votre choix pour la mutuelle', text: 'Adhérer à la mutuelle de l\'entreprise, ou demander une dispense avec un justificatif.', href: '#/mutuelle' });
     if (e.mutuelle === 'dispense' && !e.mutuelle_proof) items.push({ key: 'mutuelle_proof', label: 'Justificatif de dispense de mutuelle', text: 'Envoyez l\'attestation de votre autre mutuelle (conjoint, CSS…).', upload: 'mutuelle', sent: sent.has('mutuelle_proof') });
     if (!e.medical_visit_date && asked.has('medical')) items.push({ key: 'medical', label: 'Attestation de visite médicale', text: 'Si vous avez déjà passé la visite d\'information et de prévention (médecine du travail), envoyez l\'attestation qui vous a été remise. Sinon, le service RH organisera la visite.', upload: 'medecine', sent: sent.has('medical') });
+    if (e.iban_enc && !e.iban_checked_at && !ibanPending) items.push({ key: 'iban_confirm', label: 'Confirmer votre compte bancaire', text: 'Envoyez votre RIB (photo ou PDF) pour confirmer le compte sur lequel votre salaire est versé.', href: '#/mes-coordonnees' });
+    const toSign = q.all('SELECT action FROM documents WHERE employee_id = ? AND action IS NOT NULL AND action_done_at IS NULL', e.id);
+    const nSign = toSign.filter((d) => d.action === 'sign').length, nRead = toSign.length - nSign;
+    if (nSign) items.push({ key: 'sign', label: `${nSign} document(s) à signer`, text: 'Contrat, avenant, bon de remise de matériel, compte rendu d\'entretien… : ouvrez-les dans votre coffre-fort pour les signer.', href: '#/coffre' });
+    if (nRead) items.push({ key: 'ack', label: `${nRead} document(s) à lire`, text: 'Le service RH vous demande de confirmer que vous les avez lus (accusé de lecture).', href: '#/coffre' });
+    const nJust = q.get("SELECT COUNT(*) AS n FROM time_requests WHERE employee_id = ? AND status = 'to_justify'", e.id).n;
+    if (nJust) items.push({ key: 'justify', label: `${nJust} badgeage(s) à expliquer`, text: 'Retard, arrivée en avance ou départ après l\'heure prévue : indiquez rapidement la raison.', href: '#/badger' });
+    if (req.user.id) {
+      const files = q.all('SELECT f.id, f.meta FROM company_files f WHERE f.company_id = ? AND f.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM company_file_acks a WHERE a.file_id = f.id AND a.user_id = ?)', req.user.company_id, req.user.id)
+        .filter((f) => { try { return JSON.parse(f.meta || '{}').ack; } catch { return false; } });
+      if (files.length) items.push({ key: 'affichage', label: `${files.length} document(s) de l'entreprise à lire`, text: 'Règlement intérieur, charte… : cliquez « J\'ai pris connaissance » après lecture.', href: '#/affichage' });
+    }
     if (!e.ebulletin_optout && !e.ebulletin_info_at) items.push({ key: 'ebulletin', label: 'Vos bulletins de paie en ligne', text: 'Lisez l\'information sur le bulletin électronique et confirmez (ou choisissez le papier).', href: '#/coffre' });
     res.json({ items });
   });
@@ -1299,8 +1311,12 @@ function register(app, ctx) {
       if (!e.medical_visit_date && !intern) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
       if (e.mutuelle === 'a_traiter' && !intern) push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
       if (e.mutuelle === 'dispense' && !e.mutuelle_proof && !intern) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
-      if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB enregistré. Le salarié peut l\'indiquer lui-même dans son espace (Mes coordonnées, avec son RIB) : vous validez ensuite sa demande en haut de la page Salariés. Vous pouvez aussi le saisir dans la fiche.'));
-      else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document, mais aucun RIB à son nom ne permet de le confirmer. Utilisez « Supprimer ces RIB et demander le compte aux salariés » : le salarié l\'indiquera lui-même dans son espace.' });
+      // RIB : c'est le salarié qui l'indique depuis son accueil (avec son RIB) ; rien à faire pour l'administrateur
+      if (!e.iban_enc || !e.iban_checked_at) {
+        const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
+        items.push({ field: e.iban_enc ? 'iban_check' : 'iban', label: e.iban_enc ? 'IBAN à confirmer' : 'IBAN', reason: 'employee', doc: null,
+          todo: acc ? (e.iban_enc ? 'Le salarié confirme son compte depuis son accueil en envoyant son RIB.' : 'Le salarié indique son compte depuis son accueil, avec son RIB.') : 'Le salarié indiquera son compte avec son RIB dès sa première connexion : invitez-le dans son espace.' });
+      }
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
         items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
@@ -1595,6 +1611,65 @@ function register(app, ctx) {
   setTimeout(async () => {
     try { for (const c of q.all('SELECT id FROM companies')) { const r = await contractDatesFromDocs(c.id, { budgetMs: 60000 }); if (r.filled.length) console.log(`[contrats] société ${c.id} : ${r.filled.length} fiche(s) mise(s) à jour`); } } catch (err) { console.error('[contrats] lecture des dates', err.message); }
   }, 8000).unref();
+  /**
+   * Recherche des documents manquants partout : documents personnels rangés dans les documents de l'entreprise
+   * (remis dans le bon coffre-fort), puis coffres-forts des autres salariés. Un document est déplacé seulement
+   * s'il porte le nom de la personne et pas celui du salarié chez qui il est rangé ; sinon il est proposé.
+   */
+  const SEARCH_KINDS = { medical: ['medecine'], mutuelle: ['mutuelle'], mutuelle_proof: ['mutuelle'], gross: ['bulletin', 'contrat', 'avenant'] };
+  async function searchMissing(companyId, userId) {
+    const t0 = Date.now();
+    let rescued = 0; try { rescued = (await rescuePersonal(companyId, { userId }))?.moved?.length || 0; } catch { /* rien */ }
+    const todo = await todoFiches(companyId);
+    const want = todo.employees.flatMap((x) => x.items.filter((i) => i.reason === 'none' && SEARCH_KINDS[i.field]).map((i) => ({ employee_id: x.employee_id, employee: x.employee, field: i.field, label: i.label })));
+    const emps = new Map(q.all('SELECT * FROM employees WHERE company_id = ?', companyId).map((e) => [e.id, e]));
+    const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); if (/mutuelle|dispense|complementaire sante|refus d.?adhesion/.test(t)) return 'mutuelle'; if (/medecin|visite|aptitude|sante au travail|\bvip\b/.test(t)) return 'medecine'; return d.kind; };
+    const docs = q.all('SELECT id, employee_id, kind, title, original_name, mime, storage_key, size_bytes FROM documents WHERE company_id = ?', companyId);
+    const texts = new Map();
+    const textOfDoc = async (d) => {
+      if (texts.has(d.id)) return texts.get(d.id);
+      let t = '';
+      if (d.size_bytes <= 15 * 1024 * 1024 && Date.now() - t0 < 40000) { try { t = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), d.mime || 'application/pdf'); } catch { t = ''; } }
+      texts.set(d.id, t); return t;
+    };
+    const found = [], suggestions = [], notFound = [];
+    for (const w of want) {
+      const e = emps.get(w.employee_id);
+      let hit = null;
+      for (const d of docs.filter((x) => x.employee_id !== e.id && SEARCH_KINDS[w.field].includes(kindOf(x)))) {
+        const owner = emps.get(d.employee_id);
+        const head = `${d.title} ${d.original_name || ''}`;
+        const forE = nameOnDoc(head, e) || nameOnDoc(await textOfDoc(d), e);
+        if (!forE) continue;
+        const forOwner = owner && (nameOnDoc(head, owner) || nameOnDoc(await textOfDoc(d), owner));
+        hit = { doc_id: d.id, title: d.title, from: owner ? empName(owner) : null, sure: !forOwner };
+        break;
+      }
+      if (hit?.sure) {
+        q.run('UPDATE documents SET employee_id = ?, place_ok = 1 WHERE id = ?', e.id, hit.doc_id);
+        const d = docs.find((x) => x.id === hit.doc_id); if (d) d.employee_id = e.id;
+        found.push({ ...w, ...hit });
+      } else if (hit) suggestions.push({ ...w, ...hit });
+      else notFound.push(w);
+    }
+    if (found.length) { try { await ficheFromDocs(companyId); } catch { /* rien */ } }
+    return { searched: want.length, rescued, found, suggestions, not_found: notFound, documents_checked: docs.length };
+  }
+  app.post('/api/employees/a-completer/rechercher', auth, role('admin'), async (req, res, next) => {
+    try { const r = await searchMissing(req.user.company_id, req.user.id); audit(req, 'documents.recherche_manquants', { found: r.found.length, suggestions: r.suggestions.length }); res.json(r); } catch (err) { next(err); }
+  });
+  /** Décision de l'administrateur sur un document proposé : le ranger chez le salarié concerné. */
+  app.post('/api/employees/a-completer/ranger', auth, role('admin'), async (req, res, next) => {
+    try {
+      const d = q.get('SELECT id FROM documents WHERE id = ? AND company_id = ?', Number(req.body?.doc_id), req.user.company_id);
+      const e = q.get('SELECT id FROM employees WHERE id = ? AND company_id = ?', Number(req.body?.employee_id), req.user.company_id);
+      if (!d || !e) throw new HttpError(404, 'Document ou salarié introuvable');
+      q.run('UPDATE documents SET employee_id = ?, place_ok = 1 WHERE id = ?', e.id, d.id);
+      try { await ficheFromDocs(req.user.company_id); } catch { /* rien */ }
+      audit(req, 'document.range', { id: d.id, employee_id: e.id });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
   app.get('/api/employees/a-completer', auth, role('admin'), async (req, res, next) => {
     try { res.json({ ...(await todoFiches(req.user.company_id)), vault_docs: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', req.user.company_id).n }); } catch (err) { next(err); }
   });
