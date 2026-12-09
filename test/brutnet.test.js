@@ -41,7 +41,9 @@ test('salaires lus qui sont des nets : vidés, net gardé, brut estimable ; « t
   assert.equal(est.done.length, 1);
   assert.ok(est.done[0].brut > 1456.27);
   const r2 = (await call('GET', '/api/employees/a-completer')).data;
-  assert.equal(r2.employees.find((e) => e.employee_id === A.id).items.find((i) => i.field === 'gross_check').label, 'Brut estimé à vérifier');
+  const it2 = r2.employees.find((e) => e.employee_id === A.id).items.find((i) => i.field === 'gross_check');
+  assert.equal(it2.label, 'Brut estimé à vérifier'); assert.equal(it2.reason, 'estimated');
+  assert.equal(r2.total, r.total - 1); // l'estimation retire la tâche du total
   // Tout confirmer
   assert.equal((await call('POST', '/api/salaires/controle', { action: 'confirm', employee_ids: [A.id, B.id] })).data.done, 2);
   const r3 = (await call('GET', '/api/employees/a-completer')).data;

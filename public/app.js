@@ -5470,21 +5470,23 @@ const key0 = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g,
 /** Listes « à faire » par motif : documents manquants, scans illisibles, à vérifier, à confirmer, en attente des salariés. */
 function todoSections(r) {
   const rows = (reasons) => r.employees.flatMap((e) => e.items.filter((i) => reasons.includes(i.reason)).map((i) => ({ e, i })));
-  const btns = (e, i) => `<span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir le document</button>` : ''}${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Saisir dans la fiche</button></span>`;
+  const btns = (e, i) => `<span class="slipbtns">${i.doc ? `<button type="button" class="ghost small" data-tdv="${i.doc.id}" data-t="${esc(i.doc.title)}">Voir le document</button>` : ''}${i.askable ? `<button type="button" class="small" data-tdask="${e.employee_id}" data-f="${esc(i.field)}">Demander au salarié</button>` : ''}<button type="button" class="ghost small" data-tde="${e.employee_id}">Saisir dans la fiche</button>${i.field === 'medical' ? `<label class="small" style="display:block;margin-top:4px">Date de la visite <input type="date" data-tdmed="${e.employee_id}" style="width:auto"></label>` : ''}</span>`;
   const table = (list, withDoc) => `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Information</th>${withDoc ? '<th>Document</th>' : ''}<th>Ce qu'il faut faire</th><th></th></tr></thead><tbody>
     ${list.map(({ e, i }) => `<tr><td><strong>${esc(e.employee)}</strong></td><td>${esc(i.label)}</td>${withDoc ? `<td class="small">${i.doc ? esc(i.doc.title) : '—'}</td>` : ''}<td class="small" style="white-space:normal;max-width:460px">${esc(i.todo)}</td><td>${btns(e, i)}</td></tr>`).join('')}</tbody></table></div>`;
-  const none = rows(['none']), scan = rows(['scan']), unread = rows(['unread']), check = rows(['check']), wait = rows(['employee', 'asked']);
+  const none = rows(['none']), scan = rows(['scan']), unread = rows(['unread']), check = rows(['check']), wait = rows(['employee', 'asked']), estd = rows(['estimated']);
   // Boutons « tout d'un coup » en tête de chaque section
   const askBtn = (list, id) => { const n = list.filter(({ i }) => i.askable).length; return n ? `<button type="button" class="small" data-tdaskgrp="${id}">Demander à tous les salariés concernés (${n})</button> ` : ''; };
+  const medSave = (list) => (list.some(({ i }) => i.field === 'medical') ? '<button type="button" class="ghost small" data-tdmedsave>Enregistrer les dates de visite saisies</button>' : '');
   const est = [...none, ...scan, ...unread].filter(({ i }) => i.field === 'gross' && i.net_cents);
   const estBtn = est.length ? `<button type="button" class="small" data-tdest="${est.map(({ e }) => e.employee_id).join(',')}">Estimer le brut à partir du net (${est.length})</button> ` : '';
   const checkBtns = check.length ? `<p class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tdconfirm="${check.map(({ e }) => e.employee_id).join(',')}">Tout confirmer (${check.length})</button><button type="button" class="ghost small" id="tdsalchk">Contrôler les salaires un par un</button><button type="button" class="ghost small" id="tdnets">Écarter les montants qui sont des nets</button></p>` : '';
   const sec = (id, title, n, hint, body, open = true) => n ? `<details class="tdsec" id="${id}" ${open ? 'open' : ''}><summary><strong>${title}</strong> <span class="pill">${n}</span></summary><p class="small muted">${hint}</p>${body}</details>` : '';
   return sec('tdnone', 'Documents manquants', none.length, 'Aucun document dans le coffre-fort du salarié pour retrouver l\'information. « Rechercher partout » fouille les documents de l\'entreprise et les coffres-forts des autres salariés (document mal rangé) ; ce qui n\'est trouvé nulle part est à demander au salarié ou à saisir.',
-    `<p class="row" style="gap:8px;flex-wrap:wrap"><button type="button" id="tdsearch">Rechercher partout</button> ${askBtn(none, 'tdnone')}${estBtn}</p><div id="tdsearchres" class="small"></div>${table(none, false)}`)
-    + sec('tdscan', 'Scans illisibles', scan.length, 'Le document existe mais c\'est une photo ou un scan : ZotRH ne peut pas lire le texte. Pour chacun, décidez : 1. « Voir le document », 2. si c\'est le bon document, recopiez l\'information avec « Saisir dans la fiche » ; sinon « Demander au salarié ». Avec la lecture par l\'IA activée, ils sont lus automatiquement.', `<p>${askBtn(scan, 'tdscan')}</p>${table(scan, true)}`)
+    `<p class="row" style="gap:8px;flex-wrap:wrap"><button type="button" id="tdsearch">Rechercher partout</button> ${askBtn(none, 'tdnone')}${estBtn}${medSave(none)}</p><div id="tdsearchres" class="small"></div>${table(none, false)}`)
+    + sec('tdscan', 'Scans illisibles', scan.length, 'Le document existe mais c\'est une photo ou un scan : ZotRH ne peut pas lire le texte. Pour chacun, décidez : 1. « Voir le document », 2. si c\'est le bon document, recopiez l\'information avec « Saisir dans la fiche » ; sinon « Demander au salarié ». Avec la lecture par l\'IA activée, ils sont lus automatiquement.', `<p>${askBtn(scan, 'tdscan')}${medSave(scan)}</p>${table(scan, true)}`)
     + sec('tdunread', 'À vérifier', unread.length, 'Le document a du texte mais l\'information n\'y est pas écrite clairement : ouvrez-le, puis saisissez l\'information ou demandez-la au salarié.', `<p>${askBtn(unread, 'tdunread')}${none.length ? '' : estBtn}</p>${table(unread, true)}`)
     + sec('tdcheck', 'À confirmer', check.length, 'Information lue dans un document : vérifiez-la une fois avec un bulletin, puis confirmez dans la fiche. « Tout confirmer » valide les montants affichés tels quels : ne l\'utilisez qu\'après les avoir comparés à vos bulletins.', checkBtns + table(check, true))
+    + sec('tdestd', 'Bruts estimés à partir du net (traités, à vérifier quand vous pouvez)', estd.length, 'Ces salaires ont été calculés à partir du net. Ils sont utilisables et ne comptent plus dans votre total. Quand vous avez un bulletin sous les yeux, comparez, puis confirmez ou corrigez.', `<p><button type="button" class="ghost small" data-tdconfirm="${estd.map(({ e }) => e.employee_id).join(',')}">Tout confirmer (${estd.length})</button></p>${table(estd, false)}`, false)
     + sec('tdwait', 'En attente des salariés (rien à faire de votre côté)', wait.length, 'Chaque salarié voit ces demandes dans « À compléter » sur son accueil (RIB, justificatifs, bulletin en ligne…) et reçoit une notification. Ils ne comptent pas dans votre total.', table(wait, false), false)
     || '<p>Tout est complet : il ne reste rien à faire sur les fiches des salariés en poste.</p>';
 }
@@ -5524,13 +5526,28 @@ async function todoPanel(box, emps, sites) {
     const ids = x.dataset.tdest.split(',').map(Number);
     if (!confirm(`Calculer le brut de ${ids.length} salarié(s) à partir de leur net ? C'est une estimation (temps plein, mois complet, sans prime) : elle sera marquée « à vérifier ».`)) return;
     x.disabled = true; x.textContent = 'Calcul en cours…';
-    try { const r = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids }); toast(`${r.done.length} brut(s) estimé(s)${r.skipped.length ? `, ${r.skipped.length} impossible(s) : ${r.skipped[0].reason}` : ''}`); } catch (e) { toast(e.message); }
-    todoPanel(box, emps, sites);
+    let msg = '';
+    try {
+      const r = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids });
+      const nm = (id) => esc(emps.find((e) => e.id === id) ? pn(emps.find((e) => e.id === id)) : `#${id}`);
+      msg = `<div class="alert ${r.skipped.length ? 'medium' : 'info'}" style="display:block;margin:8px 0"><strong>${r.done.length} brut(s) estimé(s)</strong> : ils sont passés dans « Bruts estimés à partir du net », en bas, et ne comptent plus dans votre total.
+        ${r.skipped.length ? `<p><strong>${r.skipped.length} impossible(s)</strong> :</p><ul>${r.skipped.map((y) => `<li>${nm(y.employee_id)} : ${esc(y.reason)}</li>`).join('')}</ul>` : ''}</div>`;
+    } catch (e) { msg = `<div class="alert high" style="display:block;margin:8px 0">Estimation impossible : ${esc(e.message)}</div>`; }
+    await todoPanel(box, emps, sites);
+    const out = $('#tdsearchres') || box.querySelector('.tdsec'); if (out) out.insertAdjacentHTML('afterbegin', msg);
   }));
   box.querySelectorAll('[data-tdconfirm]').forEach((x) => x.addEventListener('click', async () => {
     const ids = x.dataset.tdconfirm.split(',').map(Number);
     if (!confirm(`Confirmer les ${ids.length} salaires affichés tels quels ? Faites-le seulement si vous les avez comparés à vos bulletins.`)) return;
     try { await api('POST', '/api/salaires/controle', { action: 'confirm', employee_ids: ids }); toast(`${ids.length} salaire(s) confirmé(s)`); } catch (e) { toast(e.message); }
+    todoPanel(box, emps, sites);
+  }));
+  box.querySelectorAll('[data-tdmedsave]').forEach((b) => b.addEventListener('click', async () => {
+    const list = [...box.querySelectorAll('[data-tdmed]')].filter((x) => x.value);
+    if (!list.length) return toast('Saisissez d\'abord une date dans la colonne de droite (« Date de la visite »)');
+    let ok = 0; const errs = [];
+    for (const x of list) { try { await api('PUT', `/api/employees/${x.dataset.tdmed}`, { medical_visit_date: x.value }); ok++; } catch (e) { errs.push(e.message); } }
+    toast(`${ok} date(s) de visite enregistrée(s)${errs.length ? `, ${errs.length} en erreur (${errs[0]})` : ''}`);
     todoPanel(box, emps, sites);
   }));
   $('#tdsalchk')?.addEventListener('click', () => salaryPanel($('#impbox') || box));

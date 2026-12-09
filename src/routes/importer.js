@@ -1333,7 +1333,7 @@ function register(app, ctx) {
       }
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
-        if (src.how === 'net_suivi') { items.push({ field: 'gross_check', label: 'Brut estimé à vérifier', reason: 'check', doc: null, todo: `Brut de ${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € estimé à partir du net (${String(src.net).replace('.', ',')} €). Comparez avec un bulletin, puis confirmez ou corrigez.` }); } else
+        if (src.how === 'net_suivi') { items.push({ field: 'gross_check', label: 'Brut estimé à vérifier', reason: 'estimated', doc: null, todo: `Brut de ${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} € estimé à partir du net (${String(src.net).replace('.', ',')} €). Comparez avec un bulletin, puis confirmez ou corrigez.` }); } else
         items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
       }
       if (e.base_salary_cents == null && !intern) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
@@ -1357,8 +1357,8 @@ function register(app, ctx) {
     }
     const count = (r) => out.reduce((n, x) => n + x.items.filter((i) => i.reason === r).length, 0);
     // « Action du salarié » et « demandé au salarié » : en attente des salariés, pas dans votre total
-    const mine = out.reduce((n, x) => n + x.items.filter((i) => !['employee', 'asked'].includes(i.reason)).length, 0);
-    return { employees: out, total: mine, by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check'), asked: count('asked') } };
+    const mine = out.reduce((n, x) => n + x.items.filter((i) => !['employee', 'asked', 'estimated'].includes(i.reason)).length, 0);
+    return { employees: out, total: mine, by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check'), asked: count('asked'), estimated: count('estimated') } };
   }
   // ---------- Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») ----------
   const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };

@@ -274,12 +274,15 @@ function register(app, ctx) {
         if ((freq.get(net) || 0) >= 3) { skipped.push({ employee_id: e.id, reason: `même net (${net} €) chez ${freq.get(net)} salariés : à vérifier dans le suivi` }); continue; }
         if (e.contract_type === 'STAGE') { skipped.push({ employee_id: e.id, reason: 'stagiaire : la gratification n\'a pas de cotisations, saisissez-la' }); continue; }
         let lo = net, hi = net * 1.6, brut = null;
-        for (let i = 0; i < 22 && hi - lo > 0.005; i++) {
-          const mid = (lo + hi) / 2;
-          const slip = await compute(c, { ...e, base_salary_cents: Math.round(mid * 100), base_salary_src: null }, period, {});
-          if (slip.totals.net_before_tax < net) lo = mid; else hi = mid;
-          brut = hi;
-        }
+        try {
+          for (let i = 0; i < 22 && hi - lo > 0.005; i++) {
+            const mid = (lo + hi) / 2;
+            const slip = await compute(c, { ...e, base_salary_cents: Math.round(mid * 100), base_salary_src: null }, period, {});
+            if (slip.totals.net_before_tax < net) lo = mid; else hi = mid;
+            brut = hi;
+          }
+        } catch (err) { skipped.push({ employee_id: e.id, reason: `calcul impossible (${String(err.message || err).slice(0, 120)}) : saisissez le brut dans la fiche` }); continue; }
+        if (!brut) { skipped.push({ employee_id: e.id, reason: 'calcul impossible : saisissez le brut dans la fiche' }); continue; }
         const cents = Math.round(brut * 100);
         q.run('UPDATE employees SET base_salary_cents = ?, base_salary_src = ? WHERE id = ?', cents, JSON.stringify({ how: 'net_suivi', net }), e.id);
         done.push({ employee_id: e.id, net, brut: cents / 100 });
