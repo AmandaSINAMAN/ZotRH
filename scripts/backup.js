@@ -18,10 +18,34 @@ function key() {
   return Buffer.from(k, 'hex');
 }
 
+function listBackups(dir) {
+  return fs.readdirSync(dir).filter((f) => /^zotrh-.*\.zrb$/.test(f))
+    .map((f) => { const st = fs.statSync(path.join(dir, f)); return { f, size: st.size, mtime: st.mtimeMs }; })
+    .sort((a, b) => a.mtime - b.mtime);
+}
+
+/** Fait de la place avant la sauvegarde : supprime les sauvegardes trop vieilles, puis, si le disque est trop plein
+ *  pour la nouvelle, les plus anciennes (on en garde toujours au moins 2). Sinon un disque plein bloquerait tout. */
+function makeRoom(dir, days, db) {
+  const limit = Date.now() - days * 86400000;
+  let list = listBackups(dir);
+  for (const b of list) if (b.mtime < limit && list.length > 2) { fs.rmSync(path.join(dir, b.f)); list = list.filter((x) => x !== b); }
+  if (typeof fs.statfsSync !== 'function') return;
+  const need = () => Math.max(list.length ? list[list.length - 1].size : 0, 0) * 1.3 + (fs.existsSync(db) ? fs.statSync(db).size * 2 : 0) + 200 * 1024 * 1024;
+  const free = () => { const s = fs.statfsSync(dir); return s.bavail * s.bsize; };
+  while (free() < need() && list.length > 2) {
+    const old = list.shift();
+    fs.rmSync(path.join(dir, old.f));
+    console.log(`Place libérée : ancienne sauvegarde ${old.f} supprimée`);
+  }
+  if (free() < need()) throw new Error(`Disque presque plein : ${Math.round(free() / 1048576)} Mo libres, il en faut environ ${Math.round(need() / 1048576)}`);
+}
+
 async function backup({ db = process.env.ZOTRH_DB, vault = process.env.ZOTRH_VAULT, dir = process.env.ZOTRH_BACKUP_DIR, days = Number(process.env.ZOTRH_BACKUP_DAYS || 30) } = {}) {
   if (!db || !vault || !dir) throw new Error('ZOTRH_DB, ZOTRH_VAULT et ZOTRH_BACKUP_DIR sont obligatoires');
   const k = key();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeRoom(dir, days, db);
   // Préparation dans le dossier des sauvegardes (même disque, seul dossier modifiable par le service durci)
   const stage = fs.mkdtempSync(path.join(dir, '.preparation-'));
   try {

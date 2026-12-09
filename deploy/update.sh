@@ -4,7 +4,25 @@ set -euo pipefail
 if [[ $EUID -ne 0 ]]; then echo "À lancer en root."; exit 1; fi
 cd /opt/zotrh
 echo "== Sauvegarde avant mise à jour"
-systemctl start zotrh-backup.service
+if ! systemctl start zotrh-backup.service; then
+  echo
+  echo "!! La sauvegarde a échoué. Raison (dernières lignes du journal) :"
+  journalctl -u zotrh-backup.service -n 15 --no-pager -o cat | grep -v -i 'key=' || true
+  echo
+  echo "!! Place libre sur le disque :"
+  df -h / /var/backups/zotrh 2>/dev/null | sort -u
+  echo
+  echo "!! Taille des sauvegardes :"
+  du -sh /var/backups/zotrh 2>/dev/null || true
+  ls -1t /var/backups/zotrh/*.zrb 2>/dev/null | wc -l | xargs echo "   nombre de sauvegardes :"
+  echo
+  if [[ "${1:-}" == "--sans-sauvegarde" ]]; then
+    echo "== On continue sans sauvegarde (option --sans-sauvegarde)."
+  else
+    echo "Mise à jour arrêtée, rien n'a été modifié. Envoie une capture de ces lignes."
+    exit 1
+  fi
+fi
 PREV=$(git rev-parse HEAD)
 echo "== Nouvelle version"
 git fetch -q origin
