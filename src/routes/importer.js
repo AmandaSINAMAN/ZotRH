@@ -2544,7 +2544,15 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
   const monthsBetween = (a, b) => { const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
   function inferDepartures(companyId) {
     const out = { done: [], suggested: [], back: [] };
-    const latest = q.get("SELECT MAX(period) AS p FROM documents WHERE company_id = ? AND kind = 'bulletin' AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'", companyId)?.p;
+    // Dernier mois de paie « réel » de l'entreprise : jamais dans le futur, et payé à assez de monde.
+    // Un bulletin mal daté, ou un PDF de toute l'équipe rangé chez une seule personne, ne fait donc partir personne.
+    const thisMonth = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 7);
+    const perMonth = q.all(`SELECT period AS p, COUNT(DISTINCT employee_id) AS n FROM documents WHERE company_id = ? AND kind = 'bulletin'
+      AND employee_id IS NOT NULL AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' AND period <= ? GROUP BY period ORDER BY period`, companyId, thisMonth);
+    if (!perMonth.length) return out;
+    const peak = Math.max(...perMonth.map((x) => x.n));
+    const enough = peak <= 1 ? 1 : Math.max(2, Math.ceil(peak * 0.3));
+    const latest = perMonth.filter((x) => x.n >= enough).pop()?.p;
     if (!latest) return out;
     const lastOf = (id) => q.get("SELECT MAX(period) AS p FROM documents WHERE employee_id = ? AND kind = 'bulletin' AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'", id)?.p;
     // Retour : sortie déduite, mais un bulletin postérieur est arrivé depuis

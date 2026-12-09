@@ -30,7 +30,8 @@ test('départs jamais saisis : déduits des bulletins, proposés, annulables', a
   const A = await mk('Lina', 'Testa'), B = await mk('Paul', 'Exemplo'), C = await mk('Rosaline', 'Bertoliano'), D = await mk('Marc', 'Zorbane');
   const up = (emp, buf, filename) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(filename)}&path=${encodeURIComponent(filename)}&employee_id=${emp.id}`, buf, 'application/octet-stream');
   const slip = async (emp, m) => up(emp, await pdf(['BULLETIN DE PAIE', `Période du 01/${String(m).padStart(2, '0')}/2026 au 28/${String(m).padStart(2, '0')}/2026`, `${emp.first_name} ${emp.last_name.toUpperCase()}`, 'Net à payer 1 500,00']), `paie ${MOIS[m - 1]} 2026 ${emp.last_name}.pdf`);
-  for (let m = 1; m <= 11; m++) await slip(A, m); // toujours payée : reste en poste
+  const E = await mk('Nina', 'Zorkal');
+  for (let m = 1; m <= 11; m++) { await slip(A, m); await slip(E, m); } // toujours payées : restent en poste
   for (let m = 1; m <= 6; m++) await slip(B, m); // plus rien depuis juin, solde de tout compte : sortie automatique
   await up(B, await pdf(['RECU POUR SOLDE DE TOUT COMPTE', 'Paul EXEMPLO', 'Fait le 30/06/2026']), 'Solde de tout compte EXEMPLO.pdf');
   for (let m = 1; m <= 9; m++) await slip(C, m); // 2 mois sans bulletin, aucun document de fin : proposée seulement
@@ -62,4 +63,28 @@ test('départs jamais saisis : déduits des bulletins, proposés, annulables', a
   const rep3 = (await call('POST', '/api/documents/verification')).data;
   assert.equal(emp(B).active, 1);
   assert.equal(rep3.fixed.back, 1);
+});
+
+test('départs : un bulletin mal daté ou un PDF de toute l\'équipe chez une seule personne ne fait partir personne', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-dep2-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true, now: () => new Date('2026-12-10T08:00:00+04:00') }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b, type) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': type || 'application/json', Cookie: cookie }, body: b === undefined ? undefined : type ? b : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'DEMO Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const mk = async (first, last) => (await call('POST', '/api/employees', { first_name: first, last_name: last, start_date: '2026-01-05', contract_type: 'CDI' })).data;
+  const team = [await mk('Lina', 'Testa'), await mk('Paul', 'Exemplo'), await mk('Rosaline', 'Bertoliano'), await mk('Marc', 'Zorbane')];
+  const up = (emp, buf, filename) => call('POST', `/api/import/fichier?filename=${encodeURIComponent(filename)}&path=${encodeURIComponent(filename)}&employee_id=${emp.id}`, buf, 'application/octet-stream');
+  const slip = async (emp, m, y = 2026) => up(emp, await pdf(['BULLETIN DE PAIE', `Période du 01/${String(m).padStart(2, '0')}/${y} au 28/${String(m).padStart(2, '0')}/${y}`, `${emp.first_name} ${emp.last_name.toUpperCase()}`, 'Net à payer 1 500,00']), `paie ${MOIS[m - 1]} ${y} ${emp.last_name}.pdf`);
+  for (const e of team) for (let m = 1; m <= 6; m++) await slip(e, m);
+  // De juillet à novembre, une seule personne a des bulletins (PDF mensuel de toute l'équipe rangé chez elle)
+  for (let m = 7; m <= 11; m++) await slip(team[0], m);
+  // Et un bulletin lu à tort en 2027
+  await slip(team[1], 5, 2027);
+  const rep = (await call('POST', '/api/documents/verification')).data;
+  assert.equal(rep.fixed.departures, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM employees WHERE active = 1').get().n, 5);
 });
