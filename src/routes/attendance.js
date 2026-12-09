@@ -7,6 +7,7 @@ const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { weeklySummary, pairPunches, weekStart, deductBreaks } = require('../lib/timesheet');
 const T = require('../lib/timepolicy');
 const R = require('../lib/reunion');
+const { expandOrg } = require('../lib/orgposts');
 
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -551,12 +552,19 @@ function register(app, ctx) {
 
   // ---------- Organigramme ----------
   const levelFromTitle = require('../lib/orgread').levelFromTitle;
+  /** Autres postes d'une personne dans l'organigramme (responsable et site vérifiés). */
+  function orgExtra(json, ids, sites) {
+    let a = []; try { a = JSON.parse(json || '[]'); } catch { /* vide */ }
+    return (Array.isArray(a) ? a : []).map((x) => ({ job_title: x.job_title || null, department: x.department || null, org_level: x.org_level || null,
+      manager_id: ids.has(x.manager_id) ? x.manager_id : null, site_id: sites.has(x.site_id) ? x.site_id : null, site_name: sites.get(x.site_id) || null }));
+  }
   function orgNodes(req, forDownload) {
     const admin = req.user.role === 'admin';
     const rows = q.all(`SELECT e.id, e.first_name, e.last_name, e.job_title, e.department, e.manager_id, e.phone_pro, e.email_pro,
-      e.contact_visibility, e.site_id, e.org_level, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
+      e.contact_visibility, e.site_id, e.org_level, e.org_extra, s.name AS site_name FROM employees e LEFT JOIN sites s ON s.id = e.site_id
       WHERE e.company_id = ? AND e.active = 1 AND (e.hors_effectif = 0 OR e.org_level = 'direction') ORDER BY e.last_name`, req.user.company_id);
     const ids = new Set(rows.map((r) => r.id));
+    const sites = new Map(q.all('SELECT id, name FROM sites WHERE company_id = ?', req.user.company_id).map((x) => [x.id, x.name]));
     return rows.map((r) => {
       const self = r.id === req.user.employee_id;
       // Coordonnées professionnelles : toujours visibles des collègues (jamais de coordonnées personnelles)
@@ -564,7 +572,7 @@ function register(app, ctx) {
       return {
         id: r.id, first_name: r.first_name, last_name: r.last_name, job_title: r.job_title, department: r.department,
         site_id: r.site_id, site_name: r.site_name, org_level: r.org_level || levelFromTitle(r.job_title), level_guessed: !r.org_level, manager_id: ids.has(r.manager_id) ? r.manager_id : null,
-        phone: show ? r.phone_pro : null, email: show ? r.email_pro : null,
+        phone: show ? r.phone_pro : null, email: show ? r.email_pro : null, extra: orgExtra(r.org_extra, ids, sites),
       };
     });
   }
@@ -631,18 +639,19 @@ function register(app, ctx) {
         y = 765;
       };
       newPage();
-      const children = (id) => nodes.filter((n) => n.manager_id === id);
+      const disp = expandOrg(nodes);
+      const children = (key) => disp.filter((n) => n.parent_key === key);
       const draw = (n, depth) => {
         if (y < 60) newPage();
         const x = 40 + depth * 22;
         if (depth) page.drawLine({ start: { x: x - 12, y: y + 4 }, end: { x: x - 3, y: y + 4 }, thickness: 0.8, color: brown });
         page.drawText(safe(`${n.first_name} ${n.last_name.toUpperCase()}`), { x, y, size: 11, font: bold });
-        const sub = [n.job_title, n.site_name].filter(Boolean).join(' · ');
+        const sub = [n.job_title, n.extra?.length ? n.department : null, n.site_name].filter(Boolean).join(' · ');
         if (sub) page.drawText(safe(sub), { x, y: y - 12, size: 9, font, color: brown });
         const contact = [n.phone, n.email].filter(Boolean).join('   ');
         if (contact) page.drawText(safe(contact), { x, y: y - 23, size: 8.5, font, color: grey });
         y -= contact ? 36 : 26;
-        for (const ch of children(n.id)) draw(ch, depth + 1);
+        for (const ch of children(n.key)) draw(ch, depth + 1);
       };
       for (const root of children(null)) draw(root, 0);
       audit(req, 'orgchart.download', null);

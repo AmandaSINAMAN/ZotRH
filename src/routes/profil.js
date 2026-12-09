@@ -173,6 +173,18 @@ function register(app, ctx) {
       if (site && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', site, req.user.company_id)) throw bad('Site inconnu');
     }
     q.run('UPDATE employees SET manager_id = ?, job_title = ?, department = ?, org_level = ?, site_id = ? WHERE id = ?', manager, job, dep, lvl, site, e.id);
+    // Autres postes (ex. responsable commercial en plus d'un poste à la holding) : 3 au plus, lignes vides ignorées
+    if (Array.isArray(b.extra)) {
+      const extra = b.extra.slice(0, 3).map((x) => {
+        const job2 = String(x?.job_title || '').trim().slice(0, 80), dep2 = String(x?.department || '').trim().slice(0, 80);
+        if (!job2 && !dep2) return null;
+        const m = Number(x.manager_id) || null, s2 = Number(x.site_id) || null;
+        if (m && (m === e.id || !q.get('SELECT 1 FROM employees WHERE id = ? AND company_id = ?', m, req.user.company_id))) throw bad('Responsable du second poste invalide');
+        if (s2 && !q.get('SELECT 1 FROM sites WHERE id = ? AND company_id = ?', s2, req.user.company_id)) throw bad('Site inconnu');
+        return { job_title: job2 || null, department: dep2 || null, org_level: ['direction', 'responsable', 'referent', 'salarie'].includes(x.org_level) ? x.org_level : null, manager_id: m, site_id: s2 };
+      }).filter(Boolean);
+      q.run('UPDATE employees SET org_extra = ? WHERE id = ?', extra.length ? JSON.stringify(extra) : null, e.id);
+    }
     audit(req, 'orgchart.move', { employee_id: e.id, manager_id: manager });
     res.json({ ok: true });
   });

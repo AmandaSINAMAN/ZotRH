@@ -1846,3 +1846,7 @@ small.addr a { margin-left: 4px; }
 .rg-ef { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; }
 .rg-ef label { margin: 0; font-size: 13px; }
 .rg-ef input, .rg-ef select { width: auto; }
+/* Organigramme : autres postes d'une personne */
+.org-extra { margin: 10px 0; }
+.org-xrow { border-top: 1px solid var(--line, #e7e1d8); padding-top: 8px; margin-top: 8px; }
+.org-xrow [data-xdel] { grid-column: 1 / -1; justify-self: start; }
