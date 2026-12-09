@@ -6225,13 +6225,15 @@ async function viewPrepaPaie(v, period) {
   const K = d.kinds, sent = ['sent', 'received'].includes(d.status);
   const blocking = d.rows.filter((r) => r.blockers.some((b) => b.level === 'bad'));
   const checked = d.rows.filter((r) => r.checked).length;
-  const mode = d.payroll_mode || 'zotrh';
+  const share = d.var_share || 'all';
+  const mode = share === 'internal' ? 'interne' : (d.payroll_mode || 'zotrh');
   const M = {
+    interne: { step: ['Clôturer', 'suivi interne, rien n\'est transmis'], send: '', resend: '', sent: 'Clôturé', received: 'Clôturé', file: '', receivedBtn: '' },
     zotrh: { step: ['Bulletins', 'calcul et validation dans ZotRH'], send: 'Figer le mois et passer aux bulletins', resend: 'Mettre à jour (rectificatif)', sent: 'Figé', received: 'Bulletins validés', file: 'Télécharger le récapitulatif', receivedBtn: 'Bulletins validés' },
     gestionnaire: { step: ['Transmettre', 'au gestionnaire de paie'], send: 'Transmettre au gestionnaire de paie', resend: 'Transmettre le rectificatif', sent: 'Transmis', received: 'Bulletins reçus', file: 'Télécharger le fichier transmis', receivedBtn: 'Bulletins reçus' },
     urssaf: { step: ['Saisir dans le TTS', 'récapitulatif par salarié'], send: 'Figer le mois et télécharger le récapitulatif TTS', resend: 'Nouveau récapitulatif (rectificatif)', sent: 'Récapitulatif prêt', received: 'Bulletins reçus de l\'Urssaf', file: 'Télécharger le récapitulatif TTS', receivedBtn: 'Bulletins reçus' },
   }[mode];
-  const statusLabel = { open: 'En cours', verified: 'Vérifié', sent: M.sent, received: M.received };
+  const statusLabel = { open: 'En cours', verified: mode === 'interne' ? 'Clôturé' : 'Vérifié', sent: M.sent, received: M.received };
   const steps = [['Contrôler', 'points bloquants et écarts'], ['Compléter', 'primes, frais, commentaires'], ['Valider', 'chaque salarié puis le mois'], M.step];
   const stepIdx = d.status === 'open' ? (blocking.length ? 0 : checked < d.rows.length ? 2 : 2) : d.status === 'verified' ? 3 : 4;
   const fmt = (i) => (K[i.kind].unit === '€' || K[i.kind].unit === 'abo' ? `${num(i.value)} €` : K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit}` : '');
@@ -6242,18 +6244,21 @@ async function viewPrepaPaie(v, period) {
   v.innerHTML = `<h1>Préparation de la paie</h1>
     <div class="card pp-head"><div class="row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="per" value="${period}" style="width:auto"></label>
-        <span class="muted small">Période du ${fr(d.start)} au ${fr(d.end)} · à transmettre avant le ${d.cutoff_day}</span></div>
+        <span class="muted small">Période du ${fr(d.start)} au ${fr(d.end)} ${mode === 'interne' ? '' : ` · à transmettre avant le ${d.cutoff_day}`}</span></div>
       <span class="pp-status st-${d.status}">${esc(statusLabel[d.status])}${d.version > 1 ? ` · rectificatif n°${d.version - 1}` : ''}</span></div>
       <ol class="pp-steps">${steps.map(([t, s], i) => `<li class="${i < stepIdx ? 'done' : i === stepIdx ? 'now' : ''}"><b>${i < stepIdx ? '✓' : i + 1}</b><span><strong>${t}</strong><small>${s}</small></span></li>`).join('')}</ol>
       <div class="row pp-actions">
         ${d.status === 'open' ? `<button type="button" id="ppverify" ${checked < d.rows.length ? 'class="ghost"' : ''}>Valider le mois${checked < d.rows.length ? ` (${checked}/${d.rows.length} vérifiés)` : ''}</button>` : ''}
-        ${d.status === 'verified' ? `<button type="button" id="ppsend">${M.send}</button><button type="button" class="ghost" id="ppreopen">Rouvrir</button>` : ''}
+        ${d.status === 'verified' ? `${mode === 'interne' ? '<span class="small muted">Mois clôturé (suivi interne).</span>' : `<button type="button" id="ppsend">${M.send}</button>`}<button type="button" class="ghost" id="ppreopen">Rouvrir</button>` : ''}
         ${sent && d.changed_since_sent ? `<button type="button" id="ppsend">${M.resend}</button>` : ''}
         ${sent && mode === 'zotrh' ? '<a class="btnlike" href="#/paie">Calculer les bulletins ›</a>' : ''}
         ${sent && mode !== 'zotrh' ? '<a class="btnlike ghost" href="#/coffre">Déposer les bulletins reçus ›</a>' : ''}
         ${d.status === 'sent' ? `<button type="button" class="ghost" id="ppreceived">${M.receivedBtn}</button>` : ''}
         ${sent ? `<button type="button" class="ghost" id="ppfile">${M.file}</button><span class="small muted">${esc(M.sent)} le ${dateTime(d.sent_at)}${d.received_at ? ` · ${esc(M.received.toLowerCase())} le ${dateTime(d.received_at)}` : ''}</span>` : ''}
       </div>
+      <div class="row small" style="gap:8px;margin-top:10px;align-items:center"><label style="margin:0;display:flex;gap:6px;align-items:center"><strong>Transmission</strong>
+        <select id="ppshare" style="width:auto">${[['all', 'Tout transmettre au gestionnaire (heures badgées, absences, éléments)'], ['no_hours', 'Transmettre sans les heures badgées (absences et éléments seulement)'], ['internal', 'Suivi interne uniquement : rien n\'est transmis']].map(([k, l]) => `<option value="${k}" ${share === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <span class="muted">${share === 'internal' ? 'Les heures servent au suivi dans ZotRH ; aucun fichier n\'est préparé pour la paie.' : share === 'no_hours' ? 'Le fichier du gestionnaire ne contient ni heures travaillées ni heures sup.' : 'Les badgeages hors zone et anomalies ne sont jamais transmis : ce sont des contrôles pour vous.'}</span></div>
       ${sent && d.changed_since_sent ? '<div class="alert medium">Des éléments ont changé depuis la transmission : envoyez le rectificatif à votre gestionnaire.</div>' : ''}
       ${sent && !d.changed_since_sent ? '<p class="small muted">Mois transmis. Toute modification (élément ajouté, badgeage corrigé) créera un rectificatif à renvoyer.</p>' : ''}</div>
     <div class="grid pp-kpis">
@@ -6273,7 +6278,7 @@ async function viewPrepaPaie(v, period) {
         <td class="small">${abs(r)}</td>
         <td class="small">${r.items.map((i) => `<span class="pp-item ${i.after_sent ? 'new' : ''}" title="${esc(i.comment || '')}">${i.kind === 'commentaire' ? `${ICO.chat} commentaire` : esc(i.label)} ${fmt(i)}</span>`).join('') || '<span class="muted">—</span>'}</td>
         <td class="small">${r.blockers.map((b) => (b.fix === 'matricule' ? `<span class="ppmat" data-ppm="${r.employee_id}"><button type="button" class="pill ${b.level}" style="border:0;cursor:pointer" title="Cliquez pour saisir le matricule ici">${esc(b.text)} : saisir</button></span>`
-          : b.fix ? `<a class="pill ${b.level}" style="text-decoration:none" href="${b.fix === 'conges' ? '#/conges' : '#/temps-salaries'}" title="Ouvrir l'écran pour corriger">${esc(b.text)} ›</a>` : `<span class="pill ${b.level}">${esc(b.text)}</span>`)).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
+          : b.fix ? `<a class="pill ${b.level}" style="text-decoration:none" href="${b.fix === 'conges' ? '#/conges' : '#/temps-salaries'}" title="${esc(b.info || 'Ouvrir l\'écran pour corriger')}">${esc(b.text)} ›</a>` : `<span class="pill ${b.level}">${esc(b.text)}</span>`)).join(' ') || '<span class="pill ok">rien à signaler</span>'}</td>
         <td><button type="button" class="ghost small" data-ppd="${r.employee_id}">Détail / ajouter</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Aucun salarié pour ce filtre.</td></tr>'}</tbody></table></div>
       <p class="notice">Heures, heures sup, absences et CP sont calculés automatiquement à partir du badgeage, du planning et des congés validés. ${mode === 'zotrh' ? 'Primes, frais, frais kilométriques, avantages en nature, titres-restaurant et acomptes ajoutés ici sont repris dans les bulletins (réglez la valeur du titre-restaurant et le tarif au km dans les paramètres de paie). Une absence se saisit dans Congés et absences ; les heures particulières sont à reporter dans le détail du bulletin.' : mode === 'urssaf' ? 'Le récapitulatif contient une fiche par salarié (heures, absences avec leurs dates, primes) à recopier dans le TTS / TESE de l\'Urssaf.' : 'Tout part dans le fichier transmis au gestionnaire (Excel ou Openpaye).'} Mode de paie : Paramètres › « Comment est faite votre paie ? ».</p></div>
     <div class="card"><details><summary><strong>Aide : comprendre les primes et éléments variables</strong> <small class="muted">ce qui est soumis, ce qui ne l'est pas, comment c'est calculé</small></summary>
@@ -6286,6 +6291,7 @@ async function viewPrepaPaie(v, period) {
         <td>${h.version ? `<button type="button" class="ghost small" data-pph="${h.period}">Fichier</button>` : ''}<button type="button" class="ghost small" data-ppgo="${h.period}">Ouvrir</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
   const re = () => viewPrepaPaie(v, period);
   $('#per').addEventListener('change', (e) => viewPrepaPaie(v, e.target.value));
+  $('#ppshare').addEventListener('change', async (e) => { try { await api('PUT', '/api/company', { var_share: e.target.value }); ME.company.var_share = e.target.value; toast('Réglage enregistré'); re(); } catch (x) { toast(x.message); } });
   v.querySelectorAll('[data-ppf]').forEach((b) => b.addEventListener('click', () => { PP_FILTER = b.dataset.ppf; re(); }));
   v.querySelectorAll('[data-ppc]').forEach((c) => c.addEventListener('change', async () => {
     const r = d.rows.find((x) => x.employee_id === Number(c.dataset.ppc));
@@ -6401,7 +6407,7 @@ function ppDetail(v, period, d, empId) {
   box.innerHTML = `<div class="card dialog wide"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(r.name)} — ${monthLabel(period)}</h2><button type="button" class="ghost small" id="ppx">Fermer</button></div>
     <div class="grid2"><div><h3>Calculé automatiquement</h3>${autoList.map(([k, l, u]) => `<div class="absent"><span>${l}</span><strong>${num(r[k])} ${u}</strong></div>`).join('') || '<p class="muted small">Rien ce mois-ci.</p>'}
       ${r.prev_hours != null ? `<p class="small muted">Mois précédent : ${num(r.prev_hours)} h travaillées.</p>` : ''}
-      ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
+      ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}${b.info ? `<small style="display:block">${esc(b.info)}</small>` : ''}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
     <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit === 'abo' ? '€ (abonnement)' : K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
       <form id="ppf" class="grid" style="margin-top:10px"><label>Élément<select name="kind">${Object.entries(d.categories || {}).map(([ck, cl]) => { const opts = Object.entries(K).filter(([, x]) => x.cat === ck); return opts.length ? `<optgroup label="${esc(cl)}">${opts.map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>
         <label>Libellé<input name="label" maxlength="120" placeholder="ex. Prime de fin d'année" data-allow-empty="1"></label>

@@ -360,7 +360,7 @@ function createApp(db, opts = {}) {
       punch_tolerance_min: c.punch_tolerance_min, late_warning_threshold: c.late_warning_threshold, cp_per_month: c.cp_per_month,
       qr_mode: c.qr_mode, region: c.region, group_id: c.group_id, idcc: c.idcc, rcc_max_hours_year: c.rcc_max_hours_year, overtime_quota_hours: c.overtime_quota_hours,
       comp_rate1: c.comp_rate1, cp_sick_full_paid: Boolean(c.cp_sick_full_paid),
-      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), payroll_mode: c.payroll_mode || 'zotrh', proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
+      posts_policy: c.posts_policy, rcc_equivalence: c.rcc_equivalence, rcc_rate: c.rcc_rate, punch_other_site: c.punch_other_site, punch_both: Boolean(c.punch_both), overtime_both: Boolean(c.overtime_both), payroll_mode: c.payroll_mode || 'zotrh', var_share: c.var_share || 'all', proposal_mode: c.proposal_mode, orgchart_file: Boolean(c.orgchart_key),
     };
     if (full) {
       out.iban_masked = maskIban(decrypt(c.iban_enc)); out.bic = c.bic; out.dual_approval = Boolean(c.dual_approval);
@@ -448,6 +448,10 @@ function createApp(db, opts = {}) {
     if (b.proposal_mode !== undefined) {
       if (!['approval', 'inform'].includes(b.proposal_mode)) throw bad('Choix inconnu pour les créneaux ajoutés');
       q.run('UPDATE companies SET proposal_mode = ? WHERE id = ?', b.proposal_mode, c.id);
+    }
+    if (b.var_share !== undefined) {
+      if (!['all', 'no_hours', 'internal'].includes(b.var_share)) throw bad('Choix de transmission inconnu');
+      q.run('UPDATE companies SET var_share = ? WHERE id = ?', b.var_share, c.id);
     }
     if (b.payroll_mode !== undefined) {
       if (!['zotrh', 'gestionnaire', 'urssaf'].includes(b.payroll_mode)) throw bad('Mode de paie inconnu');
@@ -1366,7 +1370,8 @@ function createApp(db, opts = {}) {
       const e = emps[r.employee_id], sv = slips[r.employee_id] || {};
       if (!e.matricule) missing.push(`${e.first_name} ${e.last_name}`);
       const it = vs.itemsTotals(r.employee_id, period);
-      const val = { ...r, matricule: e.matricule || '', last_name: e.last_name, first_name: e.first_name,
+      const noHours = c.var_share === 'no_hours' ? { hours_worked: 0, overtime_25: 0, overtime_50: 0, complementary_1: 0, complementary_2: 0, holiday_hours: 0, rcc_credit_hours: 0 } : {};
+      const val = { ...r, ...noHours, matricule: e.matricule || '', last_name: e.last_name, first_name: e.first_name,
         bonus: sv.bonus_cents ? sv.bonus_cents / 100 : (it.prime || 0), expenses: sv.expenses_cents ? sv.expenses_cents / 100 : (it.frais || 0) };
       return EXPORT_FIELDS.map(([k]) => cell(val[k])).join(';');
     });

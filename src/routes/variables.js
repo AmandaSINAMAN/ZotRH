@@ -28,6 +28,7 @@ const STATUS = { open: 'En cours', verified: 'Vérifié', sent: 'Transmis', rece
 const AUTO = [['hours_worked', 'Heures travaillées'], ['overtime_25', 'HS 25 %'], ['overtime_50', 'HS 50 %'], ['complementary_1', 'H. compl. 1er palier'],
   ['complementary_2', 'H. compl. 25 %'], ['holiday_hours', 'Férié travaillé (h)'], ['rcc_credit_hours', 'Repos acquis (h)'], ['recup_hours', 'Récupération prise (h)'],
   ['cp_days', 'CP pris (j)'], ['sans_solde_days', 'Sans solde (j)'], ['maladie_days', 'Maladie (j)'], ['autre_days', 'Autre absence (j)']];
+const AUTO_ALL = AUTO;
 /** Unité affichée dans les exports (l'abonnement transport : prix saisi et pourcentage pris en charge). */
 const unitText = (k) => (!k || !k.unit ? '' : k.unit === 'abo' ? `€ d'abonnement, pris en charge à ${k.rate_pct ?? 50} %` : k.unit);
 const isPeriod = (p) => typeof p === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p);
@@ -63,8 +64,8 @@ function register(app, ctx) {
       if (toJustify) blockers.push({ level: 'bad', text: `${toJustify} écart(s) à justifier`, fix: 'temps' });
       const pendingLeaves = q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE employee_id = ? AND status = 'pending' AND end_date >= ? AND start_date <= ?", r.employee_id, v.start, v.end).n;
       if (pendingLeaves) blockers.push({ level: 'bad', text: `${pendingLeaves} absence(s) non validée(s)`, fix: 'conges' });
-      if (r.out_of_zone) blockers.push({ level: 'warn', text: `${r.out_of_zone} badgeage(s) hors zone` });
-      if (!e.matricule) blockers.push({ level: 'warn', text: 'matricule de paie manquant', fix: 'matricule' });
+      if (r.out_of_zone) blockers.push({ level: 'warn', text: `${r.out_of_zone} badgeage(s) hors zone (pour info)`, fix: 'temps', info: 'Badgé loin du site : vérifiez que les heures sont justes. Les heures comptent quand même ; cette information n\'est jamais transmise au gestionnaire.' });
+      if (!e.matricule && c.var_share !== 'internal') blockers.push({ level: 'warn', text: 'matricule de paie manquant', fix: 'matricule' });
       const p = prev[r.employee_id];
       const delta = p ? Math.round((r.hours_worked - p.hours_worked) * 100) / 100 : null;
       return { ...r, matricule: e.matricule, checked: checks.has(r.employee_id), blockers, prev_hours: p ? p.hours_worked : null, delta_hours: delta,
@@ -78,7 +79,7 @@ function register(app, ctx) {
     const { c, v, rows, items } = build(req.user.company_id, period);
     const pr = periodRow(c.id, period);
     const history = q.all('SELECT period, status, version, sent_at FROM var_periods WHERE company_id = ? ORDER BY period DESC LIMIT 12', c.id);
-    res.json({ period, payroll_mode: c.payroll_mode || 'zotrh', start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
+    res.json({ period, payroll_mode: c.payroll_mode || 'zotrh', var_share: c.var_share || 'all', start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
       verified_at: pr.verified_at || null, sent_at: pr.sent_at || null, received_at: pr.received_at || null,
       changed_since_sent: Boolean(pr.sent_fingerprint) && pr.sent_fingerprint !== fingerprint(v, items),
       overtime_mode: c.overtime_mode, kinds: Object.fromEntries(PI.companyItems(c).all.filter((x) => x.enabled).map((x) => [x.code, x])), categories: PI.CATEGORIES, statuses: STATUS, rows, history });
@@ -169,6 +170,8 @@ function register(app, ctx) {
     ws.addRow([`${c.name} — éléments variables de paie ${period}${version > 1 ? ` — RECTIFICATIF n°${version - 1}` : ''}`]).font = { bold: true, size: 13 };
     ws.addRow([`Transmis le ${today().split('-').reverse().join('/')} depuis ZotRH`]);
     ws.addRow([]);
+    // « Sans les heures badgées » : seules les absences partent chez le gestionnaire, avec les éléments saisis
+    const AUTO = c.var_share === 'no_hours' ? AUTO_ALL.filter(([k]) => /_days$/.test(k)) : AUTO_ALL;
     const head = ws.addRow(['Matricule', 'Nom', 'Prénom', 'Contrat', ...AUTO.map(([, l]) => l), ...kinds.map(([, k]) => `${k.label}${k.unit ? ` (${unitText(k)})` : ''}`), 'Commentaires']);
     head.font = { bold: true }; head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8E9EC' } };
     for (const r of rows) {
@@ -192,8 +195,8 @@ function register(app, ctx) {
         const fr = (x) => x.split('-').reverse().join('/');
         const LT = { CP: 'Congés payés', RECUP: 'Récupération', MALADIE: 'Arrêt maladie', SANS_SOLDE: 'Absence non rémunérée', AUTRE: 'Autre absence' };
         const lines = [[`Récapitulatif à saisir dans le TTS / TESE — ${r.name}`], [`Période du ${fr(start)} au ${fr(end)}`], [],
-          ['Heures travaillées', r.hours_worked || 0], ['Heures supplémentaires à 25 %', r.overtime_25 || 0], ['Heures supplémentaires à 50 %', r.overtime_50 || 0],
-          ['Heures complémentaires (1er palier)', r.complementary_1 || 0], ['Heures complémentaires à 25 %', r.complementary_2 || 0], ['Heures travaillées un jour férié', r.holiday_hours || 0], [],
+          ...(c.var_share === 'no_hours' ? [] : [['Heures travaillées', r.hours_worked || 0], ['Heures supplémentaires à 25 %', r.overtime_25 || 0], ['Heures supplémentaires à 50 %', r.overtime_50 || 0],
+            ['Heures complémentaires (1er palier)', r.complementary_1 || 0], ['Heures complémentaires à 25 %', r.complementary_2 || 0], ['Heures travaillées un jour férié', r.holiday_hours || 0], []]),
           ['Absences et congés du mois'], ...(leaves.length ? leaves.map((l) => [`${LT[l.type] || l.type}`, `du ${fr(l.start_date)} au ${fr(l.end_date)}${l.hours ? ` (${l.hours} h)` : ''}`]) : [['Aucune']]), [],
           ['Éléments à ajouter'], ...(mine.length ? mine.map((i) => [i.label, KINDS[i.kind]?.unit ? `${i.value} ${unitText(KINDS[i.kind])}` : (i.comment || '')]) : [['Aucun']])];
         for (const l of lines) ws2.addRow(l);
@@ -207,6 +210,7 @@ function register(app, ctx) {
     try {
       const period = checkPeriod(req.params.period);
       const { c, v, rows, items } = build(req.user.company_id, period);
+      if (c.var_share === 'internal') throw bad('Suivi interne : rien n\'est transmis. Changez le réglage « Transmission » pour envoyer un fichier au gestionnaire.');
       const cur = periodRow(c.id, period);
       const fp = fingerprint(v, items);
       if ((cur.status === 'sent' || cur.status === 'received') && cur.sent_fingerprint === fp) throw bad('Rien n\'a changé depuis la dernière transmission');

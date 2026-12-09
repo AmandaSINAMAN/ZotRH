@@ -112,3 +112,35 @@ test('catalogue des éléments de paie de l\'entreprise : activer, régler, cré
   assert.ok(gross.includes('Treizième mois') && gross.includes('Prime de jury CCN 1516'));
   assert.equal(slip.totals.expenses, 73);
 });
+
+test('variables : transmettre sans les heures badgées, ou suivi interne sans transmission', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-vs3-'));
+  process.env.ZOTRH_VAULT = vault;
+  const server = createApp(openDb(':memory:')).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => {
+    const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const type = r.headers.get('content-type') || '';
+    return { status: r.status, data: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  await call('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2025-01-06', base_salary: '2000', matricule: '000021' });
+  const P = '2026-10';
+  // Suivi interne : pas de transmission, pas d'alerte « matricule manquant »
+  assert.equal((await call('PUT', '/api/company', { var_share: 'internal' })).status, 200);
+  const d = (await call('GET', `/api/varsuivi/${P}`)).data;
+  assert.equal(d.var_share, 'internal');
+  assert.ok(!d.rows.some((r) => r.blockers.some((b) => /matricule/.test(b.text))));
+  assert.equal((await call('POST', `/api/varsuivi/${P}/status`, { status: 'verified' })).status, 200);
+  assert.equal((await call('POST', `/api/varsuivi/${P}/send`)).status, 400);
+  // Sans les heures : le fichier n'a plus la colonne « Heures travaillées »
+  await call('PUT', '/api/company', { var_share: 'no_hours' });
+  assert.equal((await call('POST', `/api/varsuivi/${P}/send`)).status, 200);
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await call('GET', `/api/varsuivi/${P}/file`)).data);
+  const head = wb.getWorksheet('Variables').getRow(4).values.join('|');
+  assert.ok(!/Heures travaillées|HS 25/.test(head));
+  assert.ok(/CP pris/.test(head));
+});
