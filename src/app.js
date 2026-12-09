@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const { encrypt, decrypt, hashPassword, verifyPassword, token } = require('./lib/secret');
 const { normalizeIban, isValidIban, isValidBic, maskIban } = require('./lib/iban');
-const { matchSite } = require('./lib/geo');
+const { matchSite, reverseGeocode } = require('./lib/geo');
 const { weeklySummary, pairPunches, weekStart: weekStartOf } = require('./lib/timesheet');
 const { splitRcc, forEmployee } = require('./lib/timepolicy');
 const { buildSalaryTransfer } = require('./lib/sepa');
@@ -1067,6 +1067,17 @@ function createApp(db, opts = {}) {
     m.site?.shift_id ? m.site.name : null);
     if (otherSite) q.run('UPDATE punches SET other_site = 1 WHERE id = ?', r.lastInsertRowid);
     const punch = q.get('SELECT * FROM punches WHERE id = ?', r.lastInsertRowid);
+    // Hors zone : adresse approximative lue une seule fois (jamais les coordonnées), puis RH prévenus
+    if (!m.inZone && hasPos && c.geoloc_mode !== 'off') {
+      const pid = punch.id, who = `${emp.first_name} ${emp.last_name}`, at = new Date(now.getTime() + 4 * 3600000).toISOString().slice(11, 16);
+      const geo = opts.reverseGeocode || (opts.noTimers ? null : reverseGeocode);
+      Promise.resolve(geo ? geo(b.lat, b.lng) : null).catch(() => null).then((addr) => {
+        try {
+          if (addr) q.run('UPDATE punches SET place_address = ? WHERE id = ?', addr, pid);
+          push.toRh(c.id, emp.id, { title: `Badgeage hors zone : ${who}`, body: `${type === 'in' ? 'Arrivée' : 'Départ'} à ${at}${addr ? ` · ${addr}` : m.distance != null ? ` · à ${m.distance} m du site le plus proche` : ''}`, url: '/#/badgeage-direct', tag: 'horszone' });
+        } catch { /* base fermée */ }
+      });
+    }
     res.status(201).json({
       punch, site_name: m.site?.name || null, in_zone: m.inZone, distance_m: m.distance, method, other_site: Boolean(otherSite),
       ...att.afterPunch(emp, c, punch, check),

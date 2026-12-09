@@ -36,6 +36,8 @@ const wazeUrl = (lat, lng) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes
 const mapsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 /** Lien de guidage vers le lieu d'un créneau hors site. */
 const goLinks = (x) => (x.lat != null ? `<span class="go"><a href="${wazeUrl(x.lat, x.lng)}" target="_blank" rel="noopener">Y aller avec Waze</a> · <a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">Google Maps</a></span>` : '');
+/** Badgeage hors zone : distance et adresse approximative (lue au moment du badgeage). */
+const outZone = (p) => `<span class="pill warn">hors zone${p.distance_m != null ? ` · ${p.distance_m >= 1000 ? `${(p.distance_m / 1000).toFixed(1).replace('.', ',')} km` : `${p.distance_m} m`} du site` : ''}</span>${p.place_address ? `<small class="addr">${ICO.pin} ${esc(p.place_address)} <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.place_address)}" target="_blank" rel="noopener">carte</a></small>` : ''}`;
 const placeOf = (p) => (p.place_label ? `<span class="pill">${ICO.pin} ${esc(p.place_label)}</span>` : '') + (p.method && p.method.startsWith('qr') ? ' <span class="pill ok">QR</span>' : '');
 
 async function api(method, url, body) {
@@ -129,6 +131,7 @@ const ROUTES = {
   '#/annonces': { label: 'Annonces', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewTeam, nav: false, parent: '#/equipe' },
   '#/affichage': { label: 'Affichage', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewAffichage, nav: false, parent: '#/equipe' },
   '#/organigramme': { label: 'Organigramme', section: 'Équipe', roles: ['admin', 'manager', 'employee'], view: viewOrg },
+  '#/badgeage-direct': { label: 'Badgeage en direct', section: 'Équipe', roles: ['admin', 'manager'], view: viewPunchBoard, nav: false, parent: '#/temps-salaries' },
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { group: 'Pilotage', label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
@@ -969,16 +972,37 @@ async function viewPunch(v) {
   const canAskLater = !isIn && !s.overtime_allowed;
   const tiles = [['#/conges', 'Absences', 'Poser un congé'], ['#/coffre', 'Coffre-fort', 'Mes documents'], ['#/temps', 'Mon temps', 'Heures et compteurs'], ['#/planning', 'Planning', 'Mes horaires']]
     .filter(([h]) => ROUTES[h] && ROUTES[h].roles.includes(ME.user.role) && (!ROUTES[h].show || ROUTES[h].show()));
-  v.innerHTML = `<div class="home-grid"><div class="card punch">
-    <h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
-    <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}
-      ${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p>
+  // Frise de la journée (6 h → 21 h, élargie si besoin) : créneaux prévus et badgeages
+  const lm = (ts) => { const x = new Date(new Date(ts).getTime() + 4 * 3600000); return x.getUTCHours() * 60 + x.getUTCMinutes(); };
+  const toM = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
+  const nowM = lm(Date.now());
+  const pts = [...s.shifts_today.flatMap((x) => [toM(x.start_time), toM(x.end_time)]), ...s.punches_today.map((p) => lm(p.ts)), nowM];
+  const t0 = Math.min(6 * 60, Math.floor(Math.min(...pts) / 60) * 60), t1 = Math.max(21 * 60, Math.ceil(Math.max(...pts) / 60) * 60);
+  const pc = (m) => `${((m - t0) / (t1 - t0) * 100).toFixed(2)}%`;
+  const spans = []; let open = null;
+  for (const p of s.punches_today) { if (p.type === 'in') open = lm(p.ts); else if (open != null) { spans.push([open, lm(p.ts)]); open = null; } }
+  if (open != null) spans.push([open, nowM]);
+  const lastP = s.punches_today[s.punches_today.length - 1];
+  const nextShift = s.shifts_today.find((x) => toM(x.start_time) > nowM);
+  const state = !isIn ? ['in', 'Au travail', `depuis ${time(lastP?.ts || Date.now())}`]
+    : s.punches_today.length ? (nextShift ? ['pause', 'En pause', `reprise prévue à ${nextShift.start_time}`] : ['done', 'Journée terminée', `départ à ${time(lastP.ts)}`])
+      : s.shifts_today.length ? (toM(s.shifts_today[0].start_time) < nowM ? ['late', 'Pas encore badgé', `début prévu à ${s.shifts_today[0].start_time}`] : ['wait', 'Pas encore arrivé', `début prévu à ${s.shifts_today[0].start_time}`]) : ['wait', 'Pas de planning aujourd\'hui', 'vous pouvez badger si vous travaillez'];
+  const weekPct = s.contract_minutes ? Math.min(100, Math.round(s.week_worked_minutes_now / s.contract_minutes * 100)) : 0;
+  const pushOk = 'Notification' in window && Notification.permission === 'granted';
+  v.innerHTML = `<div class="home-grid"><div class="card punch bp">
+    <div class="bp-head"><div><h1>Bonjour ${esc(ME.employee?.first_name || '')}</h1>
+      <p class="muted">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}${s.holiday ? ` — <strong>jour férié : ${esc(s.holiday)}</strong>` : ''}</p></div>
+      <div class="bp-clock" id="bpclock">${time(Date.now())}</div></div>
+    <div class="bp-state st-${state[0]}"><span class="dot"></span><strong>${state[1]}</strong><span>${state[2]}</span></div>
     ${QR_TOKEN ? '<div class="alert info">QR code de la pointeuse scanné : appuyez sur le bouton pour badger.</div>' : s.qr_mode === 'required' ? '<p class="small muted">Sur site : scannez le QR code de la pointeuse avec l\'appareil photo. En rendez-vous : badgez ici, sur le lieu prévu au planning.</p>' : ''}
-    <p class="plan-today">${s.shifts_today.length ? `Votre planning : <strong>${s.shifts_today.map((x) => `${x.start_time}–${x.end_time}`).join(', ')}</strong>` : '<span class="muted">Pas de créneau planifié aujourd\'hui</span>'}
-      ${s.extension_until ? ` · fin plus tardive acceptée jusqu'à <strong>${esc(s.extension_until)}</strong>` : ''}</p>
-    <button id="pbtn" class="punch-btn ${isIn ? '' : 'out'}" ${s.cyclone_level === 'rouge' ? 'disabled' : ''}>
-      ${isIn ? 'Arrivée' : 'Départ'}</button>
-    <p id="pmsg" class="muted">${isIn ? '' : `Présent depuis <strong>${time(s.punches_today[s.punches_today.length - 1]?.ts || Date.now())}</strong> — `}Temps badgé terminé aujourd'hui : <strong>${hm(s.worked_minutes_today)}</strong></p>
+    <button id="pbtn" class="punch-btn ${isIn ? '' : 'out'}" ${s.cyclone_level === 'rouge' ? 'disabled' : ''}>${isIn ? (s.punches_today.length ? 'Badger mon retour' : 'Badger mon arrivée') : 'Badger mon départ'}</button>
+    <p id="pmsg" class="muted bp-msg">Temps badgé aujourd'hui : <strong>${hm(s.worked_minutes_today + (open != null ? Math.max(0, nowM - open) : 0))}</strong>${!isIn ? ' (journée en cours)' : ''}</p>
+    <div class="bp-line" aria-label="Ma journée">
+      <div class="bp-track">${s.shifts_today.map((x) => `<i class="plan" style="left:${pc(toM(x.start_time))};width:calc(${pc(toM(x.end_time))} - ${pc(toM(x.start_time))})" title="Prévu ${x.start_time}–${x.end_time}"></i>`).join('')}
+        ${spans.map(([x, y]) => `<i class="done" style="left:${pc(x)};width:calc(${pc(Math.max(y, x + 4))} - ${pc(x)})"></i>`).join('')}
+        <i class="now" style="left:${pc(nowM)}" title="Maintenant"></i></div>
+      <div class="bp-scale">${Array.from({ length: (t1 - t0) / 180 + 1 }, (_, i) => t0 + i * 180).map((m) => `<span style="left:${pc(m)}">${m / 60} h</span>`).join('')}</div>
+      <div class="bp-legend small muted"><span><i class="plan"></i> prévu ${s.shifts_today.map((x) => `${x.start_time}–${x.end_time}`).join(', ') || '—'}</span><span><i class="done"></i> badgé</span>${s.extension_until ? `<span>fin acceptée jusqu'à <strong>${esc(s.extension_until)}</strong></span>` : ''}</div></div>
     ${s.shifts_today.filter((x) => x.lat != null).map((x) => `<div class="alert low place">${ICO.pin} <strong>${esc(x.label || 'Rendez-vous')}</strong> ${x.start_time}–${x.end_time}<small>${esc(x.address || '')}</small>${goLinks(x)}</div>`).join('')}
     <div id="pask"></div>
     ${pendingEarly ? `<div class="alert low">Demande pour badger avant votre planning envoyée : en attente de l'accord de votre responsable.<small>${esc(pendingEarly.reason)}</small></div>` : ''}
@@ -987,18 +1011,20 @@ async function viewPunch(v) {
     ${s.lates_month >= s.late_warning_threshold ? `<div class="alert high">Vous avez ${s.lates_month} retards ce mois-ci. Les retards répétés peuvent faire l'objet d'un rappel à l'ordre prévu au règlement intérieur.</div>` : ''}
     ${s.to_justify.length ? `<div class="card-inner"><h2>À justifier</h2>${s.to_justify.map((r) => justifyRow(r)).join('')}
       <p class="small muted">Sans justification, le pointage de la journée n'est pas validé.</p></div>` : ''}
-    <div class="table-wrap"><table><tbody>${s.punches_today.map((p) => `<tr><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
-      <td>${time(p.ts)}</td><td>${p.source === 'correction' ? '<span class="pill">corrigé</span>'
-        : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : '<span class="pill warn">hors zone</span>'}</td></tr>`).join('')}</tbody></table></div>
-    ${!s.overtime_allowed && 'Notification' in window && Notification.permission === 'default' ? '<button class="ghost small" id="notif">Activer les rappels de fin de journée</button>' : ''}
+    ${s.punches_today.length ? `<h2 class="bp-h2">Mes badgeages du jour</h2><ul class="bp-list">${s.punches_today.map((p) => `<li><span class="bp-t ${p.type}">${p.type === 'in' ? 'Arrivée' : 'Départ'}</span><strong>${time(p.ts)}</strong>
+      <span>${p.source === 'correction' ? '<span class="pill">corrigé</span>' : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}`) : outZone(p)}</span></li>`).join('')}</ul>` : ''}
+    <div class="bp-foot">
+      <div class="bp-week"><small class="muted">Cette semaine</small><div><strong>${hm(s.week_worked_minutes_now || 0)}</strong> <span class="muted">sur ${hm(s.contract_minutes || 0)}</span></div><div class="bar"><i style="width:${weekPct}%"></i></div></div>
+      <div class="bp-rem"><small class="muted">Rappels</small>${pushOk ? '<div><span class="pill ok">activés sur cet appareil</span></div><small class="muted">Avant le début, en cas d\'oubli, au retour de pause et en fin de journée.</small>' : '<div><button type="button" class="small" id="notif">Activer les rappels</button></div><small class="muted">Pour ne plus oublier de badger : une notification avant le début de journée, au retour de pause et si vous oubliez de badger.</small>'}</div></div>
     <p class="notice">${s.geoloc_mode === 'off' ? 'Badgeage sans géolocalisation.'
-      : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu et seules la distance au site et la précision sont enregistrées."}</p>
+      : "Votre position est lue <strong>une seule fois, au moment où vous badgez</strong>, pour vérifier que vous êtes sur un site. Elle n'est jamais suivie en continu. Sur site, seules la distance et la précision sont enregistrées ; <strong>hors zone</strong>, l'adresse approximative est aussi transmise à votre responsable."}</p>
   </div>
   <aside class="home-side">${tiles.length ? `<div class="card"><h2>Raccourcis</h2><div class="tiles">${tiles.map(([h, l, sub]) => `<a class="tile" href="${h}"><span class="qa-i"><svg class="ic" viewBox="0 0 24 24">${ICON_PATHS[h] || ''}</svg></span><span><strong>${l}</strong><small>${sub}</small></span></a>`).join('')}</div></div>` : ''}
     <div class="card" id="hnews"><h2>Actualités RH</h2><p class="small muted">Chargement…</p></div></aside></div>`;
   newsWidget($('#hnews'), 3);
   bindJustify(v);
-  $('#notif')?.addEventListener('click', async () => { await Notification.requestPermission(); viewPunch(v); });
+  $('#notif')?.addEventListener('click', async () => { try { await enablePush(); toast('Rappels activés sur cet appareil'); } catch (e) { toast(e.message); } viewPunch(v); });
+  { const tick = setInterval(() => { const c = $('#bpclock'); if (!c) return clearInterval(tick); c.textContent = time(Date.now()); }, 15000); }
   $('#later')?.addEventListener('click', () => askForm('EXTEND'));
   function askForm(kind, after = false) {
     $('#pask').innerHTML = `<form id="askf" class="card-inner"><h2>${kind === 'EXTEND' ? 'Finir plus tard' : after ? 'Reprendre après ma journée' : 'Badger avant mon planning'}</h2>
@@ -2149,6 +2175,61 @@ async function loadComments(v, card, id) {
 let MT = { key: null, week: null, month: null }; // semaine et mois affichés dans « Mon temps »
 // ---------------- Temps des salariés (administration) : séparé de « Mon temps », qui reste personnel ----------------
 let TT_PERIOD = null;
+// ---------------- Badgeage en direct (administrateur, responsable) ----------------
+let PB = { site: '', q: '', status: '' }, PB_TIMER = null;
+const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const PB_ST = {
+  non_arrive: ['bad', 'Pas encore badgé', 1], hors_zone: ['warn', 'Présent hors zone', 2], present: ['ok', 'Présent', 3], pause: ['info', 'En pause', 4],
+  attendu: ['', 'Attendu', 5], parti: ['', 'Journée terminée', 6], absent: ['', 'Absent (congé, arrêt)', 7], repos: ['', 'Pas de planning', 8],
+};
+async function viewPunchBoard(v) {
+  clearInterval(PB_TIMER);
+  const d = await api('GET', '/api/badgeage/direct');
+  const inSite = (r) => !PB.site || r.site_ids.includes(Number(PB.site));
+  const rows = d.rows.filter(inSite);
+  const cnt = (k) => rows.filter((r) => r.status === k).length;
+  const kpis = [['present', 'Présents', cnt('present') + cnt('hors_zone')], ['non_arrive', 'Pas encore badgé', cnt('non_arrive')], ['hors_zone', 'Hors zone', cnt('hors_zone')], ['pause', 'En pause', cnt('pause')], ['parti', 'Partis', cnt('parti')], ['absent', 'Absents', cnt('absent')]];
+  const plan = (r) => r.shifts.length ? r.shifts.map((x) => `<span class="nw">${x.start}–${x.end}</span>`).join('') : '<span class="muted">pas de planning</span>';
+  const card = (r) => {
+    const [cls, label] = PB_ST[r.status];
+    const last = r.punches[r.punches.length - 1];
+    return `<div class="pbc st-${r.status}" data-name="${esc(norm(r.name))}" data-st="${r.status}">
+      <div class="pbc-h"><span class="pbc-av">${esc((r.first_name[0] || '') + (r.last_name[0] || ''))}</span>
+        <div class="pbc-n"><strong>${esc(r.name)}</strong><small>${esc([r.job_title, r.site_name].filter(Boolean).join(' · '))}</small></div></div>
+      <div><span class="pill ${cls}">${label}${r.late_minutes ? ` · ${hhmm(r.late_minutes)} de retard` : ''}</span></div>
+      <div class="pbc-b"><div><small class="muted">Prévu</small><span>${plan(r)}</span></div>
+        <div><small class="muted">Badgé</small><span>${r.punches.length ? r.punches.map((p) => `<b class="${p.type}">${p.type === 'in' ? '↘' : '↗'} ${time(p.ts)}</b>`).join(' ') : '<span class="muted">—</span>'}</span></div>
+        <div><small class="muted">Aujourd'hui</small><span>${r.worked_minutes ? hm(r.worked_minutes) : '—'}</span></div></div>
+      ${r.absence ? `<div class="small muted">${r.absence.type === 'MALADIE' ? 'Arrêt de travail' : 'Congé'}${r.absence.pending ? ' (en attente)' : ''}</div>` : ''}
+      ${last && !last.in_zone && last.source !== 'correction' ? `<div class="pbc-z">${outZone(last)}</div>` : ''}
+      ${last && last.other_site ? '<div class="small"><span class="pill warn">site autre que le sien</span></div>' : ''}
+      <div class="pbc-a"><a href="#" data-pbd="${r.employee_id}" class="small">Détail et correction</a></div></div>`;
+  };
+  const sorted = rows.slice().sort((a, b) => PB_ST[a.status][2] - PB_ST[b.status][2] || a.name.localeCompare(b.name, 'fr'));
+  v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('direct')}
+    <div class="pb-top"><div><strong style="font-size:18px">${new Date().toLocaleDateString('fr-FR', { timeZone: 'Indian/Reunion', weekday: 'long', day: 'numeric', month: 'long' })}</strong>
+      <span class="muted small"> · mis à jour à ${time(d.now)}, actualisation automatique chaque minute</span></div>
+      <div class="row" style="gap:8px">${d.sites.length > 1 ? `<select id="pbsite" style="width:auto"><option value="">Tous les sites</option>${d.sites.map((x) => `<option value="${x.id}" ${String(x.id) === PB.site ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+        <input type="search" id="pbq" placeholder="Rechercher un salarié" value="${esc(PB.q)}" style="width:200px"><button type="button" class="ghost small" id="pbref">Actualiser</button></div></div>
+    <div class="pb-kpis">${kpis.map(([k, l, n]) => `<button type="button" class="pb-k st-${k} ${PB.status === k ? 'on' : ''}" data-pbk="${k}"><span>${n}</span><small>${l}</small></button>`).join('')}</div>
+    ${PB.status ? `<p class="small">Filtre : <strong>${esc(PB_ST[PB.status][1])}</strong> · <a href="#" id="pbclear">tout afficher</a></p>` : ''}
+    <div class="pb-grid" id="pbgrid">${sorted.map(card).join('') || '<p class="muted">Aucun salarié.</p>'}</div>
+    ${d.recent_out_of_zone.length ? `<details class="card" style="margin-top:14px"><summary><strong>Badgeages hors zone des 7 derniers jours (${d.recent_out_of_zone.length})</strong></summary>
+      <div class="table-wrap"><table><thead><tr><th>Quand</th><th>Salarié</th><th>Badgeage</th><th>Lieu</th></tr></thead><tbody>
+      ${d.recent_out_of_zone.map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${esc(`${p.first_name} ${p.last_name}`)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td><td>${outZone(p)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="small muted">L'adresse est approximative : elle est lue une seule fois, au moment du badgeage hors zone, d'après la position du téléphone (précision de quelques dizaines de mètres). Aucune position n'est suivie en continu.</p></details>` : ''}
+    <p class="small muted" style="margin-top:12px">${d.reminders ? 'Rappels aux salariés activés : avant le début de la journée, en cas d\'oubli d\'arrivée, au retour de pause et en cas d\'oubli de départ.' : 'Rappels aux salariés désactivés.'} ${d.rh_alerts ? 'Vous êtes prévenu(e) d\'une arrivée ou d\'un départ non badgé, et de tout badgeage hors zone.' : ''} <a href="#/entreprise">Régler</a></p>`;
+  const apply = () => v.querySelectorAll('.pbc').forEach((c) => { c.hidden = (PB.q && !c.dataset.name.includes(norm(PB.q))) || (PB.status && !(c.dataset.st === PB.status || (PB.status === 'present' && c.dataset.st === 'hors_zone'))); });
+  apply();
+  $('#pbq').addEventListener('input', (ev) => { PB.q = ev.target.value; apply(); });
+  $('#pbsite')?.addEventListener('change', (ev) => { PB.site = ev.target.value; viewPunchBoard(v); });
+  $('#pbref').addEventListener('click', () => viewPunchBoard(v));
+  $('#pbclear')?.addEventListener('click', (ev) => { ev.preventDefault(); PB.status = ''; viewPunchBoard(v); });
+  v.querySelectorAll('[data-pbk]').forEach((b) => b.addEventListener('click', () => { PB.status = PB.status === b.dataset.pbk ? '' : b.dataset.pbk; viewPunchBoard(v); }));
+  v.querySelectorAll('[data-pbd]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); clearInterval(PB_TIMER); viewMyTime(v, a.dataset.pbd); window.scrollTo(0, 0); }));
+  PB_TIMER = setInterval(() => { if (location.hash !== '#/badgeage-direct' || !document.body.contains(v.querySelector('#pbgrid'))) return clearInterval(PB_TIMER); if (!document.hidden) viewPunchBoard(v).catch(() => {}); }, 60000);
+}
+
 async function viewTeamTime(v, period = TT_PERIOD || currentPeriod()) {
   TT_PERIOD = period;
   const d = await api('GET', `/api/variables?period=${period}`);
@@ -2234,7 +2315,7 @@ async function viewMyTime(v, employeeId) {
       <thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Contrôle</th></tr></thead>
       <tbody>${punches.slice().reverse().map((p) => `<tr><td>${dateTime(p.ts)}</td><td>${p.type === 'in' ? 'Arrivée' : 'Départ'}</td>
         <td>${esc(p.site_name || '—')}</td><td>${p.source === 'correction' ? `<span class="pill">corrigé</span> <span class="small muted">${esc(p.note)}</span>`
-          : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}${p.other_site ? ' <span class="pill warn">autre site</span>' : ''}`) : `<span class="pill warn">hors zone${p.distance_m != null ? ` (${p.distance_m} m)` : ''}</span>`}</td></tr>`).join('')}</tbody>
+          : p.in_zone ? (p.place_label ? placeOf(p) : `<span class="pill ok">sur site</span>${placeOf(p)}${p.other_site ? ' <span class="pill warn">autre site</span>' : ''}`) : outZone(p)}</td></tr>`).join('')}</tbody>
     </table></div></details></div>
     ${employeeId && ME.user.role === 'admin' && rcc.overtime_mode === 'rcc' ? `<details class="card"><summary><strong>Ajuster le compteur</strong> <span class="small muted">${rcc.adjustments.length ? `${rcc.adjustments.length} ajustement(s)` : 'reprise de solde, régularisation'}</span></summary><form id="adj" class="grid" style="margin-top:12px">
       <label>Minutes (négatif pour retirer)<input type="number" name="minutes" required step="1"></label>
@@ -2277,7 +2358,7 @@ async function viewMyTime(v, employeeId) {
     const lines = [['Semaine du', 'Heures', 'HS 25 %', 'HS 50 %', 'Heures complémentaires'].map(cell).join(';'),
       ...ts.weeks.map((w) => [fr(w.week), num(w.hours), num(w.overtime25), num(w.overtime50), num(w.complementary)].map(cell).join(';')), '',
       ['Date et heure', 'Type', 'Site', 'Contrôle'].map(cell).join(';'),
-      ...punches.map((p) => [dateTime(p.ts), p.type === 'in' ? 'Arrivée' : 'Départ', p.site_name || p.place_label || '', p.source === 'correction' ? `corrigé : ${p.note || ''}` : p.in_zone ? 'sur site' : 'hors zone'].map(cell).join(';'))];
+      ...punches.map((p) => [dateTime(p.ts), p.type === 'in' ? 'Arrivée' : 'Départ', p.site_name || p.place_label || '', p.source === 'correction' ? `corrigé : ${p.note || ''}` : p.in_zone ? 'sur site' : `hors zone${p.place_address ? ` : ${p.place_address}` : ''}`].map(cell).join(';'))];
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     a.download = `temps-${MT.month}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -2911,7 +2992,7 @@ async function tableFilters(table, opts = {}) {
   apply();
 }
 
-const timeTabs = (active) => `<div class="tabs">${[['#/temps-salaries', 'temps', 'Heures et compteurs'], ['#/ecarts', 'ecarts', 'Prévu / réalisé']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`;
+const timeTabs = (active) => `<div class="tabs">${[['#/badgeage-direct', 'direct', 'Aujourd\'hui'], ['#/temps-salaries', 'temps', 'Heures et compteurs'], ['#/ecarts', 'ecarts', 'Prévu / réalisé']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`;
 const absTabs = (active) => ((NAV_ROLE || ME.user.role) === 'employee' ? '' : `<div class="tabs">${[['#/variables', 'variables', 'Éléments variables du mois'], ['#/conges', 'conges', 'Congés et absences'], ['#/arrets', 'arrets', 'Arrêts de travail']].map(([h, k, l]) => `<a class="btnlike small ${active === k ? '' : 'ghost'}" href="${h}">${l}</a>`).join('')}</div>`);
 async function viewLeaves(v) {
   const mgr = (NAV_ROLE || ME.user.role) !== 'employee';
@@ -5299,17 +5380,23 @@ async function viewEmployees(v) {
       '<strong>Complétez chaque fiche</strong> : contrat, heures, salaire de base, classification, taux de prélèvement à la source. Une fiche juste, c\'est un bulletin juste.',
       '<strong>Invitez</strong> les salariés à créer leur espace (badgeage, congés, coffre-fort) avec « Accès des salariés ».',
       'Le suivi au quotidien (intégration, matériel, entretiens, notes) se fait dans Suivi RH.']) : ''}
-    ${admin ? `<div class="row" style="margin-bottom:12px"><button id="add">Ajouter un salarié</button>
-      <button type="button" class="secondary" id="quickadd">Ajout rapide (plusieurs personnes)</button>
-      <button type="button" class="secondary" id="impbtn">Importer depuis Excel</button>
-      <button type="button" class="secondary" id="dosbtn">Importer des dossiers</button>
-      <button type="button" class="ghost" id="accbtn">Accès des salariés (invitations)</button>
-      <button type="button" class="ghost" id="coordbtn">Coordonnées pro (saisie rapide)</button>
-      <button type="button" id="todobtn">Ce qu'il me reste à faire</button>
-      <button type="button" class="secondary" id="salchk">Contrôler les salaires</button>
-      <button type="button" class="secondary" id="salbp" title="Lit le salaire de base et le net payé sur le dernier bulletin importé de chaque salarié">Reprendre le brut et le net des bulletins</button>
-      <button type="button" class="ghost" id="persodocbtn" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV">Compléter les fiches depuis les documents</button>
-      <label class="ghost-file"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><span class="btnlike" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches">Comparer mes fiches avec la DSN (net-entreprises)</span></label></div>
+    ${admin ? `<div class="etools">
+      <div class="etool-g"><h3>Ajouter</h3>
+        <button type="button" id="add" class="etool main"><strong>Ajouter un salarié</strong><small>Une fiche complète</small></button>
+        <button type="button" id="quickadd" class="etool"><strong>Ajout rapide</strong><small>Plusieurs personnes d'un coup</small></button>
+        <button type="button" id="impbtn" class="etool"><strong>Importer depuis Excel</strong><small>Tableau du personnel</small></button>
+        <button type="button" id="dosbtn" class="etool"><strong>Importer des dossiers</strong><small>Documents rangés par salarié</small></button></div>
+      <div class="etool-g"><h3>Vérifier et compléter</h3>
+        <button type="button" id="todobtn" class="etool main"><strong>Ce qu'il me reste à faire</strong><small>Informations manquantes, à demander</small></button>
+        <button type="button" id="persodocbtn" class="etool" title="Lit les documents déjà rangés dans les coffres-forts : bulletins, contrats, RIB, attestations de visite médicale et de mutuelle, fiches d'embauche, CV"><strong>Compléter depuis les documents</strong><small>Contrats, RIB, attestations…</small></button>
+        <label class="etool ghost-file" title="Chargez le fichier DSN du mois (celui déposé sur net-entreprises par votre gestionnaire de paie) : ZotRH compare chaque salarié déclaré avec vos fiches"><input type="file" id="dsnfile" accept=".txt,.dsn,text/plain" hidden><strong>Comparer avec la DSN</strong><small>Fichier net-entreprises</small></label></div>
+      <div class="etool-g"><h3>Salaires</h3>
+        <button type="button" id="salbp" class="etool" title="Lit le salaire de base et le net payé sur le dernier bulletin importé de chaque salarié"><strong>Reprendre des bulletins</strong><small>Brut de base et net payé</small></button>
+        <button type="button" id="salchk" class="etool"><strong>Contrôler les salaires</strong><small>Montants douteux ou identiques</small></button>
+        <h3 style="margin-top:10px">Accès</h3>
+        <button type="button" id="accbtn" class="etool"><strong>Accès des salariés</strong><small>Invitations à l'espace salarié</small></button>
+        <button type="button" id="coordbtn" class="etool"><strong>Coordonnées pro</strong><small>Saisie rapide téléphone et e-mail</small></button></div>
+    </div>
       <div id="bankbox"></div><div id="susbox"></div><div id="placebox"></div><div id="nombox"></div><div id="dupbox"></div><div id="impbox"></div><div id="dsnres"></div><div id="form"></div>` : ''}
     <div class="tabs" id="emptabs"><button type="button" class="btnlike small" data-tab="cur">Salariés en poste (${cur.length})</button><button type="button" class="btnlike small ghost" data-tab="old">Anciens salariés (${old.length})</button></div>
     <div class="card" id="curcard"><div class="table-wrap"><table id="emptab">

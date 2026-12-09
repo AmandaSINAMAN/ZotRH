@@ -800,6 +800,7 @@ function migrate(db) {
   add('companies', 'payroll_mode', "TEXT NOT NULL DEFAULT 'zotrh'"); // paie faite : 'zotrh' (dans ZotRH), 'gestionnaire' (cabinet), 'urssaf' (TTS / TESE) // organigramme : service → structure (ex. Service commercial → Centre de formation d'apprentis), JSON
   add('employees', 'punch_site_override', 'TEXT'); // règle propre au salarié pour un autre site : 'own', 'validate', 'all'
   db.exec("UPDATE employees SET punch_site_override = 'all', punch_anysite = 0 WHERE punch_anysite = 1");
+  add('punches', 'place_address', 'TEXT'); // adresse approximative d'un badgeage hors zone (lue une fois, au moment du badgeage)
   add('punches', 'other_site', 'INTEGER NOT NULL DEFAULT 0'); // badgeage sur un site auquel le salarié n'est pas rattaché
   // Matériel professionnel (dans le dossier de suivi) : référence, valeur, état, restitution, accusé du salarié
   add('employee_records', 'ref', 'TEXT');

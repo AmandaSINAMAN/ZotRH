@@ -31,4 +31,22 @@ function matchSite(position, sites) {
   return { site: best.site, distance: Math.round(best.distance), inZone: best.distance <= tolerance };
 }
 
-module.exports = { distanceMeters, matchSite };
+/**
+ * Adresse approximative d'une position (badgeage hors zone uniquement), via la Géoplateforme de l'État.
+ * Renvoie null si le service ne répond pas. La position n'est envoyée qu'avec ses coordonnées, sans aucun nom.
+ */
+const REVERSE = process.env.REVERSE_GEOCODER_URL ? [process.env.REVERSE_GEOCODER_URL] : ['https://data.geopf.fr/geocodage/reverse', 'https://api-adresse.data.gouv.fr/reverse/'];
+async function reverseGeocode(lat, lng) {
+  for (const base of REVERSE) {
+    try {
+      const r = await fetch(`${base}?lat=${Number(lat).toFixed(5)}&lon=${Number(lng).toFixed(5)}&limit=1`, { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      const label = j?.features?.[0]?.properties?.label;
+      if (label) return String(label).slice(0, 200);
+    } catch { /* service suivant */ }
+  }
+  return null;
+}
+
+module.exports = { distanceMeters, matchSite, reverseGeocode };

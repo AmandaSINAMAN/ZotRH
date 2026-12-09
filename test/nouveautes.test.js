@@ -599,3 +599,58 @@ test('repartir de zéro : tous les salaires vidés ; IBAN non vérifiés effacé
   assert.ok(lea.items.some((i) => i.field === 'iban'), 'IBAN redevenu à demander');
   assert.ok(!todo.employees.find((e) => e.employee_id === y.id)?.items.some((i) => /iban/.test(i.field)), 'IBAN vérifié gardé');
 });
+
+test('badgeage : rappel avant le début et au retour de pause, adresse hors zone, tableau en direct', async (t) => {
+  let now = new Date('2027-03-01T03:52:00Z'); // 07:52 à La Réunion
+  const sent = [];
+  const server = createApp(openDb(':memory:'), { noTimers: true, now: () => now, reverseGeocode: async () => '12 Rue Exemple 97400 Saint-Denis',
+    pushSender: async (sub, payload) => { sent.push({ endpoint: sub.endpoint, ...JSON.parse(payload) }); } }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = () => { let cookie = ''; return async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0]; return r.json(); }; };
+  const a = client(), l = client();
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  await a('PUT', '/api/company', { geoloc_mode: 'optional', punch_mode: 'free' });
+  await a('POST', '/api/sites', { name: 'Site Nord', lat: -20.8957, lng: 55.5492, radius_m: 150 });
+  await a('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/admin', keys: { p256dh: 'k', auth: 'a' } } });
+  const lina = await a('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2025-01-06' });
+  const paul = await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2025-01-06' });
+  await a('POST', `/api/employees/${lina.id}/account`, { email: 'l@d.re', password: 'Zt-essai-2026!', role: 'employee' });
+  await l('POST', '/api/login', { email: 'l@d.re', password: 'Zt-essai-2026!' });
+  await l('POST', '/api/push/subscribe', { subscription: { endpoint: 'https://push.exemple/lina', keys: { p256dh: 'k', auth: 'a' } } });
+  await a('POST', '/api/shifts', { employee_id: lina.id, date: '2027-03-01', start_time: '08:00', end_time: '12:00', break_minutes: 0 });
+  await a('POST', '/api/shifts', { employee_id: lina.id, date: '2027-03-01', start_time: '13:00', end_time: '16:00', break_minutes: 0 });
+  await a('POST', '/api/shifts', { employee_id: paul.id, date: '2027-03-01', start_time: '08:00', end_time: '16:00', break_minutes: 60 });
+  await a('POST', '/api/shifts/publish', { week: '2027-03-01' });
+  const app = server._events.request;
+  const tick = async () => { const r = app.locals.timeReminders(now); await new Promise((x) => setTimeout(x, 60)); return r.filter((x) => x.employee_id === lina.id).map((x) => x.kind); };
+  // 07:52 : rappel avant le début
+  assert.deepEqual(await tick(), ['in_soon']);
+  // 08:01 : arrivée badgée hors zone → adresse enregistrée, RH prévenus
+  now = new Date('2027-03-01T04:01:00Z');
+  const p = await l('POST', '/api/punch', { lat: -21.0, lng: 55.3, accuracy: 15 });
+  assert.equal(p.in_zone, false);
+  await new Promise((x) => setTimeout(x, 80));
+  const hz = sent.find((x) => x.endpoint === 'https://push.exemple/admin' && /hors zone/.test(x.title));
+  assert.ok(hz, JSON.stringify(sent)); assert.match(hz.body, /12 Rue Exemple/);
+  // Tableau en direct à 08:30 : Lina présente hors zone (avec adresse), Paul pas encore badgé
+  now = new Date('2027-03-01T04:30:00Z');
+  let d = await a('GET', '/api/badgeage/direct');
+  const rl = d.rows.find((r) => r.employee_id === lina.id), rp = d.rows.find((r) => r.employee_id === paul.id);
+  assert.equal(rl.status, 'hors_zone'); assert.equal(rl.punches[0].place_address, '12 Rue Exemple 97400 Saint-Denis');
+  assert.equal(rp.status, 'non_arrive'); assert.equal(rp.late_minutes, 30);
+  assert.equal(d.recent_out_of_zone.length, 1);
+  // Le salarié voit l'adresse de son badgeage hors zone ; un salarié n'a pas accès au tableau
+  assert.equal((await l('GET', '/api/punch/status')).punches_today[0].place_address, '12 Rue Exemple 97400 Saint-Denis');
+  assert.ok((await l('GET', '/api/badgeage/direct')).error);
+  // 12:02 départ ; 13:10 pas revenue → rappel « retour de pause » ; tableau : en pause avant 13 h
+  now = new Date('2027-03-01T08:02:00Z');
+  await l('POST', '/api/punch', { lat: -20.8960, lng: 55.5494, accuracy: 15 });
+  now = new Date('2027-03-01T08:40:00Z');
+  d = await a('GET', '/api/badgeage/direct');
+  assert.equal(d.rows.find((r) => r.employee_id === lina.id).status, 'pause');
+  now = new Date('2027-03-01T09:10:00Z');
+  assert.ok((await tick()).includes('back_1'));
+  assert.ok(!(await tick()).includes('back_1'), 'une seule fois');
+});

@@ -650,6 +650,55 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // ---------- Badgeage en direct (administrateur, responsable) ----------
+  // Qui est là, qui n'est pas encore arrivé, qui a badgé hors zone : la journée en cours, salarié par salarié.
+  app.get('/api/badgeage/direct', auth, role('admin', 'manager'), (req, res) => {
+    const now = clock(), date = R.localDate(now), nowMin = T.localMinutes(now);
+    const c0 = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const sites = q.all('SELECT id, name FROM sites WHERE company_id = ? ORDER BY name', c0.id);
+    const siteName = Object.fromEntries(sites.map((x) => [x.id, x.name]));
+    let emps = q.all(`SELECT e.*, (SELECT GROUP_CONCAT(site_id) FROM employee_sites es WHERE es.employee_id = e.id) AS more_sites
+      FROM employees e WHERE e.company_id = ? AND e.active = 1 AND COALESCE(e.hors_effectif, 0) = 0 ORDER BY e.last_name, e.first_name`, c0.id);
+    // Un responsable voit son équipe (les personnes dont il est le responsable) ; l'administrateur voit tout le monde
+    if (req.user.role === 'manager' && req.user.employee_id) {
+      const team = emps.filter((e) => e.manager_id === req.user.employee_id);
+      if (team.length) emps = team;
+    }
+    const rows = emps.map((e) => {
+      const c = T.forEmployee(c0, e);
+      const shifts = publishedShifts(e.id, date).map((x) => ({ start: x.start_time, end: x.end_time, label: x.label || null }));
+      const abs = absencesOf(e.id, date, date)[0] || null;
+      const punches = q.all(`SELECT p.id, p.type, p.ts, p.in_zone, p.distance_m, p.place_label, p.place_address, p.source, p.other_site, p.method, s.name AS site_name
+        FROM punches p LEFT JOIN sites s ON s.id = p.site_id WHERE p.employee_id = ? AND p.ts >= ? AND p.ts < ? ORDER BY p.ts`, e.id,
+      new Date(date + 'T00:00:00+04:00').toISOString(), new Date(R.addDays(date, 1) + 'T00:00:00+04:00').toISOString());
+      const last = punches[punches.length - 1] || null;
+      const first = shifts[0] ? T.toMin(shifts[0].start) : null;
+      const end = shifts.length ? Math.max(...shifts.map((x) => T.toMin(x.end))) : null;
+      const tol = Math.max(5, c.punch_tolerance_min || 0);
+      let status;
+      if (last?.type === 'in') status = last.in_zone ? 'present' : 'hors_zone';
+      else if (last?.type === 'out') status = end != null && nowMin < end - tol && shifts.some((x) => T.toMin(x.start) > T.localMinutes(new Date(last.ts))) ? 'pause' : 'parti';
+      else if (abs) status = 'absent';
+      else if (first == null) status = 'repos';
+      else if (nowMin >= first + tol) status = 'non_arrive';
+      else status = 'attendu';
+      // Minutes travaillées aujourd'hui (journée en cours comprise)
+      let worked = 0, open = null;
+      for (const p of punches) { if (p.type === 'in') open = new Date(p.ts); else if (open) { worked += (new Date(p.ts) - open) / 60000; open = null; } }
+      if (open) worked += (now - open) / 60000;
+      const mySites = [e.site_id, ...String(e.more_sites || '').split(',').map(Number)].filter(Boolean);
+      return { employee_id: e.id, name: `${e.first_name} ${e.last_name}`, first_name: e.first_name, last_name: e.last_name, job_title: e.job_title,
+        site_ids: [...new Set(mySites)], site_name: siteName[e.site_id] || null, shifts, absence: abs ? { type: abs.type, pending: Boolean(abs.pending) } : null,
+        punches, status, worked_minutes: Math.round(worked), late_minutes: status === 'non_arrive' ? nowMin - first : null };
+    });
+    const counts = rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
+    // Hors zone des 7 derniers jours (adresse approximative)
+    const recent = q.all(`SELECT p.id, p.type, p.ts, p.distance_m, p.place_address, e.first_name, e.last_name, e.id AS employee_id FROM punches p JOIN employees e ON e.id = p.employee_id
+      WHERE p.company_id = ? AND p.in_zone = 0 AND p.source = 'app' AND p.ts >= ? ORDER BY p.ts DESC LIMIT 50`, c0.id, new Date(now.getTime() - 7 * 86400000).toISOString())
+      .filter((p) => rows.some((r) => r.employee_id === p.employee_id) || req.user.role === 'admin');
+    res.json({ date, now: now.toISOString(), sites, rows, counts, recent_out_of_zone: recent, reminders: c0.punch_reminders !== 0, rh_alerts: c0.rh_alerts !== 0 });
+  });
+
   // ---------- Rappels de badgeage (notification sur le téléphone du salarié) ----------
   // Oubli d'arrivée (15 min après le début prévu), oubli de départ (30 min après la fin prévue), retard ou dépassement
   // encore à justifier (en fin de journée). Jamais pendant un congé ou un arrêt, une seule fois par jour et par type.
@@ -679,6 +728,17 @@ function register(app, ctx) {
         if (sh.length) {
           const start = T.toMin(sh[0].start_time), end = Math.max(...sh.map((s) => T.toMin(s.end_time)));
           const wait = Math.max(15, c.punch_tolerance_min || 0);
+          // Juste avant le début : « pensez à badger en arrivant »
+          if (!today.some((p) => p.type === 'in') && nowMin >= start - 10 && nowMin < start) {
+            send('in_soon', 'Votre journée commence bientôt', `Début prévu à ${sh[0].start_time} : pensez à badger votre arrivée.`);
+          }
+          // Journée coupée : retour de pause (créneau suivant commencé, dernier badgeage = départ)
+          sh.slice(1).forEach((x, i) => {
+            const st = T.toMin(x.start_time), lastP = today[today.length - 1];
+            if (lastP && lastP.type === 'out' && T.localMinutes(new Date(lastP.ts)) <= st && nowMin >= st + 5 && nowMin < st + 120) {
+              send(`back_${i + 1}`, 'Retour de pause', `Votre créneau reprenait à ${x.start_time} : pensez à badger votre retour.`);
+            }
+          });
           if (!today.some((p) => p.type === 'in') && nowMin >= start + wait && nowMin < Math.min(end, start + 240)) {
             send('in_missing', 'Badgeage d\'arrivée manquant', `Votre planning commençait à ${sh[0].start_time} : pensez à badger votre arrivée. Si vous êtes absent(e), prévenez votre responsable.`);
           }
@@ -686,7 +746,7 @@ function register(app, ctx) {
             toRh('rh_in_missing', 'Arrivée non badgée', `${name} devait commencer à ${sh[0].start_time} et n'a pas badgé (ni absence déclarée).`);
           }
           const last = today[today.length - 1];
-          if (last && last.type === 'in' && nowMin >= end + 30 && nowMin < end + 360) {
+          if (last && last.type === 'in' && nowMin >= end + 15 && nowMin < end + 360) {
             send('out_missing', 'Badgeage de départ manquant', `Votre journée devait finir à ${T.toHHMM(end)} : pensez à badger votre départ. En cas d'oubli, demandez la correction dans « Mon temps ».`);
           }
           if (last && last.type === 'in' && nowMin >= end + 90 && nowMin < end + 360) {
