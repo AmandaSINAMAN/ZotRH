@@ -1,4 +1,5 @@
 'use strict';
+const { isIntern } = require('../lib/stage');
 // Déclaration préalable à l'embauche (DPAE) : ZotRH ne peut pas la transmettre à l'Urssaf à votre place
 // (service réservé aux comptes net-entreprises / urssaf.fr). Il prépare toutes les informations à recopier,
 // ouvre le site officiel, puis garde la date, le numéro et l'accusé de réception.
@@ -43,7 +44,7 @@ function register(app, ctx) {
     const due = e.start_date;
     return { fields, links: LINKS, due, earliest: R.addDays(e.start_date, -8), stagiaire: e.contract_type === 'STAGE',
       status: { done_at: e.dpae_done_at || null, reference: e.dpae_ref || null, document_id: e.dpae_doc_id || null },
-      late: !e.dpae_done_at && e.contract_type !== 'STAGE' && e.start_date <= today() };
+      late: !e.dpae_done_at && !isIntern(e) && e.start_date <= today() };
   }
 
   app.get('/api/employees/:id/dpae', auth, role('admin'), (req, res) => res.json(prepare(req, ownEmployee(req, req.params.id))));

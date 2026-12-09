@@ -1,4 +1,5 @@
 'use strict';
+const { isIntern } = require('../lib/stage');
 // Reprise de l'historique : import d'un tableau de suivi Excel (aperçu puis application) et
 // import de documents en lot (PDF rapprochés du salarié et classés d'après le nom du fichier).
 // Les fichiers sont lus en mémoire et ne sont jamais conservés tels quels.
@@ -1294,17 +1295,18 @@ function register(app, ctx) {
       const mine = docs.filter((d) => d.employee_id === e.id && !(['bulletin', 'contrat', 'avenant'].includes(d.kind) && !payDoc(d)));
       const items = [];
       const push = (field, label, r) => items.push({ field, label, ...r });
-      if (!e.medical_visit_date) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
-      if (e.mutuelle === 'a_traiter') push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
-      if (e.mutuelle === 'dispense' && !e.mutuelle_proof) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
+      const intern = isIntern(e); // stagiaire : ni visite médicale, ni mutuelle obligatoire, ni bulletin
+      if (!e.medical_visit_date && !intern) push('medical', 'Visite médicale', await why(mine, ['medecine'], 'la date de la visite', 'Aucune attestation de visite médicale dans le coffre-fort. Importez l\'attestation de suivi ou la fiche d\'aptitude, ou saisissez la date dans la fiche. Si la visite n\'a jamais eu lieu, demandez-la à votre service de santé au travail.'));
+      if (e.mutuelle === 'a_traiter' && !intern) push('mutuelle', 'Mutuelle', await why(mine, ['mutuelle'], 'le choix du salarié (adhésion ou dispense)', 'Aucun document de mutuelle. Importez le bulletin d\'adhésion ou la demande de dispense signée, ou indiquez le choix dans la fiche (onglet Mutuelle).'));
+      if (e.mutuelle === 'dispense' && !e.mutuelle_proof && !intern) push('mutuelle_proof', 'Justificatif de dispense', await why(mine, ['mutuelle'], 'le justificatif de dispense', 'La dispense est notée mais aucun justificatif n\'est dans le coffre-fort. Demandez au salarié son attestation (mutuelle du conjoint, CSS, CDD court…) et importez-la. Sans justificatif, la dispense peut être refusée en cas de contrôle Urssaf.'));
       if (!e.iban_enc) push('iban', 'IBAN', await why(mine, ['rib'], 'l\'IBAN', 'Aucun RIB enregistré. Le salarié peut l\'indiquer lui-même dans son espace (Mes coordonnées, avec son RIB) : vous validez ensuite sa demande en haut de la page Salariés. Vous pouvez aussi le saisir dans la fiche.'));
       else if (!e.iban_checked_at) items.push({ field: 'iban_check', label: 'IBAN à confirmer', reason: 'check', doc: null, todo: 'L\'IBAN a été lu dans un document, mais aucun RIB à son nom ne permet de le confirmer. Utilisez « Supprimer ces RIB et demander le compte aux salariés » : le salarié l\'indiquera lui-même dans son espace.' });
       if (e.base_salary_cents != null && e.base_salary_src) {
         let src = {}; try { src = JSON.parse(e.base_salary_src) || {}; } catch { src = {}; }
         items.push({ field: 'gross_check', label: 'Salaire brut à vérifier', reason: 'check', doc: src.doc_id ? { id: src.doc_id, title: src.title || 'document' } : null, todo: `Le salaire de base (${(e.base_salary_cents / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €) a été lu ${src.how === 'ia' ? 'par l\'IA ' : ''}dans ${src.title ? `« ${src.title} »` : 'un document'}. Vérifiez-le avec « Contrôler les salaires » : confirmez-le, corrigez-le ou videz-le.` });
       }
-      if (e.base_salary_cents == null) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
-      if (!e.ebulletin_optout && !e.ebulletin_info_at) {
+      if (e.base_salary_cents == null && !intern) push('gross', 'Salaire brut de base', await why(mine, ['bulletin', 'contrat', 'avenant'], 'le salaire de base', 'Aucun bulletin ni contrat dans le coffre-fort. Importez le dernier bulletin ou le contrat, ou saisissez le salaire dans la fiche.'));
+      if (!e.ebulletin_optout && !e.ebulletin_info_at && !intern) {
         const acc = q.get('SELECT 1 FROM users WHERE employee_id = ?', e.id);
         items.push({ field: 'ebulletin', label: 'Bulletin électronique', reason: 'employee', doc: null, todo: acc ? 'Ce n\'est pas dans un document : le salarié doit se connecter une fois à son espace et cliquer « J\'ai compris » sur l\'écran des bulletins. Relancez-le.' : 'Ce n\'est pas dans un document : invitez le salarié à créer son espace (bouton « Accès des salariés »). À sa première connexion, il sera informé et la case se remplira. S\'il préfère le papier, cochez « bulletin papier » dans sa fiche.' });
       }
@@ -1510,7 +1512,7 @@ function register(app, ctx) {
     return { filled, remaining: Math.max(0, docs.length - touched.size) };
   }
   app.post('/api/contrats/lire-dates', auth, role('admin'), async (req, res, next) => {
-    try { const r = await contractDatesFromDocs(req.user.company_id); departsPasses(); audit(req, 'contrats.dates', { filled: r.filled.length }); res.json(r); } catch (err) { next(err); }
+    try { const r = await contractDatesFromDocs(req.user.company_id); departsPasses(); stagiairesAuto(); audit(req, 'contrats.dates', { filled: r.filled.length }); res.json(r); } catch (err) { next(err); }
   });
   // Départ enregistré à l'avance : une fois la date passée, la personne sort de l'effectif
   const departsPasses = () => {
@@ -1519,9 +1521,25 @@ function register(app, ctx) {
     if (r.changes) console.log(`[départs] ${r.changes} salarié(s) passé(s) dans les anciens salariés (date de départ dépassée)`);
     return r.changes;
   };
+  // Stagiaire dont la fiche est restée en CDI/CDD (import Excel, saisie rapide) : passée en « Stage » quand c'est sûr :
+  // poste « Stagiaire » ou convention de stage dans son coffre-fort, aucun bulletin de paie, type jamais corrigé à la main
+  const stagiairesAuto = () => {
+    let n = 0;
+    for (const e of q.all("SELECT * FROM employees WHERE contract_type IN ('CDI', 'CDD') AND dates_manual_at IS NULL")) {
+      if (q.get("SELECT 1 FROM documents WHERE employee_id = ? AND kind = 'bulletin'", e.id)) continue;
+      const conv = q.get("SELECT 1 FROM doc_contract_reads WHERE employee_id = ? AND ctype = 'STAGE'", e.id)
+        || q.all('SELECT title FROM documents WHERE employee_id = ?', e.id).some((d) => /convention de stage|\bconvention stage\b/.test(key(d.title)));
+      if (!conv && !isIntern({ ...e, contract_type: null })) continue;
+      q.run("UPDATE employees SET contract_type = 'STAGE' WHERE id = ?", e.id); n++;
+    }
+    if (n) console.log(`[stagiaires] ${n} fiche(s) passée(s) en contrat « Stage »`);
+    return n;
+  };
+  ctx.stagiairesAuto = stagiairesAuto;
+  try { stagiairesAuto(); } catch { /* base en cours de création */ }
   ctx.departsPasses = departsPasses;
   try { departsPasses(); } catch { /* base en cours de création */ }
-  if (!ctx.noTimer) { const tt = setInterval(() => { try { departsPasses(); } catch { /* */ } }, 6 * 3600 * 1000); tt.unref?.(); }
+  if (!ctx.noTimer) { const tt = setInterval(() => { try { departsPasses(); stagiairesAuto(); } catch { /* */ } }, 6 * 3600 * 1000); tt.unref?.(); }
   // ---------- Documents personnels rangés à tort dans les documents de l'entreprise ----------
   // Un bulletin, un contrat, un RIB… trouvé dans un dossier de l'entreprise est remis dans le coffre-fort du salarié.
   // Salarié introuvable : le document passe dans « Direction (confidentiel) » (administrateurs seulement), jamais visible de tous.

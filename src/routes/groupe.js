@@ -1,4 +1,5 @@
 'use strict';
+const { isIntern } = require('../lib/stage');
 // Multi-sociétés. Chaque société (un SIREN) garde ses données, sa paie et sa DSN séparées.
 // - Plusieurs établissements (SIRET) d'une même société : une seule gestion (sites avec SIRET).
 // - Plusieurs sociétés d'un même groupe : un compte peut avoir un rôle dans chacune (ex. RH commune),
@@ -273,7 +274,7 @@ function register(app, ctx) {
       pending_leaves: q.get("SELECT COUNT(*) AS n FROM leave_requests WHERE company_id = ? AND status = 'pending'", c.id).n,
       pending_time: q.get("SELECT COUNT(*) AS n FROM time_requests WHERE company_id = ? AND status = 'pending'", c.id).n,
       // Les stagiaires ne passent pas de visite d'information et de prévention
-      medical_todo: active.filter((e) => e.contract_type !== 'STAGE' && !e.medical_visit_date && !medDone.has(e.id)).length,
+      medical_todo: active.filter((e) => !isIntern(e) && !e.medical_visit_date && !medDone.has(e.id)).length,
       payroll: lastPeriod ? { period: lastPeriod, gross: Math.round(pay.reduce((s, p) => s + p.brut, 0) * 100) / 100, cost: Math.round(pay.reduce((s, p) => s + p.totals.employer_cost, 0) * 100) / 100, net: Math.round(pay.reduce((s, p) => s + p.totals.net_paid, 0) * 100) / 100 } : null,
       cyclone_level: c.cyclone_level,
       // Salariés actifs par établissement (SIRET) ; le site principal de chaque salarié fait foi

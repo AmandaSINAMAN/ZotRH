@@ -654,3 +654,25 @@ test('badgeage : rappel avant le début et au retour de pause, adresse hors zone
   assert.ok((await tick()).includes('back_1'));
   assert.ok(!(await tick()).includes('back_1'), 'une seule fois');
 });
+
+test('stagiaire : pas d\'alerte de visite médicale ni de mutuelle ; fiche restée en CDI corrigée en « Stage »', async (t) => {
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const a = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const st = await a('POST', '/api/employees', { first_name: 'Paul', last_name: 'Exemplo', start_date: '2026-01-05', contract_type: 'CDI', job_title: 'Stagiaire communication' });
+  const sal = await a('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2026-01-05', contract_type: 'CDI', job_title: 'Formatrice' });
+  const alerts = await a('GET', '/api/alerts');
+  const about = (id) => alerts.filter((x) => x.employee_id === id).map((x) => x.title).join(' | ');
+  assert.doesNotMatch(about(st.id), /Visite médicale|Mutuelle/);
+  assert.match(about(sal.id), /Visite médicale/);
+  const todo = await a('GET', '/api/employees/a-completer');
+  const it = (todo.employees.find((e) => e.employee_id === st.id)?.items || []).map((i) => i.field);
+  assert.ok(!it.includes('medical') && !it.includes('mutuelle') && !it.includes('ebulletin'), it.join(','));
+  await a('POST', '/api/contrats/lire-dates');
+  assert.equal(db.prepare('SELECT contract_type FROM employees WHERE id = ?').get(st.id).contract_type, 'STAGE');
+  assert.equal(db.prepare('SELECT contract_type FROM employees WHERE id = ?').get(sal.id).contract_type, 'CDI');
+});

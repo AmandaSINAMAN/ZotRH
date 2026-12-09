@@ -1,4 +1,5 @@
 'use strict';
+const { isIntern } = require('../lib/stage');
 const Logo = require('../lib/logo');
 // Espace « Suivi salarié » du service RH : dossier complet (intégration, matériel, accès aux outils,
 // formations, entretiens, notes RH), synthèse pour l'audit Qualiopi, départs et bilan.
@@ -40,7 +41,7 @@ function register(app, ctx) {
     const doc = (kind, done) => docs.find((d) => d.kind === kind && (!done || !d.action || d.action_done_at));
     const items = {
       contrat: doc('contrat', true) ? 'ok' : rec('contrat')?.status || 'a_faire',
-      medecine: e.medical_visit_date || doc('medecine') ? 'ok' : rec('medecine')?.status || 'a_faire',
+      medecine: e.medical_visit_date || doc('medecine') ? 'ok' : isIntern(e) ? 'non_concerne' : rec('medecine')?.status || 'a_faire',
       mutuelle: e.mutuelle === 'adherent' ? 'ok' : e.mutuelle === 'dispense' ? (e.mutuelle_proof ? 'dispense' : 'justificatif') : 'a_faire',
       droit_image: e.image_rights || rec('droit_image')?.status || (doc('droit_image') ? 'ok' : 'a_faire'),
       reglement: doc('reglement', true) ? 'ok' : rec('reglement')?.status || 'a_faire',
