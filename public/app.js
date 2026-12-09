@@ -2203,7 +2203,7 @@ async function viewPunchBoard(v) {
       ${r.absence ? `<div class="small muted">${r.absence.type === 'MALADIE' ? 'Arrêt de travail' : 'Congé'}${r.absence.pending ? ' (en attente)' : ''}</div>` : ''}
       ${last && !last.in_zone && last.source !== 'correction' ? `<div class="pbc-z">${outZone(last)}</div>` : ''}
       ${last && last.other_site ? '<div class="small"><span class="pill warn">site autre que le sien</span></div>' : ''}
-      <div class="pbc-a"><a href="#" data-pbd="${r.employee_id}" class="small">Détail et correction</a></div></div>`;
+      <div class="pbc-a">${r.status === 'non_arrive' && r.shifts[0] ? `<button type="button" class="ghost small" data-pbin="${r.employee_id}" data-t="${r.shifts[0].start}" title="Le salarié est bien là mais a oublié de badger">Présent : arrivée à ${r.shifts[0].start}</button>` : ''}<a href="#" data-pbd="${r.employee_id}" class="small">Détail et correction</a></div></div>`;
   };
   const sorted = rows.slice().sort((a, b) => PB_ST[a.status][2] - PB_ST[b.status][2] || a.name.localeCompare(b.name, 'fr'));
   v.innerHTML = `<h1>Temps des salariés</h1>${timeTabs('direct')}
@@ -2226,6 +2226,9 @@ async function viewPunchBoard(v) {
   $('#pbref').addEventListener('click', () => viewPunchBoard(v));
   $('#pbclear')?.addEventListener('click', (ev) => { ev.preventDefault(); PB.status = ''; viewPunchBoard(v); });
   v.querySelectorAll('[data-pbk]').forEach((b) => b.addEventListener('click', () => { PB.status = PB.status === b.dataset.pbk ? '' : b.dataset.pbk; viewPunchBoard(v); }));
+  v.querySelectorAll('[data-pbin]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('POST', '/api/regularisations/appliquer', { employee_id: Number(b.dataset.pbin), actions: [{ kind: 'add', type: 'in', date: d.date, time: b.dataset.t }], note: 'Présent mais badgeage d\'arrivée oublié' }); toast(`Arrivée ajoutée à ${b.dataset.t}`); viewPunchBoard(v); } catch (e) { toast(e.message); }
+  }));
   v.querySelectorAll('[data-pbd]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); clearInterval(PB_TIMER); viewMyTime(v, a.dataset.pbd); window.scrollTo(0, 0); }));
   PB_TIMER = setInterval(() => { if (location.hash !== '#/badgeage-direct' || !document.body.contains(v.querySelector('#pbgrid'))) return clearInterval(PB_TIMER); if (!document.hidden) viewPunchBoard(v).catch(() => {}); }, 60000);
 }
@@ -2257,6 +2260,69 @@ async function viewTeamTime(v, period = TT_PERIOD || currentPeriod()) {
   v.querySelectorAll('[data-ttd]').forEach((b) => b.addEventListener('click', () => { viewMyTime(v, b.dataset.ttd); window.scrollTo(0, 0); }));
 }
 
+/** Badgeages à régulariser, jour par jour : correction proposée en un clic (heure du planning, entrée changée en départ…). */
+async function regPanel(box, employeeId, from, to, reload) {
+  if (!box) return;
+  let r; try { r = await api('GET', `/api/regularisations?${employeeId ? `employee_id=${employeeId}&` : ''}from=${from}&to=${to}`); } catch { return; }
+  if (!r.days.length) { box.innerHTML = ''; return; }
+  const fix = r.can_fix, T2 = { in: 'Arrivée', out: 'Départ' };
+  const dayLabel = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const nIssues = r.days.reduce((n, d) => n + d.issues.length, 0);
+  const actsOf = (d, i) => i.fix.map((f, k) => `${f.kind === 'add'
+    ? `<label class="rg-a">${esc(['Arrivée', 'Départ', 'Retour'].includes(f.label) ? f.label : T2[f.type])}<input type="time" data-rgt="${d.date}|${f.type}" value="${esc(f.time)}" required></label>`
+    : `<span class="rg-a rg-re" data-rgre="${f.punch_id}|${f.type}">${esc(f.label)}</span>`}`).join('');
+  box.innerHTML = `<div class="card rg"><div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h2 style="margin:0">À régulariser (${nIssues})</h2>
+      ${fix && nIssues > 1 ? '<button type="button" id="rgall">Tout corriger comme proposé</button>' : ''}</div>
+    <p class="small muted" style="margin:4px 0 10px">${fix ? 'ZotRH propose la correction la plus probable d\'après le planning : vérifiez l\'heure puis « Corriger ». Cliquez sur un badgeage pour changer son heure, en faire une arrivée ou un départ, ou le supprimer. Tout est tracé et visible du salarié.' : 'Vérifiez l\'heure proposée puis envoyez la demande : votre responsable la valide.'}</p>
+    ${r.days.map((d) => `<div class="rg-day">
+      <div class="rg-h"><strong>${esc(dayLabel(d.date))}</strong><span class="muted small">${d.planned.length ? `prévu ${d.planned.map((x) => `${x.start}–${x.end}`).join(', ')}` : 'pas d\'horaire prévu'}</span></div>
+      <div class="rg-p">${d.punches.map((p) => `<button type="button" class="rg-chip ${p.type}" ${fix ? `data-rgp="${p.id}" data-t="${p.time}" data-ty="${p.type}"` : 'disabled'}>${T2[p.type]} <b>${p.time}</b>${p.source === 'correction' || p.edited ? ' <small>corrigé</small>' : ''}</button>`).join('') || '<span class="muted small">aucun badgeage</span>'}</div>
+      ${d.issues.map((i, k) => `<form class="rg-i" data-rgday="${d.date}" data-k="${k}"><span class="rg-what">${esc(i.issue)}</span><span class="rg-fix">${actsOf(d, i)}
+        <button type="submit" class="small">${fix ? 'Corriger' : 'Demander la correction'}</button></span></form>`).join('')}
+      <div class="rg-edit" hidden></div></div>`).join('')}</div>`;
+  const collect = (form) => {
+    const acts = [];
+    form.querySelectorAll('[data-rgt]').forEach((x) => { const [date, type] = x.dataset.rgt.split('|'); acts.push({ kind: 'add', date, type, time: x.value }); });
+    form.querySelectorAll('[data-rgre]').forEach((x) => { const [id, type] = x.dataset.rgre.split('|'); acts.push({ kind: 'retype', punch_id: Number(id), type }); });
+    return acts;
+  };
+  const apply = async (acts) => {
+    if (acts.some((a) => a.kind === 'add' && !a.time)) { toast('Indiquez l\'heure'); return false; }
+    if (fix) await api('POST', '/api/regularisations/appliquer', { employee_id: Number(employeeId), actions: acts });
+    else for (const a of acts.filter((x) => x.kind === 'add')) await api('POST', '/api/punch-fix', { date: a.date, type: a.type, time: a.time, reason: 'Oubli de badgeage' });
+    return true;
+  };
+  box.querySelectorAll('form.rg-i').forEach((f) => f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (!fix && f.querySelector('[data-rgre]') && !f.querySelector('[data-rgt]')) { toast('Votre responsable corrigera ce badgeage : prévenez-le'); return; }
+    try { if (await apply(collect(f))) { toast(fix ? 'Corrigé' : 'Demande envoyée à votre responsable'); reload(); } } catch (e) { toast(e.message); }
+  }));
+  $('#rgall')?.addEventListener('click', async () => {
+    const acts = [...box.querySelectorAll('form.rg-i')].flatMap(collect);
+    if (acts.some((a) => a.kind === 'add' && !a.time)) { toast('Une heure n\'est pas proposée : complétez-la ou corrigez ce jour seul'); return; }
+    if (!confirm(`Appliquer ${acts.length} correction(s) comme proposé ?`)) return;
+    try { await apply(acts); toast('Badgeages régularisés'); reload(); } catch (e) { toast(e.message); }
+  });
+  box.querySelectorAll('[data-rgp]').forEach((b) => b.addEventListener('click', () => {
+    const ed = b.closest('.rg-day').querySelector('.rg-edit');
+    ed.hidden = false;
+    ed.innerHTML = `<form class="rg-ef"><strong class="small">Modifier le badgeage de ${b.dataset.t}</strong>
+      <label>Heure<input type="time" name="time" value="${b.dataset.t}" required></label>
+      <label>C'est<select name="type"><option value="in" ${b.dataset.ty === 'in' ? 'selected' : ''}>une arrivée</option><option value="out" ${b.dataset.ty === 'out' ? 'selected' : ''}>un départ</option></select></label>
+      <label>Motif<input name="note" value="Correction du badgeage" minlength="3" required></label>
+      <span class="row" style="gap:6px"><button type="submit" class="small">Enregistrer</button><button type="button" class="ghost small" data-rgdel>Supprimer (doublon)</button><button type="button" class="ghost small" data-rgx>Annuler</button></span></form>`;
+    const f = ed.querySelector('form');
+    f.querySelector('[data-rgx]').addEventListener('click', () => { ed.hidden = true; ed.innerHTML = ''; });
+    f.querySelector('[data-rgdel]').addEventListener('click', async () => {
+      if (!confirm('Supprimer ce badgeage ? (doublon, erreur de manipulation)')) return;
+      try { await api('DELETE', `/api/punches/${b.dataset.rgp}`, { note: f.note.value }); toast('Badgeage supprimé'); reload(); } catch (e) { toast(e.message); }
+    });
+    f.addEventListener('submit', async (ev) => { ev.preventDefault(); try { await api('PUT', `/api/punches/${b.dataset.rgp}`, { time: f.time.value, type: f.type.value, note: f.note.value }); toast('Badgeage modifié'); reload(); } catch (e) { toast(e.message); } });
+    f.time.focus();
+  }));
+}
+
 async function viewMyTime(v, employeeId) {
   const key = String(employeeId || 'moi');
   if (MT.key !== key) MT = { key, week: today(), month: today().slice(0, 7) };
@@ -2286,8 +2352,7 @@ async function viewMyTime(v, employeeId) {
       <div class="card"><div class="muted small">${esc(monthLabel2.charAt(0).toUpperCase() + monthLabel2.slice(1))}</div><div class="kpi">${num(tot('hours'))} h</div>
         <div class="small muted">${tot('overtime25') || tot('overtime50') ? `heures sup : ${num(tot('overtime25'))} h à 25 %, ${num(tot('overtime50'))} h à 50 %` : tot('complementary') ? `heures complémentaires : ${num(tot('complementary'))} h` : 'aucune heure supplémentaire'}</div></div>
     </div>
-    ${ts.anomalies.length ? `<div class="card"><h2>À régulariser (${ts.anomalies.length})</h2>${ts.anomalies.map((a) => `<div class="alert medium row" style="justify-content:space-between"><span>${esc(a.issue)}<small>${dateTime(a.ts)}</small></span>${canFix ? `<button type="button" class="ghost small" data-fix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Corriger</button>` : !employeeId ? `<button type="button" class="small" data-askfix="${esc(a.ts)}" data-fixtype="${/sans sortie/.test(a.issue) ? 'out' : 'in'}">Demander la correction</button>` : ''}</div>`).join('')}
-      <p class="small muted">${canFix ? '« Corriger » ajoute le badgeage oublié (heure et motif). La correction est tracée et visible du salarié.' : 'Indiquez l\'heure réelle : votre responsable reçoit la demande et l\'ajoute à vos heures quand il l\'accepte.'}</p></div>` : ''}
+    <div id="regbox"></div>
     ${!employeeId && ME.employee ? `<div id="myfix"></div><details class="card" id="askfixbox"><summary><strong>Signaler un oubli de badgeage</strong></summary><form id="askfixf" class="grid" style="margin-top:12px">
       <label>Jour<input type="date" name="date" required max="${today()}" value="${today()}"></label>
       <label>Oubli<select name="type"><option value="out">Départ</option><option value="in">Arrivée</option></select></label>
@@ -2298,7 +2363,7 @@ async function viewMyTime(v, employeeId) {
       <label>Jour<input type="date" name="date" required max="${today()}" value="${today()}"></label>
       <label>Heure<input type="time" name="time" required></label>
       <label>Type<select name="type"><option value="in">Arrivée</option><option value="out">Départ</option></select></label>
-      <label>Motif<input name="note" required minlength="5" placeholder="Oubli de badgeage signalé par le salarié"></label>
+      <label>Motif<input name="note" required minlength="5" value="Oubli de badgeage"></label>
       <div><button type="submit">Ajouter</button></div></form></details>` : ''}
     ${row ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Prévu / réalisé — semaine du ${fr(att.week)}</h2>
       <span class="row"><button type="button" class="ghost small" id="wkprev">‹ Semaine précédente</button>${att.week < R_weekStart(today()) ? '<button type="button" class="ghost small" id="wknow">Cette semaine</button><button type="button" class="ghost small" id="wknext">Semaine suivante ›</button>' : ''}</span></div>${row.days.every((d) => !d.planned.length) ? `<p class="small muted">${row.draft_shifts ? `Votre planning de cette semaine est enregistré mais <strong>pas encore publié</strong> par le service RH : il apparaîtra ici une fois publié. En attendant, les heures badgées sont comparées au contrat.` : 'Aucun planning publié pour cette semaine : les heures badgées sont comparées au contrat.'}</p>` : ''}${attendanceDays(row, false)}
@@ -2323,6 +2388,7 @@ async function viewMyTime(v, employeeId) {
       <p class="small muted">Ajoutez des heures (reprise d'un solde, jour offert prévu par un accord), retirez-en (heures déjà payées) ou annulez un ajustement saisi par erreur. Chaque opération est tracée.</p>
       ${rcc.adjustments.map((a) => `<div class="small row">${fr(a.date)} : <strong>${hmSigned(a.minutes)}</strong> — ${esc(a.note)} <button type="button" class="linkbtn" data-adjdel="${a.id}">annuler</button></div>`).join('')}</details>` : ''}`;
   const go = (w) => { MT.week = w; viewMyTime(v, employeeId); };
+  regPanel($('#regbox'), employeeId, mStart, mTo, () => viewMyTime(v, employeeId));
   v.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => {
     const f = $('#fixf'), d = new Date(b.dataset.fix);
     const loc = new Date(d.getTime() + 4 * 3600000).toISOString(); // heure de La Réunion

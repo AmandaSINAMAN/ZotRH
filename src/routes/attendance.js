@@ -650,6 +650,132 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // ---------- Régularisation des badgeages, jour par jour, avec la correction proposée ----------
+  // Pour chaque jour à problème : ce qui était prévu, ce qui a été badgé, et la correction la plus probable
+  // (heure du planning pour un badgeage oublié, « entrée » à changer en « départ » quand deux entrées se suivent).
+  const hhmmOf = (ts) => T.toHHMM(T.localMinutes(new Date(ts)));
+  function dayIssues(emp, date, now) {
+    const today = R.localDate(now), nowMin = T.localMinutes(now);
+    if (date > today) return null;
+    const shifts = publishedShifts(emp.id, date).filter((x) => T.toMin(x.end_time) > T.toMin(x.start_time));
+    const punches = punchesBetween(emp.id, date, date);
+    const lastEnd = shifts.length ? Math.max(...shifts.map((x) => T.toMin(x.end_time))) : null;
+    const dayOver = date < today || (lastEnd != null && nowMin > lastEnd + 30) || (lastEnd == null && nowMin > 20 * 60);
+    const startNear = (m) => shifts.map((x) => T.toMin(x.start_time)).filter((s0) => s0 <= m + 90).pop() ?? (shifts[0] ? T.toMin(shifts[0].start_time) : null);
+    const endAfter = (m) => shifts.map((x) => T.toMin(x.end_time)).find((e0) => e0 > m) ?? lastEnd;
+    const nearer = (m) => { // la minute est-elle plus proche d'un début ou d'une fin prévus ?
+      let best = null;
+      for (const x of shifts) for (const [k, v] of [['in', T.toMin(x.start_time)], ['out', T.toMin(x.end_time)]]) { const d0 = Math.abs(v - m); if (!best || d0 < best.d) best = { k, d: d0 }; }
+      return best?.k || null;
+    };
+    const issues = [];
+    let open = null;
+    punches.forEach((p, i) => {
+      const m = T.localMinutes(new Date(p.ts));
+      if (p.type === 'in') {
+        if (open) {
+          // Deux entrées de suite : la seconde est sans doute un départ (proche d'une fin prévue, ou en fin de journée)
+          const asOut = nearer(m) === 'out' || (!shifts.length && m - T.localMinutes(new Date(open.ts)) >= 120);
+          if (asOut) { issues.push({ issue: `Deux arrivées de suite (${hhmmOf(open.ts)} et ${hhmmOf(p.ts)})`, fix: [{ kind: 'retype', punch_id: p.id, type: 'out', label: `Le badgeage de ${hhmmOf(p.ts)} était un départ` }] }); open = null; return; }
+          const t0 = endAfter(T.localMinutes(new Date(open.ts)));
+          issues.push({ issue: `Départ manquant après l'arrivée de ${hhmmOf(open.ts)}`, fix: [{ kind: 'add', type: 'out', time: t0 != null && t0 < m ? T.toHHMM(t0) : '', label: 'Ajouter le départ' }] });
+        }
+        open = p;
+      } else {
+        if (!open) {
+          const asIn = punches[i + 1]?.type === 'out' && nearer(m) === 'in';
+          if (asIn) { issues.push({ issue: `Deux départs de suite (${hhmmOf(p.ts)} et ${hhmmOf(punches[i + 1].ts)})`, fix: [{ kind: 'retype', punch_id: p.id, type: 'in', label: `Le badgeage de ${hhmmOf(p.ts)} était une arrivée` }] }); open = { ...p, type: 'in' }; return; }
+          const s0 = startNear(m);
+          issues.push({ issue: `Arrivée manquante avant le départ de ${hhmmOf(p.ts)}`, fix: [{ kind: 'add', type: 'in', time: s0 != null && s0 < m ? T.toHHMM(s0) : '', label: 'Ajouter l\'arrivée' }] });
+        }
+        open = null;
+      }
+    });
+    if (open && dayOver) {
+      // Dernière arrivée sans départ : fin du créneau en cours, puis les créneaux suivants du planning (retour de pause compris)
+      const m0 = T.localMinutes(new Date(open.ts)), t0 = endAfter(m0);
+      const fix = [{ kind: 'add', type: 'out', time: t0 != null ? T.toHHMM(t0) : '', label: 'Départ' }];
+      if (t0 != null) for (const x of shifts.filter((y) => T.toMin(y.start_time) >= t0)) fix.push({ kind: 'add', type: 'in', time: x.start_time, label: 'Retour' }, { kind: 'add', type: 'out', time: x.end_time, label: 'Départ' });
+      issues.push({ issue: `Départ manquant après l'arrivée de ${hhmmOf(open.ts)}`, fix });
+    }
+    // Aucun badgeage un jour travaillé (sans congé ni arrêt) : présent selon le planning ?
+    if (!punches.length && shifts.length && dayOver && !absencesOf(emp.id, date, date).length) {
+      issues.push({ issue: 'Aucun badgeage alors qu\'un horaire était prévu', none: true,
+        fix: shifts.flatMap((x) => [{ kind: 'add', type: 'in', time: x.start_time, label: 'Arrivée' }, { kind: 'add', type: 'out', time: x.end_time, label: 'Départ' }]) });
+    }
+    if (!issues.length) return null;
+    return { date, planned: shifts.map((x) => ({ start: x.start_time, end: x.end_time })), punches: punches.map((p) => ({ id: p.id, type: p.type, time: hhmmOf(p.ts), source: p.source, in_zone: p.in_zone, edited: Boolean(p.edited_from) })), issues };
+  }
+  app.get('/api/regularisations', auth, (req, res) => {
+    const empId = Number(req.query.employee_id || req.user.employee_id);
+    const emp = canSeeEmployee(req, empId);
+    const now = clock(), today = R.localDate(now);
+    const to = isDate(req.query.to) && req.query.to < today ? req.query.to : today;
+    const from = isDate(req.query.from) ? req.query.from : R.addDays(to, -30);
+    const days = [];
+    for (let d = to; d >= from && days.length < 62; d = R.addDays(d, -1)) { const x = dayIssues(emp, d, now); if (x) days.push(x); }
+    res.json({ employee_id: emp.id, days, can_fix: ['admin', 'manager'].includes(req.user.role) && emp.id !== req.user.employee_id });
+  });
+  /** Applique des corrections : badgeages ajoutés à l'heure indiquée, ou type changé (entrée ↔ départ). Toujours tracé. */
+  app.post('/api/regularisations/appliquer', auth, role('admin', 'manager'), (req, res) => {
+    const b = req.body || {};
+    const emp = ownEmployee(req, Number(b.employee_id));
+    if (emp.id === req.user.employee_id) throw new HttpError(403, 'Vos propres badgeages sont corrigés par un autre responsable');
+    const note = String(b.note || '').trim().slice(0, 300) || 'Oubli de badgeage';
+    const acts = Array.isArray(b.actions) ? b.actions.slice(0, 40) : [];
+    if (!acts.length) throw bad('Aucune correction');
+    let done = 0;
+    db.exec('BEGIN');
+    try {
+      for (const a of acts) {
+        if (a.kind === 'add') {
+          if (!['in', 'out'].includes(a.type) || !isDate(a.date) || !/^\d{2}:\d{2}$/.test(a.time || '')) throw bad('Heure à indiquer pour chaque badgeage ajouté');
+          const ts = new Date(`${a.date}T${a.time}:00+04:00`);
+          if (ts > clock()) throw bad('Heure dans le futur');
+          q.run("INSERT INTO punches (company_id, employee_id, type, ts, in_zone, source, note, created_by) VALUES (?,?,?,?,1,'correction',?,?)", emp.company_id, emp.id, a.type, ts.toISOString(), note, req.user.id);
+          done++;
+        } else if (a.kind === 'retype') {
+          const p = q.get('SELECT * FROM punches WHERE id = ? AND employee_id = ?', Number(a.punch_id), emp.id);
+          if (!p || !['in', 'out'].includes(a.type)) throw bad('Badgeage introuvable');
+          q.run("UPDATE punches SET type = ?, edited_from = COALESCE(edited_from, ?), note = ? WHERE id = ?", a.type, JSON.stringify({ type: p.type, ts: p.ts, by: req.user.id }), `${note} (${p.type === 'in' ? 'arrivée' : 'départ'} changé(e) en ${a.type === 'in' ? 'arrivée' : 'départ'})`, p.id);
+          done++;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    audit(req, 'punch.regularisation', { employee_id: emp.id, n: done, note });
+    res.json({ done });
+  });
+  /** Modifier un badgeage (heure, arrivée/départ) ou le supprimer (doublon) : responsable seulement, motif obligatoire, origine conservée. */
+  app.put('/api/punches/:id', auth, role('admin', 'manager'), (req, res) => {
+    const p = q.get('SELECT * FROM punches WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!p) throw new HttpError(404, 'Badgeage introuvable');
+    if (p.employee_id === req.user.employee_id) throw new HttpError(403, 'Vos propres badgeages sont corrigés par un autre responsable');
+    const b = req.body || {};
+    const note = String(b.note || '').trim();
+    if (note.length < 3) throw bad('Motif obligatoire');
+    const type = ['in', 'out'].includes(b.type) ? b.type : p.type;
+    let ts = p.ts;
+    if (b.time) {
+      if (!/^\d{2}:\d{2}$/.test(b.time)) throw bad('Heure invalide');
+      ts = new Date(`${R.localDate(new Date(p.ts))}T${b.time}:00+04:00`).toISOString();
+      if (new Date(ts) > clock()) throw bad('Heure dans le futur');
+    }
+    q.run('UPDATE punches SET type = ?, ts = ?, note = ?, edited_from = COALESCE(edited_from, ?) WHERE id = ?', type, ts, note.slice(0, 300), JSON.stringify({ type: p.type, ts: p.ts, by: req.user.id }), p.id);
+    audit(req, 'punch.modification', { id: p.id, from: { type: p.type, ts: p.ts }, to: { type, ts }, note });
+    res.json(q.get('SELECT * FROM punches WHERE id = ?', p.id));
+  });
+  app.delete('/api/punches/:id', auth, role('admin', 'manager'), (req, res) => {
+    const p = q.get('SELECT * FROM punches WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
+    if (!p) throw new HttpError(404, 'Badgeage introuvable');
+    if (p.employee_id === req.user.employee_id) throw new HttpError(403, 'Vos propres badgeages sont corrigés par un autre responsable');
+    const note = String((req.body || {}).note || '').trim();
+    if (note.length < 3) throw bad('Motif obligatoire');
+    q.run('DELETE FROM punches WHERE id = ?', p.id);
+    audit(req, 'punch.suppression', { id: p.id, employee_id: p.employee_id, type: p.type, ts: p.ts, note });
+    res.json({ ok: true });
+  });
+
   // ---------- Badgeage en direct (administrateur, responsable) ----------
   // Qui est là, qui n'est pas encore arrivé, qui a badgé hors zone : la journée en cours, salarié par salarié.
   app.get('/api/badgeage/direct', auth, role('admin', 'manager'), (req, res) => {

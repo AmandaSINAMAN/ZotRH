@@ -1823,3 +1823,26 @@ small.addr a { margin-left: 4px; }
 .cse-bars i { display: block; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--line); }
 .cse-bars span.on i { background: var(--warn); }
 .cse-bars small { font-size: 10px; color: var(--muted); }
+.pbc-a { display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Régularisation des badgeages */
+.rg-day { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
+.rg-h { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.rg-h strong::first-letter { text-transform: uppercase; }
+.rg-p { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.rg-chip { all: unset; cursor: pointer; font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.rg-chip b { font-variant-numeric: tabular-nums; }
+.rg-chip.in { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.rg-chip.out { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.rg-chip small { color: var(--muted); }
+.rg-chip:not([disabled]):hover { background: var(--hover, #f4f1ef); }
+.rg-chip:focus-visible { outline: 2px solid var(--accent); }
+.rg-i { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); margin-top: 6px; }
+.rg-what { font-weight: 600; font-size: 14px; }
+.rg-fix { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rg-a { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; margin: 0; }
+.rg-a input { width: auto; padding: 4px 6px; }
+.rg-re { color: var(--text); }
+.rg-edit { margin-top: 8px; }
+.rg-ef { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 10px; border: 1px dashed var(--line); border-radius: 10px; }
+.rg-ef label { margin: 0; font-size: 13px; }
+.rg-ef input, .rg-ef select { width: auto; }

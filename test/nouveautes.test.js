@@ -722,3 +722,42 @@ test('CSE : obligatoire seulement après 12 mois consécutifs à 11 salariés ; 
   const med = (await a('GET', '/api/obligations')).items.find((x) => x.key === 'medecine');
   assert.equal(med.status, 'a_jour'); assert.equal(med.note, 'SISTBI');
 });
+
+test('régularisation : correction proposée (entrée changée en départ, heure du planning), modification et suppression tracées', async (t) => {
+  let now = new Date('2026-12-09T08:00:00Z');
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true, now: () => now }).listen(0);
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const a = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return r.json(); };
+  await a('POST', '/api/signup', { companyName: 'Démo', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const e = await a('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2025-01-06' });
+  for (const date of ['2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08']) await a('POST', '/api/shifts', { employee_id: e.id, date, start_time: '08:00', end_time: '16:00', break_minutes: 60 });
+  await a('POST', '/api/shifts/publish', { week: '2026-11-30' }); await a('POST', '/api/shifts/publish', { week: '2026-12-07' });
+  const ins0 = db.prepare("INSERT INTO punches (company_id, employee_id, type, ts, in_zone, source) VALUES (1, ?, ?, ?, 1, 'app')");
+  const ins = { run: (id, type, ts) => ins0.run(id, type, new Date(ts).toISOString()) };
+  ins.run(e.id, 'in', '2026-12-04T08:00:00+04:00'); ins.run(e.id, 'in', '2026-12-04T15:56:00+04:00'); // 15:56 était un départ
+  ins.run(e.id, 'in', '2026-12-08T08:14:00+04:00'); // départ oublié
+  ins.run(e.id, 'in', '2026-12-03T08:00:00+04:00'); ins.run(e.id, 'out', '2026-12-03T16:00:00+04:00'); // journée normale
+  // 07/12 : aucun badgeage
+  const r = await a('GET', `/api/regularisations?employee_id=${e.id}&from=2026-12-01&to=2026-12-09`);
+  const day = (d) => r.days.find((x) => x.date === d);
+  assert.ok(!day('2026-12-03'));
+  assert.equal(day('2026-12-04').issues[0].fix[0].kind, 'retype');
+  assert.equal(day('2026-12-08').issues[0].fix[0].time, '16:00'); // un seul créneau prévu ce jour-là
+  assert.deepEqual(day('2026-12-07').issues[0].fix.map((f) => `${f.type} ${f.time}`), ['in 08:00', 'out 16:00']);
+  // Tout corriger d'un coup
+  const acts = r.days.flatMap((d) => d.issues.flatMap((i) => i.fix.map((f) => ({ ...f, date: d.date }))));
+  assert.equal((await a('POST', '/api/regularisations/appliquer', { employee_id: e.id, actions: acts })).done, 4);
+  assert.equal(acts.length, 4);
+  assert.equal((await a('GET', `/api/regularisations?employee_id=${e.id}&from=2026-12-01&to=2026-12-09`)).days.length, 0);
+  const p1556 = db.prepare("SELECT * FROM punches WHERE ts = ?").get(new Date('2026-12-04T15:56:00+04:00').toISOString());
+  assert.equal(p1556.type, 'out'); assert.match(p1556.edited_from, /"type":"in"/);
+  // Arrivée badgée à 08:14 mais présente à 08:00 : heure modifiée, origine conservée
+  const p814 = db.prepare("SELECT id FROM punches WHERE ts = ?").get(new Date('2026-12-08T08:14:00+04:00').toISOString());
+  const up = await a('PUT', `/api/punches/${p814.id}`, { time: '08:00', note: 'Présente à 8 h, badgé en retard' });
+  assert.equal(up.ts, new Date('2026-12-08T08:00:00+04:00').toISOString());
+  assert.equal((await a('PUT', `/api/punches/${p814.id}`, { time: '08:00' })).error, 'Motif obligatoire');
+  assert.ok((await a('DELETE', `/api/punches/${p814.id}`, { note: 'Doublon' })).ok);
+});
