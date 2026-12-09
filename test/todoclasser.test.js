@@ -1,0 +1,33 @@
+'use strict';
+process.env.ZOTRH_DATA_KEY = 'd7'.repeat(32);
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { openDb } = require('../src/db');
+const { createApp } = require('../src/app');
+
+test('à faire : classer une ligne (plus rien à faire) puis la remettre', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'zotrh-tc-'));
+  process.env.ZOTRH_VAULT = vault;
+  const db = openDb(':memory:');
+  const server = createApp(db, { noTimers: true }).listen(0);
+  t.after(() => { server.close(); fs.rmSync(vault, { recursive: true, force: true }); delete process.env.ZOTRH_VAULT; });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '';
+  const call = async (m, u, b) => { const r = await fetch(base + u, { method: m, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: b === undefined ? undefined : JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) cookie = s.split(';')[0]; return { status: r.status, data: await r.json() }; };
+  await call('POST', '/api/signup', { companyName: 'DEMO Formation', siret: '12345678900011', firstName: 'C', lastName: 'A', email: 'a@d.re', password: 'Zt-essai-2026!' });
+  const A = (await call('POST', '/api/employees', { first_name: 'Lina', last_name: 'Testa', start_date: '2024-01-08', contract_type: 'CDI' })).data;
+  const item = (r) => r.employees.find((e) => e.employee_id === A.id)?.items.find((i) => i.field === 'gross');
+  const r0 = (await call('GET', '/api/employees/a-completer')).data;
+  assert.ok(item(r0) && item(r0).reason !== 'done');
+  assert.equal((await call('POST', '/api/employees/a-completer/classer', { items: [{ employee_id: A.id, field: 'gross' }] })).data.n, 1);
+  const r1 = (await call('GET', '/api/employees/a-completer')).data;
+  assert.equal(item(r1).reason, 'done');
+  assert.equal(r1.total, r0.total - 1);
+  await call('POST', '/api/employees/a-completer/classer', { items: [{ employee_id: A.id, field: 'gross' }], undo: true });
+  const r2 = (await call('GET', '/api/employees/a-completer')).data;
+  assert.notEqual(item(r2).reason, 'done');
+  assert.equal(r2.total, r0.total);
+});

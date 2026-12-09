@@ -1296,10 +1296,14 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // Lignes « à faire » classées à la main par l'administrateur (« plus rien à faire »)
+  db.exec(`CREATE TABLE IF NOT EXISTS todo_done (company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL, field TEXT NOT NULL,
+    done_by INTEGER, done_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (company_id, employee_id, field))`);
   async function todoFiches(companyId) {
     await ficheFromDocs(companyId);
     await autoIbans(companyId);
     const asked = new Map(q.all('SELECT employee_id, field, requested_at, sent_at FROM employee_requests WHERE company_id = ?', companyId).map((r) => [`${r.employee_id}:${r.field}`, r]));
+    const doneSet = new Set(q.all('SELECT employee_id, field FROM todo_done WHERE company_id = ?', companyId).map((r) => `${r.employee_id}:${r.field}`));
     const docs = q.all(`SELECT id, employee_id, kind, title, original_name, mime, storage_key FROM documents WHERE company_id = ? ORDER BY uploaded_at DESC`, companyId);
     const kindOf = (d) => { const t = key(`${d.title} ${d.original_name || ''}`); return d.kind !== 'autre' && d.kind !== 'attestation' ? d.kind : /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/.test(t) ? 'rib' : /mutuelle|dispense|complementaire sante|refus d.?adhesion/.test(t) ? 'mutuelle' : /medecin|visite|aptitude/.test(t) ? 'medecine' : d.kind; };
     const scanned = new Map();
@@ -1346,6 +1350,7 @@ function register(app, ctx) {
         items.push({ field: 'ebulletin', label: 'Bulletin électronique', reason: 'employee', doc: null, todo: acc ? 'Ce n\'est pas dans un document : le salarié doit se connecter une fois à son espace et cliquer « J\'ai compris » sur l\'écran des bulletins. Relancez-le.' : 'Ce n\'est pas dans un document : invitez le salarié à créer son espace (bouton « Accès des salariés »). À sa première connexion, il sera informé et la case se remplira. S\'il préfère le papier, cochez « bulletin papier » dans sa fiche.' });
       }
       for (const i of items) {
+        if (doneSet.has(`${e.id}:${i.field}`) && !['employee', 'asked'].includes(i.reason)) { i.reason = 'done'; i.todo = 'Classé : plus rien à faire. « Remettre » le fait revenir dans la liste.'; continue; }
         const a = asked.get(`${e.id}:${i.field}`);
         if (a && ['none', 'scan', 'unread'].includes(i.reason)) {
           i.reason = 'asked';
@@ -1357,8 +1362,8 @@ function register(app, ctx) {
     }
     const count = (r) => out.reduce((n, x) => n + x.items.filter((i) => i.reason === r).length, 0);
     // « Action du salarié » et « demandé au salarié » : en attente des salariés, pas dans votre total
-    const mine = out.reduce((n, x) => n + x.items.filter((i) => !['employee', 'asked', 'estimated'].includes(i.reason)).length, 0);
-    return { employees: out, total: mine, by_reason: { none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check'), asked: count('asked'), estimated: count('estimated') } };
+    const mine = out.reduce((n, x) => n + x.items.filter((i) => !['employee', 'asked', 'estimated', 'done'].includes(i.reason)).length, 0);
+    return { employees: out, total: mine, by_reason: { done: count('done'), none: count('none'), scan: count('scan'), unread: count('unread'), employee: count('employee'), check: count('check'), asked: count('asked'), estimated: count('estimated') } };
   }
   // ---------- Fiches créées à partir d'un nom de dossier qui n'est pas une personne (« Eléments VARIABLES ») ----------
   const bogus = (e) => { const w = key(`${e.first_name} ${e.last_name}`).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean); return w.length > 0 && w.every((x) => GENERIC.has(x)); };
@@ -1676,6 +1681,23 @@ function register(app, ctx) {
   }
   app.post('/api/employees/a-completer/rechercher', auth, role('admin'), async (req, res, next) => {
     try { const r = await searchMissing(req.user.company_id, req.user.id); audit(req, 'documents.recherche_manquants', { found: r.found.length, suggestions: r.suggestions.length }); res.json(r); } catch (err) { next(err); }
+  });
+  /** Classer des lignes « à faire » (plus rien à faire) ou les remettre dans la liste. */
+  app.post('/api/employees/a-completer/classer', auth, role('admin'), (req, res, next) => {
+    try {
+      const list = Array.isArray(req.body?.items) ? req.body.items.slice(0, 500) : [];
+      const undo = !!req.body?.undo; let n = 0;
+      for (const it of list) {
+        const e = q.get('SELECT id FROM employees WHERE id = ? AND company_id = ?', Number(it?.employee_id), req.user.company_id);
+        const field = String(it?.field || '').slice(0, 40);
+        if (!e || !/^[a-z_]+$/.test(field)) continue;
+        if (undo) q.run('DELETE FROM todo_done WHERE company_id = ? AND employee_id = ? AND field = ?', req.user.company_id, e.id, field);
+        else q.run('INSERT OR IGNORE INTO todo_done (company_id, employee_id, field, done_by) VALUES (?, ?, ?, ?)', req.user.company_id, e.id, field, req.user.id);
+        n++;
+      }
+      audit(req, undo ? 'a_completer.remettre' : 'a_completer.classer', { n });
+      res.json({ ok: true, n });
+    } catch (err) { next(err); }
   });
   /** Décision de l'administrateur sur un document proposé : le ranger chez le salarié concerné. */
   app.post('/api/employees/a-completer/ranger', auth, role('admin'), async (req, res, next) => {
