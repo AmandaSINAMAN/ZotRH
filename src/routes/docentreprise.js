@@ -332,4 +332,17 @@ function defaultVisibility(folder, q, companyId) {
   return 'admin';
 }
 
-module.exports = { register, DEFAULTS, LEVELS, folderFor, folderForVisibility, storeFile, defaultVisibility, familyKey, docDate, withVersions };
+/**
+ * Dossier sûr pour un document dont on ne sait pas qui doit le voir (import du Drive sans salarié reconnu, document
+ * signé par le gérant) : toujours réservé aux administrateurs. Le chemin du Drive est gardé ; si ce chemin tombe dans
+ * un dossier ouvert aux salariés (« Formation », « Notes de service »…), il est placé sous « Direction (confidentiel) ».
+ */
+function adminFolder(q, companyId, folder) {
+  const f = cleanPath(folder) || 'Import Drive';
+  if (defaultVisibility(f, q, companyId) === 'admin') return f;
+  if (DEF[f] || q.get('SELECT 1 FROM company_doc_folders WHERE company_id = ? AND path = ?', companyId, f)) return `Direction (confidentiel)/${f}`;
+  q.run(`INSERT INTO company_doc_folders (company_id, path, visibility) VALUES (?,?,'admin')
+    ON CONFLICT(company_id, path) DO UPDATE SET visibility = 'admin'`, companyId, f);
+  return f;
+}
+module.exports = { register, adminFolder, DEFAULTS, LEVELS, folderFor, folderForVisibility, storeFile, defaultVisibility, familyKey, docDate, withVersions };

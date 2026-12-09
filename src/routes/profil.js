@@ -57,7 +57,7 @@ function register(app, ctx) {
 
   // ---------- Dossiers du coffre-fort ----------
   // Arborescence commune : l'administrateur la crée une fois, chaque salarié voit ses documents rangés dedans.
-  app.get('/api/vault/folders', auth, (req, res) => {
+  app.get('/api/vault/folders', auth, role('admin'), (req, res) => {
     const set = new Set(q.all('SELECT path FROM vault_folders WHERE company_id = ?', req.user.company_id).map((r) => r.path));
     res.json([...set].sort((a, b) => a.localeCompare(b, 'fr')));
   });

@@ -784,8 +784,8 @@ function register(app, ctx) {
         if (!g && !opts.employee_id && dirs.length && !personalDir) {
           // Rien n'indique une personne (dossier « VEHICULES », « FICHES DE POSTE »…) : rangé dans les documents de
           // l'entreprise, dans le même dossier que dans le Drive, visible des administrateurs seulement
-          const folder = dirs.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
-          let r; try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, folder, filename, buf, req.user.id); } catch { r = { stored: false }; }
+          let folder = dirs.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
+          let r; try { folder = DocEnt.adminFolder(q, req.user.company_id, folder); r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, folder, filename, buf, req.user.id); } catch { r = { stored: false }; }
           if (r.stored || r.duplicate) return { ...r, reason: r.stored ? `Documents de l'entreprise › ${r.folder} (comme dans le Drive)` : r.reason, filename, path: relPath, company: true, folder: r.folder || folder, visibility: DocEnt.defaultVisibility(r.folder || folder, q, req.user.company_id) };
         }
         return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
@@ -1121,12 +1121,27 @@ function register(app, ctx) {
         const byName = matchEmployee([e], file.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
         if (byName && byName.method === 'nom et prénom') continue; // fichier à son nom
         let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { continue; }
-        const folder = parts.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
-        let r; try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, companyId, folder, d.original_name || file, buf, null); } catch { r = { stored: false }; }
+        let folder = parts.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
+        let r; try { folder = DocEnt.adminFolder(q, companyId, folder); r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, companyId, folder, d.original_name || file, buf, null); } catch { r = { stored: false }; }
         if (!r.stored && !r.duplicate) continue;
         fs.rmSync(vaultPath(d.storage_key), { force: true });
         q.run('DELETE FROM documents WHERE id = ?', d.id); n++;
       }
+    }
+    return n;
+  }
+  /** Documents rangés dans les documents de l'entreprise faute de salarié reconnu (ou parce que le gérant les avait seulement
+   *  signés), mais tombés dans un dossier ouvert aux salariés : remis en « administrateurs seulement ». */
+  function secureCompanyFallback(companyId) {
+    let n = 0;
+    const drive = new Set(q.all("SELECT filename FROM import_log WHERE company_id = ? AND result = 'range' AND document_id IS NULL AND reason LIKE '%(comme dans le Drive)%'", companyId)
+      .map((l) => String(l.filename).normalize('NFC').replace(/\.[a-z0-9]{2,5}$/i, '').trim().slice(0, 160)));
+    for (const d of q.all('SELECT id, folder, title, uploaded_by FROM company_docs WHERE company_id = ?', companyId)) {
+      if (d.uploaded_by != null && !drive.has(d.title)) continue;
+      if (DocEnt.defaultVisibility(d.folder, q, companyId) === 'admin') continue;
+      const f = DocEnt.adminFolder(q, companyId, d.folder);
+      if (f !== d.folder) q.run('UPDATE company_docs SET folder = ? WHERE id = ?', f, d.id);
+      n++;
     }
     return n;
   }
@@ -2609,7 +2624,8 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
     const fin = await fixFinContrat(companyId); restoreOriginalNames(companyId);
     let signer = 0, retyped = 0;
-    try { signer = rehomeSignerDocs(companyId); retyped = retypeFromNames(companyId); } catch (e) { console.error('Réparation :', e.message); }
+    let secured = 0;
+    try { signer = rehomeSignerDocs(companyId); retyped = retypeFromNames(companyId); secured = secureCompanyFallback(companyId); } catch (e) { console.error('Réparation :', e.message); }
     const ren0 = await renameBulletins(companyId);
     let dep = { done: [], suggested: [], back: [] };
     try { dep = inferDepartures(companyId); } catch (e) { console.error('Départs :', e.message); }
@@ -2644,7 +2660,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, departures: dep.done.length, back: dep.back.length },
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, secured, departures: dep.done.length, back: dep.back.length },
       departures: dep.done, departures_back: dep.back,
       medical_to_check: dpae.medical_cleared,
       left: {
@@ -2656,7 +2672,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = dep.done.length + signer + retyped + fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
+    const total = secured + dep.done.length + signer + retyped + fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
