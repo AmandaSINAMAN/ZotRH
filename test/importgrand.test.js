@@ -76,5 +76,8 @@ test('grand import fictif (60 salariés) : bon salarié, bon type, noms d\'origi
   const k = (await call('POST', '/api/import/arborescence', { keep: true })).data;
   assert.equal(k.keep, true);
   const one = expect.find((x) => x.kind === 'bulletin');
-  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(one.r.document_id).folder, 'Bulletins');
+  // Sauf les bulletins : tous regroupés dans le seul dossier « Bulletins de paie », par année (jamais deux dossiers)
+  assert.equal(db.prepare('SELECT folder FROM documents WHERE id = ?').get(one.r.document_id).folder, null);
+  const other = expect.find((x) => x.kind !== 'bulletin' && x.fp.split('/').length > 2);
+  if (other) assert.ok(db.prepare('SELECT folder FROM documents WHERE id = ?').get(other.r.document_id).folder);
 });

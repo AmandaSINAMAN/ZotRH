@@ -315,11 +315,14 @@ function register(app, ctx) {
   // Arrêt de travail (avis d'arrêt, prolongation, accident du travail) : jamais un bulletin, sauf si le nom dit « bulletin »
   const ARRET = /^(?!.*(bulletin|fiche de paie)).*(\barrets?\b|accident du travail|avis d.?arret|conge (maternite|paternite)|\bit\b.*maladie)/;
   const KIND_WORDS = [
+    // Documents de l'entreprise remis au salarié : reconnus avant tout le reste (une note de service peut citer la paie ou la fin de contrat)
+    ['reglement', /livret d.?accueil|note de service|note d.?information|reglement interieur|\bcharte\b/],
     ['dpae', /\bdpae\b|declaration prealable a l.?embauche|accuse de reception.{0,20}embauche/], ['rib', /\brib\b|releve d.?identite bancaire|coordonnees bancaires|\biban\b/], ['fin_contrat', FIN_CONTRAT], ['arret', ARRET], ['bulletin', /bulletin|fiche de paie|paie/], ['avenant', /avenant/], ['contrat', /contrat|cdi|cdd|apprentissage/], ['medecine', /medecin|visite|aptitude|vip/],
     ['fiche_poste', /fiche de poste|fiche_poste|fdp/], ['reglement', /reglement|charte/], ['droit_image', /image/], ['cv', /\bcv\b|curriculum/],
     ['diplome', /diplome|certificat|titre pro|attestation de formation/], ['formation', /formation|sst/], ['entretien', /entretien/],
     ['mutuelle', /mutuelle|dispense|complementaire sante|refus d.?adhesion/], ['attestation', /attestation/],
   ];
+  const kindOfName = (s) => KIND_WORDS.find(([, re]) => re.test(key(String(s || '').replace(/[_\-.]+/g, ' '))))?.[0] || null;
   // Lecture du contenu (quand le nom du fichier ne dit rien) : expressions précises seulement. Un mot isolé
   // (« médecine », « paie »…) apparaît dans beaucoup de documents : une DPAE cite la médecine du travail, un contrat cite la paie.
   const TEXT_WORDS = [
@@ -713,8 +716,13 @@ function register(app, ctx) {
       return String(x.nom_et_prenom || '').trim().slice(0, 120) || null;
     } catch { return undefined; } // panne réseau : on réessaiera plus tard
   }
+  const isSigner = (e) => /g[eé]rant|directeu|dirigeant|pr[eé]sident|responsable l[eé]gal|fondat|co-?g[eé]rant/i.test(String(e.job_title || ''));
   /** Personne désignée par le contenu : nom et matricule d'un bulletin, nom écrit dans le texte, sinon lecture du scan par l'IA. */
-  async function personInContent(companyId, emps, buf, mime, text, { noAi = false } = {}) {
+  async function personInContent(companyId, emps0, buf, mime, text, { noAi = false } = {}) {
+    // Le gérant ou un dirigeant signe la plupart des documents de l'entreprise (fiches de poste, livret, notes de
+    // service) : son nom dans le texte ne désigne pas le propriétaire du document, sauf sur son propre bulletin
+    const payslip = text && /net a payer|net paye|salaire de base|bulletin de (paie|salaire)/.test(key(text));
+    const emps = payslip ? emps0 : emps0.filter((e) => !isSigner(e));
     if (text) {
       const p = matchPage(text, emps);
       if (p.employee_id && !p.ambiguous) return { emp: emps.find((x) => x.id === p.employee_id), method: 'nom lu dans le document' };
@@ -771,6 +779,15 @@ function register(app, ctx) {
       if (!found) {
         // Dossier qui ressemble à une personne (« Quentin HIVANOHE ») : proposé pour créer la fiche (stagiaire, ancien salarié…)
         const g = personDir(dirs, coKey);
+        // (jamais pour un dossier qui peut contenir des documents personnels : scans, vrac, bulletins, contrats, stages…)
+        const personalDir = /bulletin|paie|salaire|salari|contrat|avenant|arret|scan|vrac|divers|personnel|dossier|\brh\b|stag|apprenti|recrut|candidat|medic|mutuelle|sortie|entree|embauche|telecharg|download|bureau|desktop/.test(key(`${dirs.join(' ')} ${filename}`));
+        if (!g && !opts.employee_id && dirs.length && !personalDir) {
+          // Rien n'indique une personne (dossier « VEHICULES », « FICHES DE POSTE »…) : rangé dans les documents de
+          // l'entreprise, dans le même dossier que dans le Drive, visible des administrateurs seulement
+          const folder = dirs.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
+          let r; try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, folder, filename, buf, req.user.id); } catch { r = { stored: false }; }
+          if (r.stored || r.duplicate) return { ...r, reason: r.stored ? `Documents de l'entreprise › ${r.folder} (comme dans le Drive)` : r.reason, filename, path: relPath, company: true, folder: r.folder || folder, visibility: DocEnt.defaultVisibility(r.folder || folder, q, req.user.company_id) };
+        }
         return ({ stored: false, filename, path: relPath, reason: 'Salarié non reconnu (ni le dossier ni le nom du fichier) : choisissez-le.', ...(g ? { person: g.name, person_depth: g.depth, person_first: g.first_name, person_last: g.last_name } : {}) });
       }
       let emp = found.emp;
@@ -790,7 +807,9 @@ function register(app, ctx) {
       if (dup) return ({ stored: false, duplicate: true, filename, path: relPath, employee_id: emp.id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, reason: `Déjà dans son coffre-fort (« ${dup.title} »)` });
       const text = await textOf(buf, mime);
       const low = key(`${clean} ${dirs.slice(depth + 1).join(' ')}`);
-      const kind = opts.kind || KIND_WORDS.find(([, re]) => re.test(low))?.[0] || TEXT_WORDS.find(([, re]) => re.test(key(text.slice(0, 3000))))?.[0] || 'autre';
+      // Type : le nom du fichier d'abord, puis l'en-tête du document, et seulement en dernier le nom du dossier
+      // (un livret d'accueil rangé dans « Contrats et avenants » reste un livret d'accueil)
+      const kind = opts.kind || kindOfName(clean) || TEXT_WORDS.find(([, re]) => re.test(key(text.slice(0, 800))))?.[0] || kindOfName(dirs.slice(depth + 1).join(' ')) || 'autre';
       // Mois : pour un bulletin, la période écrite sur le bulletin fait foi ; sinon nom du fichier, puis dossiers
       let period = (kind === 'bulletin' && text ? findPeriod(text) : null) || periodInName(clean) || periodInName(dirs.slice(depth + 1).join(' '));
       if (!period && kind === 'bulletin' && text) period = periodInText(text);
@@ -809,7 +828,8 @@ function register(app, ctx) {
       // Bulletins : toujours dans « Bulletins de paie / année » ; un dossier d'origine qui ne fait que nommer le type
       // de document (« PAIE », « Contrats »…) n'est pas recréé, le rangement automatique par type s'en charge
       // (sauf si l'entreprise a choisi de garder exactement l'arborescence de son Drive)
-      if (!keepTree && (kind === 'bulletin' || (sub && !sub.includes('/') && KIND_WORDS.find(([, re]) => re.test(key(sub)))?.[0] === kind))) sub = null;
+      // Bulletins : toujours rassemblés dans « Bulletins de paie / année » (un seul dossier, quel que soit le nom dans le Drive)
+      if (kind === 'bulletin' || (!keepTree && sub && !sub.includes('/') && KIND_WORDS.find(([, re]) => re.test(key(sub)))?.[0] === kind)) sub = null;
       // Le nom du fichier est conservé tel quel (sans l'extension pour l'intitulé)
       const original = filename.normalize('NFC');
       // Bulletin de paie dont le mois est connu : renommé « Paie avril 2026 » (le nom d'origine reste dans le journal)
@@ -1085,6 +1105,42 @@ function register(app, ctx) {
     }
     return fixed;
   }
+  /**
+   * Documents rangés chez le gérant / un dirigeant parce que son nom (sa signature) était dans le texte, alors que
+   * ni le dossier du Drive ni le nom du fichier ne le désignent : déplacés dans les documents de l'entreprise, dans
+   * le même dossier que dans le Drive (administrateurs seulement). Ses propres bulletins et documents signés restent.
+   */
+  function rehomeSignerDocs(companyId) {
+    let n = 0;
+    for (const e of q.all('SELECT * FROM employees WHERE company_id = ?', companyId).filter(isSigner)) {
+      for (const d of q.all(`SELECT d.*, (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id ORDER BY l.id DESC LIMIT 1) AS lpath
+          FROM documents d WHERE d.company_id = ? AND d.employee_id = ? AND d.imported = 1 AND d.kind <> 'bulletin' AND NOT (d.action = 'sign' AND d.action_done_at IS NOT NULL)`, companyId, e.id)) {
+        if (!d.lpath) continue;
+        const parts = String(d.lpath).split('/'), file = parts.pop();
+        if (parts.some((x) => matchEmployee([e], x.replace(/[_\-.]+/g, ' ')))) continue; // dans son dossier : c'est bien à lui
+        const byName = matchEmployee([e], file.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' '));
+        if (byName && byName.method === 'nom et prénom') continue; // fichier à son nom
+        let buf; try { buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))); } catch { continue; }
+        const folder = parts.map((x) => x.replace(/[\\<>:"|?*\u0000-\u001f]/g, '').trim()).filter(Boolean).join('/') || 'Import Drive';
+        let r; try { r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, companyId, folder, d.original_name || file, buf, null); } catch { r = { stored: false }; }
+        if (!r.stored && !r.duplicate) continue;
+        fs.rmSync(vaultPath(d.storage_key), { force: true });
+        q.run('DELETE FROM documents WHERE id = ?', d.id); n++;
+      }
+    }
+    return n;
+  }
+  /** Type des documents importés recalculé d'après le nom du fichier (avant : le nom du dossier passait en premier). */
+  function retypeFromNames(companyId) {
+    let n = 0;
+    const manual = new Set(q.all("SELECT detail FROM audit_log WHERE company_id = ? AND action = 'document.rename'", companyId).map((x) => { try { return JSON.parse(x.detail).id; } catch { return null; } }));
+    for (const d of q.all("SELECT id, kind, title, original_name FROM documents WHERE company_id = ? AND imported = 1 AND kind <> 'bulletin'", companyId)) {
+      if (manual.has(d.id)) continue;
+      const k = kindOfName(String(d.original_name || d.title || '').replace(/\.[a-z0-9]{2,5}$/i, ''));
+      if (k && k !== d.kind && k !== 'bulletin') { q.run('UPDATE documents SET kind = ? WHERE id = ?', k, d.id); n++; }
+    }
+    return n;
+  }
   /** Bulletins dont l'intitulé a été remplacé par « Paie mois année » avant que le nom d'origine soit conservé : nom d'origine repris du journal. */
   function restoreOriginalNames(companyId) {
     let n = 0;
@@ -1107,7 +1163,7 @@ function register(app, ctx) {
   function applyDriveTree(companyId) {
     const emps = new Map(q.all('SELECT * FROM employees WHERE company_id = ?', companyId).map((e) => [e.id, e]));
     let n = 0;
-    for (const d of q.all(`SELECT d.id, d.employee_id, d.folder, (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id AND l.result = 'range' ORDER BY l.id DESC LIMIT 1) AS path
+    for (const d of q.all(`SELECT d.id, d.employee_id, d.kind, d.folder, (SELECT l.path FROM import_log l WHERE l.company_id = d.company_id AND l.document_id = d.id AND l.result = 'range' ORDER BY l.id DESC LIMIT 1) AS path
         FROM documents d WHERE d.company_id = ? AND d.imported = 1`, companyId)) {
       if (!d.path) continue;
       const dirs = String(d.path).split('/').slice(0, -1);
@@ -1115,7 +1171,7 @@ function register(app, ctx) {
       let depth = -1;
       for (let i = dirs.length - 1; i >= 0 && depth < 0; i--) if (matchEmployee([emp], dirs[i].replace(/[_\-.]+/g, ' '))) depth = i;
       if (depth < 0) continue; // salarié reconnu au nom du fichier, pas au dossier : pas de sous-dossier sûr
-      const sub = driveSub(dirs, depth);
+      const sub = d.kind === 'bulletin' ? null : driveSub(dirs, depth); // bulletins : toujours « Bulletins de paie / année »
       if ((sub || null) !== (d.folder || null)) { q.run('UPDATE documents SET folder = ? WHERE id = ?', sub, d.id); n++; }
     }
     return n;
@@ -1233,13 +1289,13 @@ function register(app, ctx) {
   app.get('/api/import/ecartes', auth, role('admin'), (req, res) => res.json(q.all('SELECT filename, at FROM import_dismissed WHERE company_id = ? ORDER BY at DESC', req.user.company_id)));
   /** Bulletins rangés dans un dossier repris de l'import (« PAIE », « Bulletins 2025 »…) : remis dans « Bulletins de paie / année ». */
   function refileBulletins(companyId, force = false) {
-    if (!force && keepsTree(companyId)) return 0; // arborescence du Drive gardée telle quelle
+    const keep = !force && keepsTree(companyId); // arborescence du Drive gardée : seuls les bulletins sont rassemblés
     let n = 0;
     for (const d of q.all("SELECT id, kind, folder, imported FROM documents WHERE company_id = ? AND folder IS NOT NULL AND folder <> ''", companyId)) {
       const f = key(d.folder);
       if (d.kind === 'bulletin') {
         if (!d.imported && !/paie|bulletin|salaire/.test(f)) continue; // dossier choisi à la main : on n'y touche pas
-      } else if (!d.imported || d.folder.includes('/') || KIND_WORDS.find(([, re]) => re.test(f))?.[0] !== d.kind) continue;
+      } else if (keep || !d.imported || d.folder.includes('/') || KIND_WORDS.find(([, re]) => re.test(f))?.[0] !== d.kind) continue;
       // Autres documents importés : un dossier d'origine qui ne fait que nommer leur type (« CONTRATS ») → dossier prévu
       q.run('UPDATE documents SET folder = NULL WHERE id = ?', d.id); n++;
     }
@@ -1680,6 +1736,7 @@ function register(app, ctx) {
     kind TEXT, ctype TEXT, start TEXT, end_d TEXT, exit_d TEXT, how TEXT, read_at TEXT NOT NULL DEFAULT (datetime('now')))`);
   try { db.exec('ALTER TABLE employees ADD COLUMN dates_manual_at TEXT'); } catch { /* déjà présente */ }
   try { db.exec('ALTER TABLE employees ADD COLUMN exit_auto INTEGER'); } catch { /* déjà présente */ }
+  try { db.exec('ALTER TABLE employees ADD COLUMN exit_kept_at TEXT'); } catch { /* déjà présente */ }
   const { readContract } = require('../lib/contratdates');
   const CONTRACT_KINDS = ['contrat', 'avenant', 'fin_contrat'];
   const isoOk = (x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= '1970-01-01' && x <= '2099-12-31' && !Number.isNaN(Date.parse(x));
@@ -1723,7 +1780,7 @@ function register(app, ctx) {
     else if (end && cur.contract_type !== 'CDI' && end !== cur.end_date) { q.run('UPDATE employees SET end_date = ? WHERE id = ?', end, e.id); out.push(`fin de contrat le ${fmt(end)}${cur.end_date ? ` (au lieu du ${fmt(cur.end_date)})` : ''}`); }
     // Sortie déduite d'une fin de CDD, puis contrat prolongé (avenant importé ensuite) : la personne revient en poste
     const now0 = q.get('SELECT contract_type, end_date, exit_date, exit_auto FROM employees WHERE id = ?', e.id);
-    if (now0.exit_auto && now0.exit_date && (now0.contract_type === 'CDI' || (now0.end_date && now0.end_date > now0.exit_date))) {
+    if (now0.exit_auto === 1 && now0.exit_date && (now0.contract_type === 'CDI' || (now0.end_date && now0.end_date > now0.exit_date))) {
       q.run('UPDATE employees SET exit_date = NULL, exit_reason = NULL, exit_auto = NULL, active = 1 WHERE id = ?', e.id);
       e.exit_date = null; out.push('contrat prolongé : de nouveau en poste');
     }
@@ -2477,13 +2534,80 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     } catch (err) { next(err); }
   });
 
+  /** Départs jamais saisis : la fiche est restée « en poste » alors que les bulletins se sont arrêtés.
+   *  Repère : le dernier bulletin de la personne a au moins 2 mois de retard sur le dernier mois de paie de l'entreprise.
+   *  - Solde de tout compte, certificat de travail ou attestation France Travail dans son dossier, ou 3 mois sans bulletin
+   *    (et aucun arrêt de travail depuis) : sortie enregistrée toute seule à la fin du mois du dernier bulletin (exit_auto = 2).
+   *  - Sinon : proposée, un clic suffit.
+   *  Un bulletin plus récent arrive ensuite : la personne revient en poste. */
+  const lastDay = (p) => { const [y, m] = p.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+  const monthsBetween = (a, b) => { const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number); return (yb - ya) * 12 + (mb - ma); };
+  function inferDepartures(companyId) {
+    const out = { done: [], suggested: [], back: [] };
+    const latest = q.get("SELECT MAX(period) AS p FROM documents WHERE company_id = ? AND kind = 'bulletin' AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'", companyId)?.p;
+    if (!latest) return out;
+    const lastOf = (id) => q.get("SELECT MAX(period) AS p FROM documents WHERE employee_id = ? AND kind = 'bulletin' AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'", id)?.p;
+    // Retour : sortie déduite, mais un bulletin postérieur est arrivé depuis
+    for (const e of q.all('SELECT id, first_name, last_name, exit_date FROM employees WHERE company_id = ? AND exit_auto = 2 AND exit_date IS NOT NULL', companyId)) {
+      const last = lastOf(e.id);
+      if (last && last > e.exit_date.slice(0, 7)) {
+        q.run('UPDATE employees SET exit_date = NULL, exit_reason = NULL, exit_auto = NULL, active = 1 WHERE id = ?', e.id);
+        out.back.push(empName(e));
+      }
+    }
+    const emps = q.all(`SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND exit_date IS NULL
+      AND COALESCE(contract_type, '') <> 'STAGE' AND exit_kept_at IS NULL`, companyId);
+    for (const e of emps) {
+      if (isSigner(e)) continue;
+      const last = lastOf(e.id);
+      if (!last) continue;
+      const gap = monthsBetween(last, latest);
+      if (gap < 2) continue;
+      const docs = q.all('SELECT kind, title, original_name, period FROM documents WHERE employee_id = ?', e.id);
+      const fin = docs.some((d) => d.kind === 'fin_contrat' || /solde de tout compte|\bstc\b|certificat de travail|france travail|pole emploi|attestation employeur/.test(key(`${d.title} ${d.original_name || ''}`)));
+      const arretSince = docs.some((d) => d.kind === 'arret' && (!d.period || d.period >= last));
+      const exit = lastDay(last);
+      const item = { id: e.id, employee: empName(e), last, exit, gap, fin };
+      if (fin || (gap >= 3 && !arretSince)) {
+        q.run("UPDATE employees SET exit_date = ?, exit_reason = COALESCE(exit_reason, 'Fin de contrat'), active = 0, exit_auto = 2 WHERE id = ?", exit, e.id);
+        out.done.push(item);
+      } else out.suggested.push(item);
+    }
+    if (out.done.length) console.log(`[départs] ${out.done.length} salarié(s) passé(s) dans les anciens salariés (plus aucun bulletin depuis 2 mois ou plus)`);
+    return out;
+  }
+  ctx.inferDepartures = inferDepartures;
+  app.post('/api/import/departs', auth, role('admin'), (req, res, next) => {
+    try {
+      const c = req.user.company_id, id = Number(req.body?.employee_id);
+      const e = q.get('SELECT * FROM employees WHERE id = ? AND company_id = ?', id, c);
+      if (!e) throw bad('Salarié introuvable');
+      if (req.body?.undo) {
+        // « Toujours en poste » : la sortie déduite est annulée et ne sera plus proposée
+        q.run('UPDATE employees SET exit_date = NULL, exit_reason = NULL, exit_auto = NULL, active = 1, exit_kept_at = ? WHERE id = ?', new Date().toISOString(), id);
+        audit(req, 'employees.depart_annule', { id });
+        return res.json({ ok: true });
+      }
+      const exit = String(req.body?.exit_date || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(exit)) throw bad('Date de sortie invalide');
+      q.run("UPDATE employees SET exit_date = ?, exit_reason = COALESCE(exit_reason, 'Fin de contrat'), active = CASE WHEN ? < date('now') THEN 0 ELSE active END, exit_auto = 2 WHERE id = ?", exit, exit, id);
+      audit(req, 'employees.depart', { id, exit });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
   async function fullRepair(companyId, userId = null) {
     const req = { user: { company_id: companyId, id: userId }, ip: null, headers: {} };
     let moved = 0;
     try { moved = ctx.rehomeHidden ? ctx.rehomeHidden(companyId) : 0; } catch { /* */ }
     const fin = await fixFinContrat(companyId); restoreOriginalNames(companyId);
+    let signer = 0, retyped = 0;
+    try { signer = rehomeSignerDocs(companyId); retyped = retypeFromNames(companyId); } catch (e) { console.error('Réparation :', e.message); }
+    const ren0 = await renameBulletins(companyId);
+    let dep = { done: [], suggested: [], back: [] };
+    try { dep = inferDepartures(companyId); } catch (e) { console.error('Départs :', e.message); }
     const chk = await checkBulletins(req, true);
-    const ren = await renameBulletins(companyId);
+    const ren = ren0.renamed ? await renameBulletins(companyId) : ren0;
+    ren.renamed = ren0.renamed;
     const refiled = refileBulletins(companyId);
     const dpae = await fixDpae(companyId);
     const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id
@@ -2511,17 +2635,19 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length },
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, departures: dep.done.length, back: dep.back.length },
+      departures: dep.done, departures_back: dep.back,
       medical_to_check: dpae.medical_cleared,
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee, candidates: p.issues.find((i) => i.type === 'homonyme').candidates || [] })),
         duplicates: chk.duplicates, missing: chk.missing, starts: chk.starts, entry_check: chk.entry_check, hidden, lost, never, dismissed: dismissed.size,
         no_month: ren.missing,
+        departures: dep.suggested,
         no_matricule: q.all("SELECT first_name, last_name FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0 AND contract_type <> 'STAGE' AND (matricule IS NULL OR matricule = '') ORDER BY last_name", companyId).map(empName),
       },
     };
     q.run('INSERT INTO repair_reports (company_id, at, report) VALUES (?,?,?) ON CONFLICT(company_id) DO UPDATE SET at = excluded.at, report = excluded.report', companyId, report.at, JSON.stringify(report));
-    const total = fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
+    const total = dep.done.length + signer + retyped + fin.length + moved + chk.fixed + ren.renamed + refiled + dpae.reclassed;
     if (total) audit(req, 'documents.verification_complete', report.fixed);
     return report;
   }
