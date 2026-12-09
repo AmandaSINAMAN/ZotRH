@@ -1855,3 +1855,5 @@ small.addr a { margin-left: 4px; }
 .tdsec > summary { cursor: pointer; font-size: 1.02rem; }
 .tdsec > p.small { margin: 6px 0 8px; }
 .tdsec .slipbtns { display: flex; flex-wrap: wrap; gap: 6px; max-width: 280px; }
+.vcd { border-top: 1px solid var(--line, #e7e1d8); padding: 8px 0; }
+.vcd > summary { cursor: pointer; }
