@@ -609,18 +609,32 @@ function register(app, ctx) {
   });
 
   // Vieux document inutile : rangé dans les documents de l'entreprise, dossier « Archives/Inutilisé » (administrateurs seulement)
-  app.post('/api/documents/:id/archiver', auth, role('admin'), (req, res) => {
+  // Document du coffre d'un salarié déplacé vers les documents de l'entreprise (dossier donné, ou choisi selon `visibility`)
+  function toCompanyDocs(req, folderOf) {
     const d = q.get('SELECT * FROM documents WHERE id = ? AND company_id = ?', Number(req.params.id), req.user.company_id);
     if (!d) throw new HttpError(404, 'Document introuvable');
     if (d.action === 'sign' && d.action_done_at) throw bad('Un document signé est une preuve : il reste dans le dossier du salarié');
     const buf = decryptBuffer(fs.readFileSync(vaultPath(d.storage_key)));
     const ext = (/\.([a-z0-9]{2,5})$/i.exec(d.original_name || '') || [])[1] || ({ 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' }[d.mime] || 'pdf');
-    const r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, 'Archives/Inutilisé', `${d.title}.${ext}`, buf, req.user.id);
-    if (!r.stored && !r.duplicate) throw bad(r.reason || 'Archivage impossible');
+    const folder = folderOf(d);
+    const r = DocEnt.storeFile({ q, vaultPath, encryptBuffer, token }, req.user.company_id, folder, `${d.title}.${ext}`, buf, req.user.id);
+    if (!r.stored && !r.duplicate) throw bad(r.reason || 'Déplacement impossible');
     fs.rmSync(vaultPath(d.storage_key), { force: true });
     q.run('DELETE FROM documents WHERE id = ?', d.id);
+    return { d, folder: r.folder || folder };
+  }
+  app.post('/api/documents/:id/archiver', auth, role('admin'), (req, res) => {
+    const { d, folder } = toCompanyDocs(req, () => 'Archives/Inutilisé');
     audit(req, 'document.archive', { id: d.id, employee_id: d.employee_id });
-    res.json({ ok: true, folder: 'Archives/Inutilisé' });
+    res.json({ ok: true, folder });
+  });
+  // Document professionnel (règlement, fiche de poste, procédure…) : « admin » = administrateurs seulement, « all » = tous les salariés
+  app.post('/api/documents/:id/vers-entreprise', auth, role('admin'), (req, res) => {
+    const v = (req.body || {}).visibility;
+    if (!['all', 'admin'].includes(v)) throw bad('Choisissez : administrateurs seulement, ou tous les salariés');
+    const { d, folder } = toCompanyDocs(req, (doc) => DocEnt.folderForVisibility(q, req.user.company_id, doc.title, v));
+    audit(req, 'document.vers_entreprise', { id: d.id, employee_id: d.employee_id, folder, visibility: v });
+    res.json({ ok: true, folder });
   });
 
   /** Une seule personne dont le prénom et le nom se suivent dans le texte (« Léa PAYET » ou « PAYET Léa ») : c'est elle. */

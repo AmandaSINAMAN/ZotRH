@@ -5166,10 +5166,10 @@ async function bogusPanel(box) {
   const empOpts = emps.map((e) => `<option value="${e.id}">${pn(e)}${e.active ? '' : ' (sorti)'}</option>`).join('');
   const sel = (d) => {
     const v = BOG_CHOICE[d.id] ?? (d.suggest_id ? String(d.suggest_id) : '');
-    return `<option value="">— à trier —</option><option value="arc">Archiver (inutilisé)</option><option value="del">Supprimer</option>${empOpts}`.replace(`value="${v}"`, `value="${v}" selected`);
+    return `<option value="">— à trier —</option><optgroup label="Document professionnel (documents de l'entreprise)"><option value="ent-admin">Pro : administrateurs seulement</option><option value="ent-all">Pro : visible par tous les salariés</option></optgroup><optgroup label="Autre"><option value="arc">Archiver (inutilisé)</option><option value="del">Supprimer</option></optgroup><optgroup label="Salarié">${empOpts}</optgroup>`.replace(`value="${v}"`, `value="${v}" selected`);
   };
   box.innerHTML = `<div class="alert medium" style="display:block;margin-bottom:12px"><strong>${list.length} fiche(s) qui ne sont pas des personnes</strong>
-    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). Pour chaque document, choisissez le salarié, « Archiver » ou « Supprimer », puis cliquez <strong>une seule fois</strong> sur « Appliquer mes choix » en bas. Les salariés marqués « suggéré » sont proposés d'après le titre : vérifiez-les.</p>
+    <p class="small" style="margin:4px 0">Créées à l'import à partir d'un nom de dossier (« Eléments variables »…). Pour chaque document, choisissez le salarié, « Pro » (document de l'entreprise, visible par les administrateurs seulement ou par tous les salariés), « Archiver » ou « Supprimer », puis cliquez <strong>une seule fois</strong> sur « Appliquer mes choix » en bas. Les salariés marqués « suggéré » sont proposés d'après le titre : vérifiez-les.</p>
     ${list.map((e) => `<div style="margin-top:8px"><div class="row"><strong>${esc(e.name)}</strong> <span class="muted small">${e.docs} document(s)</span>
       <button type="button" class="small ghost" data-bog="${e.id}" data-n="${esc(e.name)}">${e.docs ? 'Relancer le rangement automatique' : 'Supprimer la fiche'}</button></div>
       ${e.documents.length ? `<details open style="margin-top:6px"><summary class="small">Documents (${e.documents.length})</summary>${e.documents.map((d) => `<div class="row small bogrow" data-row="${d.id}" style="gap:6px;margin:4px 0;flex-wrap:wrap">
@@ -5177,12 +5177,12 @@ async function bogusPanel(box) {
     <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap"><button type="button" id="bogapply">Appliquer mes choix</button><span class="small muted" id="bogcount"></span></div>
     <div id="bogres"></div></div>`;
   const count = () => {
-    const n = { emp: 0, arc: 0, del: 0 };
-    box.querySelectorAll('[data-bogsel]').forEach((s) => { if (s.value === 'arc') n.arc++; else if (s.value === 'del') n.del++; else if (s.value) n.emp++; });
-    const tot = n.emp + n.arc + n.del;
+    const n = { emp: 0, arc: 0, del: 0, ent: 0 };
+    box.querySelectorAll('[data-bogsel]').forEach((s) => { if (s.value === 'arc') n.arc++; else if (s.value === 'del') n.del++; else if (s.value.startsWith('ent-')) n.ent++; else if (s.value) n.emp++; });
+    const tot = n.emp + n.arc + n.del + n.ent;
     $('#bogapply').disabled = !tot;
     $('#bogapply').textContent = tot ? `Appliquer mes choix (${tot})` : 'Appliquer mes choix';
-    $('#bogcount').textContent = tot ? [n.emp && `${n.emp} à déplacer`, n.arc && `${n.arc} à archiver`, n.del && `${n.del} à supprimer`].filter(Boolean).join(' · ') : 'Aucun choix pour le moment';
+    $('#bogcount').textContent = tot ? [n.emp && `${n.emp} à déplacer`, n.ent && `${n.ent} vers les documents de l'entreprise`, n.arc && `${n.arc} à archiver`, n.del && `${n.del} à supprimer`].filter(Boolean).join(' · ') : 'Aucun choix pour le moment';
     return n;
   };
   box.querySelectorAll('[data-bogsel]').forEach((s) => s.addEventListener('change', () => { BOG_CHOICE[s.dataset.bogsel] = s.value; count(); }));
@@ -5222,6 +5222,7 @@ async function bogusPanel(box) {
       $('#bogres').innerHTML = `<p class="small">En cours : ${i + 1} / ${todo.length}…</p>`;
       try {
         if (x.v === 'arc') await api('POST', `/api/documents/${x.id}/archiver`);
+        else if (x.v.startsWith('ent-')) await api('POST', `/api/documents/${x.id}/vers-entreprise`, { visibility: x.v.slice(4) });
         else if (x.v === 'del') await api('DELETE', `/api/documents/${x.id}`);
         else await api('PUT', `/api/documents/${x.id}/salarie`, { employee_id: Number(x.v) });
         ok++; delete BOG_CHOICE[x.id];

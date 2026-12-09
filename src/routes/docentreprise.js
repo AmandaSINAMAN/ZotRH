@@ -52,7 +52,7 @@ const RULES = [
   [/\b(kbis|statuts|assurance|responsabilite civile|bail|pv d.?assemblee|ag ordinaire|bilan|liasse|comptes annuels)\b/, 'Juridique et assurances'],
   [/\bduerp\b|document unique|evaluation des risques/, 'Obligations légales/Document unique (DUERP)'],
   [/reglement interieur/, 'Obligations légales/Règlement intérieur'],
-  [/affichage obligatoire|affichages obligatoires/, 'Obligations légales/Affichages obligatoires'],
+  [/affichage obligatoire|affichages obligatoires|affiche.{0,30}harcelement|harcelement.{0,30}affiche/, 'Obligations légales/Affichages obligatoires'],
   [/convention collective|accord d.?entreprise|\bidcc\b|accord collectif|\bnao\b|accord (de )?(teletravail|interessement|participation)/, 'Obligations légales/Convention collective et accords'],
   [/\bcse\b.{0,40}(pv|proces.verbal|compte rendu|reunion)|(\bpv\b|proces.verbal|compte rendu).{0,40}\bcse\b/, 'Représentants du personnel (CSE)/Procès-verbaux'],
   [/elections? (professionnelles?|du cse)|protocole d.?accord preelectoral/, 'Représentants du personnel (CSE)/Élections'],
@@ -107,6 +107,23 @@ function storeFile({ q, vaultPath, encryptBuffer, token }, companyId, folder, fi
   return { stored: true, id: Number(r.lastInsertRowid), title, folder: cleanPath(folder) };
 }
 const DEF = Object.fromEntries(DEFAULTS.map((d) => [d.path, d]));
+/**
+ * Dossier où ranger un document de l'entreprise selon qui doit le voir (« all » : tous les salariés, « admin » : administrateurs).
+ * Le dossier reconnu au titre est gardé s'il a le bon niveau d'accès ; sinon un sous-dossier du même nom est créé
+ * sous « Vie de l'entreprise » (tous) ou « Direction (confidentiel) » (administrateurs).
+ */
+function folderForVisibility(q, companyId, title, visibility) {
+  const match = folderFor(title, '');
+  if (match && defaultVisibility(match, q, companyId) === visibility) return match;
+  const base = visibility === 'all' ? 'Vie de l\'entreprise' : 'Direction (confidentiel)';
+  const leaf = match ? match.split('/').pop() : (visibility === 'all' ? 'Documents partagés' : 'Documents RH');
+  const p = `${base}/${leaf}`;
+  if (defaultVisibility(p, q, companyId) !== visibility) {
+    q.run(`INSERT INTO company_doc_folders (company_id, path, visibility) VALUES (?,?,?)
+      ON CONFLICT(company_id, path) DO UPDATE SET visibility = excluded.visibility`, companyId, p, visibility);
+  }
+  return p;
+}
 
 const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   odt: 'application/vnd.oasis.opendocument.text', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -315,4 +332,4 @@ function defaultVisibility(folder, q, companyId) {
   return 'admin';
 }
 
-module.exports = { register, DEFAULTS, LEVELS, folderFor, storeFile, defaultVisibility, familyKey, docDate, withVersions };
+module.exports = { register, DEFAULTS, LEVELS, folderFor, folderForVisibility, storeFile, defaultVisibility, familyKey, docDate, withVersions };
