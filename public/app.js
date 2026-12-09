@@ -5537,10 +5537,18 @@ async function todoPanel(box, emps, sites) {
       const r = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids });
       const nm = (id) => esc(emps.find((e) => e.id === id) ? pn(emps.find((e) => e.id === id)) : `#${id}`);
       msg = `<div class="alert ${r.skipped.length ? 'medium' : 'info'}" style="display:block;margin:8px 0"><strong>${r.done.length} brut(s) estimé(s)</strong> : ils sont passés dans « Bruts estimés à partir du net », en bas, et ne comptent plus dans votre total.
-        ${r.skipped.length ? `<p><strong>${r.skipped.length} impossible(s)</strong> :</p><ul>${r.skipped.map((y) => `<li>${nm(y.employee_id)} : ${esc(y.reason)}</li>`).join('')}</ul>` : ''}</div>`;
+        ${r.skipped.length ? `<p><strong>${r.skipped.length} non calculé(s)</strong> :</p><ul>${r.skipped.map((y) => `<li>${nm(y.employee_id)} : ${esc(y.reason)}</li>`).join('')}</ul>` : ''}
+        ${r.skipped.some((y) => y.same_net) ? `<p class="small">Pourquoi ? Le même net rond chez plusieurs personnes vient souvent d'une colonne du tableau de suivi qui n'est pas le vrai net (salaire visé, grille…). ZotRH préfère ne pas deviner. <strong>Si ces nets sont bien les vrais</strong> (salaire net convenu au contrat, par exemple), vous pouvez estimer quand même.</p>
+          <button type="button" class="small" id="tdforce" data-ids="${r.skipped.filter((y) => y.same_net).map((y) => y.employee_id).join(',')}">Ces nets sont justes : estimer quand même (${r.skipped.filter((y) => y.same_net).length})</button>` : ''}</div>`;
     } catch (e) { msg = `<div class="alert high" style="display:block;margin:8px 0">Estimation impossible : ${esc(e.message)}</div>`; }
     await todoPanel(box, emps, sites);
     const out = $('#tdsearchres') || box.querySelector('.tdsec'); if (out) out.insertAdjacentHTML('afterbegin', msg);
+    $('#tdforce')?.addEventListener('click', async (ev2) => {
+      const ids2 = ev2.target.dataset.ids.split(',').map(Number);
+      if (!confirm('Estimer le brut à partir de ces nets ? Le résultat sera marqué « à vérifier » : comparez-le avec un bulletin dès que possible.')) return;
+      try { const r2 = await api('POST', '/api/salaires/depuis-net', { employee_ids: ids2, force: true }); toast(`${r2.done.length} brut(s) estimé(s)${r2.skipped.length ? `, ${r2.skipped.length} impossible(s) : ${r2.skipped[0].reason}` : ''}`); } catch (e) { toast(e.message); }
+      todoPanel(box, emps, sites);
+    });
   }));
   box.querySelectorAll('[data-tdconfirm]').forEach((x) => x.addEventListener('click', async () => {
     const ids = x.dataset.tdconfirm.split(',').map(Number);

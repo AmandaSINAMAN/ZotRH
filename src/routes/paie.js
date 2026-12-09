@@ -271,7 +271,7 @@ function register(app, ctx) {
         const e = ownEmployee(req, id);
         const net = netOf(e.net_reference);
         if (!(net >= 100 && net <= 20000)) { skipped.push({ employee_id: e.id, reason: 'pas de net lisible dans le suivi' }); continue; }
-        if ((freq.get(net) || 0) >= 3) { skipped.push({ employee_id: e.id, reason: `même net (${net} €) chez ${freq.get(net)} salariés : à vérifier dans le suivi` }); continue; }
+        if ((freq.get(net) || 0) >= 3 && !req.body?.force) { skipped.push({ employee_id: e.id, same_net: true, reason: `même net (${net} €) chez ${freq.get(net)} salariés : à vérifier dans le suivi` }); continue; }
         if (e.contract_type === 'STAGE') { skipped.push({ employee_id: e.id, reason: 'stagiaire : la gratification n\'a pas de cotisations, saisissez-la' }); continue; }
         let lo = net, hi = net * 1.6, brut = null;
         try {
