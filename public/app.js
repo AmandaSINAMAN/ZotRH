@@ -7304,7 +7304,7 @@ async function viewPaie(v) {
       <label>Adresse de l'établissement (bulletin)<input name="address" value="${esc(st.address || '')}" data-allow-empty="1"></label>
       <label>Code APE<input name="ape" value="${esc(st.ape || '')}" data-allow-empty="1" placeholder="8559A"></label>
       <label>Valeur d'un titre-restaurant (€)<input name="tr_value_euros" inputmode="decimal" value="${st.tr_value_euros ?? ''}" data-allow-empty="1" placeholder="ex. 9"></label>
-      <label>Part patronale des titres-restaurant (%)<input type="number" name="tr_employer_pct" min="50" max="60" step="0.1" value="${st.tr_employer_pct ?? ''}" data-allow-empty="1" placeholder="50 à 60"></label>
+      <label>Part patronale des titres-restaurant (%) <small class="muted">vide si vous n'en donnez pas</small><input type="number" name="tr_employer_pct" min="50" max="60" step="0.1" value="${st.tr_employer_pct ?? ''}" data-allow-empty="1" placeholder="50 à 60"></label>
       <label>Indemnité kilométrique (€ par km)<input name="km_rate" inputmode="decimal" value="${st.km_rate ?? ''}" data-allow-empty="1" placeholder="selon le barème fiscal, ex. 0,636"></label>
       <label>Taux accidents du travail (%)<input type="number" step="0.01" name="at_rate" value="${st.at_rate ?? ''}" data-allow-empty="1"></label>
       <label>L'entreprise facture-t-elle de la TVA ?<select name="tva_regime" id="tvareg"><option value="">— À préciser —</option>${[['assujetti', 'Oui, sur toute son activité'], ['non', 'Non (ex. formation exonérée, association) : taxe sur les salaires'], ['partiel', 'En partie : taxe sur les salaires au prorata']].map(([k, l]) => `<option value="${k}" ${st.tva_regime === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>

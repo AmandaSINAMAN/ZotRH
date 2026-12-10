@@ -175,7 +175,11 @@ function register(app, ctx) {
     const num = (k, min, max) => {
       if (b[k] === undefined) return c[k];
       if (b[k] === null || b[k] === '') return null;
-      const n = Number(String(b[k]).replace(',', '.').replace(/\s/g, '')); if (!(n >= min && n <= max)) throw bad(`Valeur invalide : ${k}`); return n;
+      const n = Number(String(b[k]).replace(',', '.').replace('%', '').replace(/\s/g, ''));
+      // Titres-restaurant non utilisés : 0 = pas de réglage (au lieu de bloquer tout le formulaire)
+      if (k === 'tr_employer_pct' && n === 0) return null;
+      if (!(n >= min && n <= max)) throw bad(`${SETTING_LABELS[k] || k} : la valeur doit être comprise entre ${String(min).replace('.', ',')} et ${String(max).replace('.', ',')}.`);
+      return n;
     };
     if (b.lodeom_bareme !== undefined && b.lodeom_bareme && !['compétitivité', 'compétitivité renforcée', 'innovation et croissance'].includes(b.lodeom_bareme)) throw bad('Barème LODEOM inconnu');
     const mut = b.mutuelle_euros !== undefined ? (b.mutuelle_euros === '' || b.mutuelle_euros === null ? null : Math.round(Number(b.mutuelle_euros) * 100)) : c.mutuelle_cents;
@@ -321,6 +325,10 @@ function register(app, ctx) {
       res.json(out);
     } catch (err) { next(err); }
   });
+
+  const SETTING_LABELS = { at_rate: 'Taux accidents du travail', mutuelle_employer_pct: "Part de l'employeur dans la mutuelle", prev_employer_pct: 'Prévoyance tranche 1 : employeur',
+    prev_employee_pct: 'Prévoyance tranche 1 : salarié', prev_employer_pct_t2: 'Prévoyance tranche 2 : employeur', prev_employee_pct_t2: 'Prévoyance tranche 2 : salarié',
+    tr_employer_pct: 'Part patronale des titres-restaurant (laissez vide si vous n\'en donnez pas)', km_rate: 'Indemnité kilométrique' };
 
   /** Salarié à payer sur le mois : entré avant la fin du mois, pas sorti avant son début, ni administrateur hors effectif.
    *  Une fiche archivée sans date de sortie n'est plus proposée (sortie probablement non saisie). */
