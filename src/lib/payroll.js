@@ -245,7 +245,10 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   const t1 = Math.min(brut, pmss), t2 = Math.max(0, brut - pmss);
   const rate = (k, k2) => [Number(company[k] || 0), Number(company[k2] ?? company[k] ?? 0)];
   const [pe1, pe2] = rate('prev_employer_pct', 'prev_employer_pct_t2'), [ps1, ps2] = rate('prev_employee_pct', 'prev_employee_pct_t2');
-  const prevE = r2((t1 * pe1 + t2 * pe2) / 100), prevS = r2((t1 * ps1 + t2 * ps2) / 100);
+  // Montant fixe (€ par mois) quand l'entreprise l'a renseigné, sinon pourcentage des tranches
+  const fixedE = company.prev_employer_cents != null && company.prev_employer_cents !== '' ? Number(company.prev_employer_cents) / 100 : null;
+  const fixedS = company.prev_employee_cents != null && company.prev_employee_cents !== '' ? Number(company.prev_employee_cents) / 100 : null;
+  const prevE = fixedE != null ? r2(fixedE) : r2((t1 * pe1 + t2 * pe2) / 100), prevS = fixedS != null ? r2(fixedS) : r2((t1 * ps1 + t2 * ps2) / 100);
   const prevCadre = employee.cadre ? v('salarié . cotisations . prévoyances . employeur . cadres') : 0;
   if (prevE || prevS || prevCadre) {
     const lastHealth = lines.reduce((k, l, i) => (l.group === 'Santé' ? i : k), -1);

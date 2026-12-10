@@ -27,6 +27,15 @@ test('simulateur : brut → net et coût, net → brut, minimum apprenti ; indic
   const vn = (await call('POST', '/api/simulateur', { mode: 'net', amount: String(v.net_before_pas), prime: '100', aen: '300', retenue_net: '200', contract_type: 'CDI' })).data;
   assert.ok(Math.abs(vn.base - 2500) < 1, `salaire de base retrouvé ${vn.base}`);
   assert.equal((await call('POST', '/api/simulateur', { mode: 'brut', amount: '2000', pas_rate: '90' })).status, 400);
+  // Réglages affichés et prévoyance en montant fixe
+  let reg = (await call('GET', '/api/simulateur/reglages')).data;
+  assert.ok(reg.find((x) => x.key === 'prevoyance' && !x.ok));
+  await call('PUT', '/api/paie/settings', { prev_employee_euros: '30,60', prev_employer_euros: '30,60', mutuelle_euros: '55.54', mutuelle_employer_pct: '50' });
+  reg = (await call('GET', '/api/simulateur/reglages')).data;
+  assert.match(reg.find((x) => x.key === 'prevoyance').value, /30,60/); assert.match(reg.find((x) => x.key === 'mutuelle').value, /salarié 27,77 €, employeur 27,77 €/);
+  const fx = (await call('POST', '/api/simulateur', { mode: 'brut', amount: '2000', contract_type: 'CDI' })).data;
+  const pv = fx.lines.find((l) => /Prévoyance/.test(l.label));
+  assert.equal(pv.employee, 30.6); assert.equal(pv.employer, 30.6);
   // Indicateurs
   await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', birth_date: '1990-05-01' });
   const i = (await call('GET', '/api/indicateurs')).data;

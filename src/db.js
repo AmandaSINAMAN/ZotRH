@@ -695,6 +695,8 @@ function migrate(db) {
   add('companies', 'prev_employee_pct', 'REAL NOT NULL DEFAULT 0');
   add('companies', 'prev_employer_pct_t2', 'REAL');
   add('companies', 'prev_employee_pct_t2', 'REAL');
+  add('companies', 'prev_employee_cents', 'INTEGER'); // prévoyance en montant fixe (€ par mois), à la place du pourcentage
+  add('companies', 'prev_employer_cents', 'INTEGER');
   add('companies', 'payroll_live', 'INTEGER NOT NULL DEFAULT 0'); // 0 = paie à blanc (en parallèle), 1 = ZotRH produit la paie
   add('employees', 'base_salary_cents', 'INTEGER');
   add('employees', 'cadre', 'INTEGER NOT NULL DEFAULT 0');

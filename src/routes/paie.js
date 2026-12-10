@@ -193,6 +193,9 @@ function register(app, ctx) {
     b.payroll_live === undefined ? c.payroll_live : (b.payroll_live ? 1 : 0), c.id);
     const trv = b.tr_value_euros !== undefined ? (b.tr_value_euros === '' || b.tr_value_euros === null ? null : Math.round(Number(String(b.tr_value_euros).replace(',', '.')) * 100)) : c.tr_value_cents;
     if (trv != null && !(trv > 0 && trv <= 5000)) throw bad('Valeur du titre-restaurant invalide');
+    // Prévoyance en montant fixe (€ par mois) : remplace le pourcentage quand elle est renseignée
+    const cents = (k, cur) => { if (b[k] === undefined) return cur; if (b[k] === '' || b[k] === null) return null; const n = Number(String(b[k]).replace(/\s/g, '').replace(',', '.')); if (!(n >= 0 && n <= 5000)) throw bad('Montant de prévoyance invalide'); return Math.round(n * 100); };
+    q.run('UPDATE companies SET prev_employee_cents = ?, prev_employer_cents = ? WHERE id = ?', cents('prev_employee_euros', c.prev_employee_cents), cents('prev_employer_euros', c.prev_employer_cents), c.id);
     q.run('UPDATE companies SET tr_value_cents = ?, tr_employer_pct = ?, km_rate = ? WHERE id = ?', trv, num('tr_employer_pct', 50, 60), num('km_rate', 0, 5), c.id);
     if (b.tva_regime !== undefined) {
       if (b.tva_regime && !['assujetti', 'non', 'partiel'].includes(b.tva_regime)) throw bad('Régime de TVA inconnu');
@@ -204,7 +207,8 @@ function register(app, ctx) {
   const settingsOut = (c) => ({
     address: c.address, ape: c.ape, at_rate: c.at_rate, lodeom_bareme: c.lodeom_bareme, mutuelle_euros: c.mutuelle_cents != null ? c.mutuelle_cents / 100 : null,
     mutuelle_employer_pct: c.mutuelle_employer_pct, prev_employer_pct: c.prev_employer_pct, prev_employee_pct: c.prev_employee_pct,
-    prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
+    prev_employer_pct_t2: c.prev_employer_pct_t2, prev_employee_pct_t2: c.prev_employee_pct_t2,
+    prev_employee_euros: c.prev_employee_cents != null ? c.prev_employee_cents / 100 : null, prev_employer_euros: c.prev_employer_cents != null ? c.prev_employer_cents / 100 : null, payroll_live: Boolean(c.payroll_live), idcc: c.idcc,
     tr_value_euros: c.tr_value_cents != null ? c.tr_value_cents / 100 : null, tr_employer_pct: c.tr_employer_pct, km_rate: c.km_rate,
     tva_regime: c.tva_regime || null, tva_ratio: c.tva_ratio ?? null,
   });
@@ -669,6 +673,22 @@ function register(app, ctx) {
   // Grille légale de l'apprenti (% du SMIC selon l'âge et l'année d'exécution du contrat ; 26 ans et plus : 100 %)
   const APPRENTI = { 1: [27, 43, 53, 100], 2: [39, 51, 61, 100], 3: [55, 67, 78, 100] };
   const apprentiPct = (age, year) => { const row = APPRENTI[Math.min(3, Math.max(1, Number(year) || 1))]; const a = Number(age) || 18; return a < 18 ? row[0] : a <= 20 ? row[1] : a <= 25 ? row[2] : row[3]; };
+  // Réglages de paie qui changent le résultat : affichés avant le calcul, pour comprendre un écart avec un bulletin
+  app.get('/api/simulateur/reglages', auth, role('admin'), (req, res) => {
+    const c = company(req.user.company_id);
+    const eur = (cents) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
+    const mut = c.mutuelle_cents != null && c.mutuelle_cents > 0;
+    const mutEmp = mut ? Math.round(c.mutuelle_cents * (c.mutuelle_employer_pct ?? 50) / 100) / 100 : 0; // en euros
+    const prevFixed = c.prev_employee_cents != null || c.prev_employer_cents != null;
+    const prevPct = Number(c.prev_employee_pct || 0) > 0 || Number(c.prev_employer_pct || 0) > 0;
+    res.json([
+      { key: 'lodeom', label: 'Exonération LODEOM (Outre-mer)', ok: Boolean(c.lodeom_bareme), value: c.lodeom_bareme ? `barème ${c.lodeom_bareme}` : 'non choisie : réduction générale appliquée à la place', hint: 'Figure sur le bulletin : « Exonérations, écrêtements et allégements ».' },
+      { key: 'at', label: 'Taux accidents du travail', ok: c.at_rate != null, value: c.at_rate != null ? `${String(c.at_rate).replace('.', ',')} %` : 'non renseigné : taux moyen utilisé', hint: 'Ligne « Accidents du travail » du bulletin (ex. 1,25 %).' },
+      { key: 'mutuelle', label: 'Mutuelle', ok: mut, value: mut ? `salarié ${eur(c.mutuelle_cents - mutEmp * 100)}, employeur ${eur(mutEmp * 100)}` : 'non renseignée', hint: 'Ligne « Complémentaire santé » du bulletin.' },
+      { key: 'prevoyance', label: 'Prévoyance', ok: prevFixed || prevPct, value: prevFixed ? `salarié ${eur(c.prev_employee_cents || 0)}, employeur ${eur(c.prev_employer_cents || 0)}` : prevPct ? `salarié ${String(c.prev_employee_pct).replace('.', ',')} %, employeur ${String(c.prev_employer_pct).replace('.', ',')} %` : 'non renseignée', hint: 'Ligne « Complémentaire incapacité-invalidité-décès » du bulletin.' },
+    ]);
+  });
+
   app.post('/api/simulateur', auth, role('admin'), async (req, res, next) => {
     try {
       const b = req.body || {}, c = company(req.user.company_id);
@@ -708,7 +728,7 @@ function register(app, ctx) {
         net_before_pas: Math.round((t.net_before_tax - (t.aen_deduction || 0) - (t.advance || 0)) * 100) / 100, employee_contrib: t.employee, employer_contrib: t.employer, employer_cost: t.employer_cost,
         // Coût réellement décaissé, comme le « coût global » des bulletins : sans l'avantage déjà fourni en nature ni la participation payée par le salarié
         employer_cash_cost: Math.round((t.employer_cost - (t.aen_deduction || 0) - (t.advance || 0)) * 100) / 100,
-        reductions: Math.round(((t.exonerations || 0) + (t.lodeom || 0)) * 100) / 100,
+        reductions: Math.round((t.exonerations || 0) * 100) / 100, // la LODEOM est déjà comprise dans les exonérations employeur
         annual: { brut: annual(slip.brut), employer_cost: annual(t.employer_cost), net_before_tax: annual(t.net_before_tax) },
         cdd_end: contract === 'CDD' ? { precarite_pct: 10, note: "En fin de CDD : indemnité de précarité de 10 % du brut total (sauf exceptions) et indemnité de congés payés de 10 %, si les congés n'ont pas été pris." } : null,
         apprentice: contract === 'APPRENTISSAGE' ? { pct, min_brut: Math.round(smicMonth * pct) / 100, note: 'Minimum légal ; la convention collective peut prévoir plus.' } : null,

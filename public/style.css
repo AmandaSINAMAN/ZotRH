@@ -1882,3 +1882,6 @@ small.addr a { margin-left: 4px; }
 .pp-line:first-child { border-top: 0; }
 .pp-line .pp-rec { white-space: nowrap; gap: 6px; margin-bottom: 10px; }
 @media (max-width: 720px) { .pp-line { grid-template-columns: 1fr 1fr; } .pp-line > label:first-child { grid-column: 1 / -1; } }
+/* Simulateur : lecture ligne par ligne */
+.sim-l strong { white-space: nowrap; }
+.sim-total { font-weight: 600; background: var(--low, rgba(0,0,0,.03)); padding-left: 8px; padding-right: 8px; border-radius: 6px; }
