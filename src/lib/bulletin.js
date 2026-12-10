@@ -116,10 +116,6 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
     y -= big ? 22 : 14;
   };
   box('Montant net social', slip.totals.net_social);
-  box('NET À PAYER AVANT IMPÔT SUR LE REVENU', slip.totals.net_before_tax, true);
-  T(`Impôt sur le revenu prélevé à la source - base ${fmt(slip.totals.pas_base)} €, taux ${fmt(slip.totals.pas_rate)} %${slip.totals.pas_neutral ? ' (taux non personnalisé)' : ''}`, cols.label, y);
-  R(fmt(slip.totals.pas), cols.pat, y); y -= 12;
-  T(`Net imposable : ${fmt(slip.totals.net_taxable)} €`, cols.label, y, { color: grey }); y -= 14;
   const detail = slip.totals.expense_lines || [];
   const otherExpenses = Math.round((slip.totals.expenses - detail.reduce((a, l) => a + l.amount, 0)) * 100) / 100;
   for (const l of detail) { T(l.label, cols.label, y); R(fmt(l.amount), cols.pat, y); y -= 12; }
@@ -134,6 +130,12 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
   for (const l of netLines) { T(l.label, cols.label, y); R(`-${fmt(l.amount)}`, cols.pat, y); y -= 12; }
   const acompte = Math.round(((slip.totals.advance || 0) - netLines.reduce((a, l) => a + l.amount, 0)) * 100) / 100;
   if (acompte > 0.004) { T('Acompte déjà versé', cols.label, y); R(`-${fmt(acompte)}`, cols.pat, y); y -= 12; }
+  // Net à payer avant impôt : ce qui revient au salarié, avantage en nature et retenues déjà déduits (comme sur un bulletin classique)
+  y -= 4;
+  box('NET À PAYER AVANT IMPÔT SUR LE REVENU', slip.totals.net_to_pay ?? Math.round((slip.totals.net_paid + slip.totals.pas) * 100) / 100, true);
+  T(`Impôt sur le revenu prélevé à la source - base ${fmt(slip.totals.pas_base)} €, taux ${fmt(slip.totals.pas_rate)} %${slip.totals.pas_neutral ? ' (taux non personnalisé)' : ''}`, cols.label, y);
+  R(fmt(slip.totals.pas), cols.pat, y); y -= 12;
+  T(`Net imposable : ${fmt(slip.totals.net_taxable)} €`, cols.label, y, { color: grey }); y -= 14;
   box(`NET PAYÉ (virement le ${lastDay}/${String(m0).padStart(2, '0')}/${y0})`, slip.totals.net_paid, true);
   y -= 2;
   if (st.show_cost) T(`Coût total employeur : ${fmt(slip.totals.employer_cost)} €`, cols.label, y, { color: grey });

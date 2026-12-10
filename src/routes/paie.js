@@ -494,8 +494,9 @@ function register(app, ctx) {
         rows.push({
           page: i + 1, employee_id: e?.id ?? null, name: e ? `${e.first_name} ${String(e.last_name).toUpperCase()}` : null,
           actual: { brut, net_before_tax: net, net_taxable: num(/Net\s+Imposable\s*:?\s+(-?[\d\s]+[.,]\d{2})/i, text) },
-          zotrh: z ? { brut: z.brut, net_before_tax: z.totals.net_before_tax, net_taxable: z.totals.net_taxable } : null,
-          diff: z && net != null ? r2(z.totals.net_before_tax - net) : null,
+          // « Net à payer avant impôt » : avantage en nature et retenues déjà déduits, comme sur le bulletin comparé
+          zotrh: z ? { brut: z.brut, net_before_tax: r2(z.totals.net_paid + z.totals.pas), net_taxable: z.totals.net_taxable } : null,
+          diff: z && net != null ? r2(z.totals.net_paid + z.totals.pas - net) : null,
         });
       }
       const compared = rows.filter((r) => r.diff != null);

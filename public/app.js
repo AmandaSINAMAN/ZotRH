@@ -5266,9 +5266,10 @@ async function viewSimulateur(v) {
         ${r.aen ? line('Avantage en nature', r.aen) : ''}
         ${line('Salaire brut', r.brut, { total: true })}
         ${line('Cotisations du salarié', r.employee_contrib, { minus: true, note: 'retraite, CSG/CRDS, mutuelle, prévoyance' })}
-        ${line('Net avant impôt', r.net_before_tax, { total: true })}
-        ${r.retenue_net ? line('Participation du salarié', r.retenue_net, { minus: true }) : ''}
+        ${r.aen || r.retenue_net ? line('Montant net social', r.net_before_tax, { note: 'avant de retirer la voiture et la participation' }) : ''}
         ${r.aen ? line('Avantage en nature (déjà fourni, donc retiré du net)', r.aen, { minus: true }) : ''}
+        ${r.retenue_net ? line('Participation du salarié', r.retenue_net, { minus: true }) : ''}
+        ${line('Net à payer avant impôt', r.net_before_pas, { total: true })}
         ${line(`Impôt à la source${r.pas_rate ? ` (${String(r.pas_rate).replace('.', ',')} %)` : ' (aucun taux indiqué)'}`, r.pas, { minus: true, note: `calculé sur le net imposable : ${eur(r.net_taxable)}` })}
         ${line('Net à payer', r.net_paid, { total: true })}
         <h3 style="margin-top:16px">Côté entreprise</h3>
@@ -7272,12 +7273,12 @@ async function viewPaie(v) {
           ${(r.warnings || []).map((w) => `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} ${esc(w)}</small>`).join('')}
           ${r.totals ? `<span class="slipbtns"><button class="ghost small" data-pd="${r.employee_id}">Détail</button><button class="ghost small" data-pp="${r.employee_id}">PDF</button></span>` : ''}</td>
         <td>${CONTRACTS[r.contract_type]}</td>
-        ${r.totals ? `<td class="num">${euros(r.brut * 100)}</td><td class="num">${euros(r.totals.employee * 100)}</td><td class="num"><strong>${euros(r.totals.net_before_tax * 100)}</strong></td>
+        ${r.totals ? `<td class="num">${euros(r.brut * 100)}</td><td class="num">${euros(r.totals.employee * 100)}</td><td class="num"><strong>${euros((r.totals.net_paid + r.totals.pas) * 100)}</strong></td>
           <td class="num">${euros(r.totals.pas * 100)}<small class="muted" style="display:block">${num(r.totals.pas_rate)} %${r.totals.pas_neutral ? ' neutre' : ''}</small></td><td class="num">${euros(r.totals.net_paid * 100)}</td><td class="num">${euros(r.totals.employer_cost * 100)}</td>`
     : '<td colspan="6" class="muted">Non calculé</td>'}
         <td>${{ draft: '<span class="pill warn">brouillon</span>', validated: '<span class="pill ok">validé</span>', todo: '<span class="pill">à calculer</span>' }[r.status]}</td>
 </tr>`).join('')}</tbody>
-      ${done.length ? `<tfoot><tr><th colspan="3">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
+      ${done.length ? `<tfoot><tr><th colspan="3">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros((sum('net_paid') + sum('pas')) * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
     </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
     <div id="pdet"></div>
     <div class="card"><h2>Documents pour le comptable</h2>
@@ -7536,7 +7537,10 @@ function paieDetail(v, period, r) {
       <tr><th>Salaire brut</th><th class="num">${euros(r.brut * 100)}</th><th></th></tr>
       ${r.lines.map((l) => `<tr><td>${esc(l.label)}<small class="muted" style="display:block">${esc(l.group)}</small></td><td class="num">${l.employee ? euros(l.employee * 100) : ''}</td><td class="num">${l.employer ? euros(l.employer * 100) : ''}</td></tr>`).join('')}
       <tr><th>Total cotisations</th><th class="num">${euros(r.totals.employee * 100)}</th><th class="num">${euros(r.totals.employer * 100)}</th></tr>
-      <tr><th>Net à payer avant impôt</th><th class="num">${euros(r.totals.net_before_tax * 100)}</th><th></th></tr>
+      <tr><td>Montant net social</td><td class="num">${euros(r.totals.net_before_tax * 100)}</td><td></td></tr>
+      ${r.totals.aen_deduction ? `<tr><td>Avantage en nature (déjà fourni)</td><td class="num">-${euros(r.totals.aen_deduction * 100)}</td><td></td></tr>` : ''}
+      ${r.totals.advance ? `<tr><td>Retenues sur le net (participation, acompte…)</td><td class="num">-${euros(r.totals.advance * 100)}</td><td></td></tr>` : ''}
+      <tr><th>Net à payer avant impôt</th><th class="num">${euros((r.totals.net_paid + r.totals.pas) * 100)}</th><th></th></tr>
       <tr><td>Net imposable</td><td class="num">${euros(r.totals.net_taxable * 100)}</td><td></td></tr>
       <tr><th>Net payé</th><th class="num">${euros(r.totals.net_paid * 100)}</th><th></th></tr></tbody></table></div></div>`;
   box.scrollIntoView({ behavior: 'smooth' });

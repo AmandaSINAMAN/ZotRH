@@ -322,7 +322,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, conges: cpInfo, km_amount: kmAmount, aen_deduction: aenTotal, advance, advance_lines: netLines, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, conges: cpInfo, km_amount: kmAmount, aen_deduction: aenTotal, advance, advance_lines: netLines, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_to_pay: r2(netPaid + pas), net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },
