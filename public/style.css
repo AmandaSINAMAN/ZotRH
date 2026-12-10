@@ -1857,3 +1857,23 @@ small.addr a { margin-left: 4px; }
 .tdsec .slipbtns { display: flex; flex-wrap: wrap; gap: 6px; max-width: 280px; }
 .vcd { border-top: 1px solid var(--line, #e7e1d8); padding: 8px 0; }
 .vcd > summary { cursor: pointer; }
+/* Mes tâches */
+.tk-add > input[name=title] { width: 100%; font-size: 1rem; }
+.tk-addopts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+.tk-addopts select, .tk-addopts input { flex: 1 1 150px; min-width: 0; }
+.tk-addopts button { flex: 0 0 auto; }
+.tk-more { margin-top: 8px; } .tk-more textarea, .tk-edit textarea { width: 100%; margin-top: 6px; }
+.tk-tools { margin: 12px 0; } .tk-tools input { width: 100%; max-width: 420px; }
+.tk-group h2 { font-size: 1rem; margin: 0 0 6px; } .tk-group summary { cursor: pointer; }
+.tk-list { list-style: none; margin: 0; padding: 0; }
+.tk-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line, #eee); }
+.tk-row:first-child { border-top: 0; }
+.tk-check { width: 20px; height: 20px; margin-top: 2px; flex: 0 0 auto; cursor: pointer; }
+.tk-body { flex: 1; min-width: 0; }
+.tk-title { font-weight: 600; overflow-wrap: anywhere; }
+.tk-note { color: var(--muted); font-size: .88rem; white-space: pre-wrap; margin-top: 2px; overflow-wrap: anywhere; }
+.tk-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; align-items: center; }
+.tk-done .tk-title { text-decoration: line-through; color: var(--muted); font-weight: 400; }
+.tk-star { background: none; border: 0; padding: 2px 4px; font-size: 1.15rem; line-height: 1; color: var(--muted); opacity: .45; cursor: pointer; }
+.tk-star.on { color: var(--warn); opacity: 1; }
+.tk-edit { flex: 1; display: flex; flex-direction: column; gap: 6px; } .tk-edit .row { gap: 8px; }

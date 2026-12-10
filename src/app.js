@@ -73,6 +73,7 @@ const apprendre = require('./routes/apprendre');
 const indicateurs = require('./routes/indicateurs');
 const bienetre = require('./routes/bienetre');
 const impact = require('./routes/impact');
+const taches = require('./routes/taches');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -2542,6 +2543,7 @@ function createApp(db, opts = {}) {
   indicateurs.register(app, { q, auth, role, clock });
   bienetre.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   impact.register(app, { q, auth, role, clock });
+  const tch = taches.register(app, { q, db, auth, role, bad, HttpError, clock, encrypt, decrypt, ownEmployee });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { q, role, bad, audit, auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });
@@ -2558,6 +2560,8 @@ function createApp(db, opts = {}) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
     const alerts = [];
     const push = (level, title, detail, employee_id) => alerts.push({ level, title, detail, employee_id });
+    const myDue = tch.dueCount(c.id, req.user.id); // liste personnelle : seulement les tâches du compte connecté, sans leur contenu
+    if (myDue) push('medium', `Mes tâches : ${myDue} à faire aujourd'hui ou en retard`, 'Pilotage › Mes tâches');
     if (c.cyclone_level !== 'none') push('high', `Alerte cyclonique : ${c.cyclone_level}`, 'Organisation du travail à adapter ; badgeage suspendu en alerte rouge.');
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0', c.id);
     const sites = q.all('SELECT id FROM sites WHERE company_id = ?', c.id);

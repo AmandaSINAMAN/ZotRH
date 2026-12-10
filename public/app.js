@@ -149,6 +149,7 @@ const ROUTES = {
   '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { group: 'Pilotage', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
+  '#/taches': { group: 'Pilotage', label: 'Mes tâches', section: 'RH', roles: ['admin', 'manager'], view: viewTaches, badge: 'nb-taches' },
   '#/impact': { group: 'Pilotage', label: 'Impact', section: 'RH', roles: ['admin'], view: viewImpact },
   '#/meteo': { group: 'Pilotage', label: "Météo de l'équipe", section: 'RH', roles: ['admin'], view: viewMeteoRh },
   '#/contacts': { group: 'Pilotage', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
@@ -247,6 +248,7 @@ async function router() {
   shellChrome(hash);
   if (NAV_ROLE !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
+    api('GET', '/api/taches/count').then((c) => setBadge('nb-taches', c.due)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
   }
   startRestWatcher();
@@ -437,6 +439,7 @@ const ICON_PATHS = {
   '#/conges': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M9 15l2 2 4-4"/>',
   '#/coffre': '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   '#/bien-etre': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  '#/taches': '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8l1.5 1.5L12 7M8 14l1.5 1.5L12 13M14 8.5h3M14 14.5h3"/>',
   '#/impact': '<path d="M12 21c-4-3-7-6.5-7-10.5A7 7 0 0 1 12 3a7 7 0 0 1 7 7.5c0 4-3 7.5-7 10.5z"/><path d="M12 7v8M9 10l3-3 3 3"/>',
   '#/meteo': '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   '#/mutuelle': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
@@ -5051,7 +5054,7 @@ async function bulkImportPanel(box, onDone, opt = {}) {
 /** Écran à ouvrir pour traiter une alerte du tableau de bord. */
 function alertHref(a) {
   const t = `${a.title} ${a.detail || ''}`;
-  const rules = [[/^Obligation|SST|sauveteur|Effectif officiel/i, '#/obligations'], [/mutuelle/i, '#/mutuelle-rh'], [/note\(s\) de frais/i, '#/frais'], [/arr[eê]t/i, '#/arrets'],
+  const rules = [[/^Mes tâches/, '#/taches'], [/^Obligation|SST|sauveteur|Effectif officiel/i, '#/obligations'], [/mutuelle/i, '#/mutuelle-rh'], [/note\(s\) de frais/i, '#/frais'], [/arr[eê]t/i, '#/arrets'],
     [/annonce/i, '#/annonces'], [/signature|accus[ée] de r[ée]ception|bulletin [ée]lectronique/i, '#/coffre'], [/demande\(s\) de cong/i, '#/conges'], [/pointage|badgeage|retard|d[ée]passement/i, '#/temps-salaries'],
     [/heures sup|contingent|seuil annuel|converties en repos/i, '#/temps-salaries'], [/mat[ée]riel/i, '#/materiel'], [/site/i, '#/parametres'], [/IBAN/i, '#/salaries'],
     [/visite m[ée]dicale|CDD|fin de contrat|p[ée]riode d.essai|entretien/i, '#/suivi'], [/cyclon/i, '#/planning']];
@@ -8067,6 +8070,93 @@ async function viewMeteoRh(v) {
     try { await api('PUT', '/api/bienetre/referent', Object.fromEntries(new FormData(ev.target))); toast('Enregistré'); } catch (e) { toast(e.message); }
   });
 }
+// Pilotage › Mes tâches : liste personnelle (à faire, réflexions, rappels), visible du seul compte connecté
+const TK_KIND = { todo: 'À faire', idee: 'Réflexion', rappel: 'Rappel' };
+let TK_SEARCH = '';
+async function viewTaches(v) {
+  const [d, emps] = await Promise.all([api('GET', '/api/taches'), api('GET', '/api/employees').catch(() => [])]);
+  const today = d.today, tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
+  const people = emps.filter((e) => !e.hors_effectif).sort((a, b) => `${a.last_name} ${a.first_name}`.localeCompare(`${b.last_name} ${b.first_name}`, 'fr'));
+  const empOpts = (sel) => `<option value="">Aucun salarié</option>${people.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.first_name)} ${esc(e.last_name)}${e.active === 0 ? ' (sorti)' : ''}</option>`).join('')}`;
+  const s = TK_SEARCH.trim().toLowerCase();
+  const items = d.items.filter((t) => !s || `${t.title} ${t.note} ${t.employee || ''}`.toLowerCase().includes(s));
+  const open = items.filter((t) => !t.done_at), done = items.filter((t) => t.done_at);
+  const groups = [
+    ['En retard', open.filter((t) => t.kind !== 'idee' && t.due_date && t.due_date < today), 'bad'],
+    ["Aujourd'hui", open.filter((t) => t.kind !== 'idee' && t.due_date === today), 'warn'],
+    ['À venir', open.filter((t) => t.kind !== 'idee' && t.due_date && t.due_date > today), ''],
+    ['Sans date', open.filter((t) => t.kind !== 'idee' && !t.due_date), ''],
+    ['Réflexions', open.filter((t) => t.kind === 'idee'), ''],
+  ];
+  const when = (t) => (!t.due_date ? '' : t.due_date === today ? "aujourd'hui" : t.due_date === tomorrow ? 'demain' : fr(t.due_date));
+  const row = (t) => `<li class="tk-row${t.done_at ? ' tk-done' : ''}" data-tk="${t.id}">
+      <input type="checkbox" class="tk-check" data-tkdone="${t.id}" ${t.done_at ? 'checked' : ''} aria-label="${t.done_at ? 'Remettre à faire' : 'Marquer comme fait'}">
+      <div class="tk-body">
+        <div class="tk-title">${esc(t.title)}</div>
+        ${t.note ? `<div class="tk-note">${esc(t.note)}</div>` : ''}
+        <div class="tk-meta">${t.kind !== 'todo' ? `<span class="pill info">${TK_KIND[t.kind]}</span>` : ''}${t.due_date ? `<span class="pill ${!t.done_at && t.kind !== 'idee' && t.due_date < today ? 'bad' : !t.done_at && t.due_date === today ? 'warn' : ''}">${when(t)}</span>` : ''}${t.employee ? `<span class="pill">${esc(t.employee)}</span>` : ''}${t.done_at ? `<span class="muted small">fait le ${fr(t.done_at.slice(0, 10))}</span>` : ''}</div>
+      </div>
+      <button type="button" class="tk-star${t.starred ? ' on' : ''}" data-tkstar="${t.id}" title="${t.starred ? 'Retirer des importantes' : 'Marquer comme importante'}" aria-pressed="${t.starred}">★</button>
+      <button type="button" class="ghost small" data-tkedit="${t.id}">Modifier</button>
+    </li>`;
+  v.innerHTML = `<h1>Mes tâches</h1>
+    <p class="muted">Vos choses à faire, vos réflexions et vos rappels, au même endroit. Cette liste est personnelle : personne d'autre ne la voit, pas même un autre administrateur, et son contenu est chiffré.</p>
+    <div class="card"><form id="tkadd" class="tk-add">
+      <input name="title" maxlength="300" placeholder="Nouvelle tâche ou réflexion…" autocomplete="off" required>
+      <div class="tk-addopts">
+        <select name="kind" aria-label="Type">${Object.entries(TK_KIND).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+        <input type="date" name="due_date" aria-label="Échéance">
+        <select name="employee_id" aria-label="Salarié concerné">${empOpts(null)}</select>
+        <button>Ajouter</button>
+      </div>
+      <details class="tk-more"><summary class="small muted">Ajouter une note détaillée</summary><textarea name="note" rows="3" maxlength="5000" placeholder="Détails, pistes, personnes à contacter..."></textarea></details>
+    </form></div>
+    <div class="tk-tools"><input id="tksearch" type="search" placeholder="Rechercher dans mes tâches" value="${esc(TK_SEARCH)}"></div>
+    ${groups.filter(([, l]) => l.length).map(([label, l, tone]) => `<div class="card tk-group"><h2 class="${tone ? `${tone}-t` : ''}">${label} <span class="muted small">${l.length}</span></h2><ul class="tk-list">${l.map(row).join('')}</ul></div>`).join('')
+      || `<div class="card"><p class="muted">${s ? 'Aucune tâche ne correspond à cette recherche.' : 'Rien pour le moment. Notez ici ce que vous avez en tête : une relance, une idée pour l\'équipe, un document à demander.'}</p></div>`}
+    ${done.length ? `<details class="card tk-group"><summary><strong>Terminées</strong> <span class="muted small">${done.length}</span></summary><ul class="tk-list">${done.map(row).join('')}</ul></details>` : ''}`;
+  const refresh = async () => { await viewTaches(v); api('GET', '/api/taches/count').then((c) => setBadge('nb-taches', c.due)).catch(() => {}); };
+  const form = $('#tkadd');
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try { await api('POST', '/api/taches', { ...f, employee_id: f.employee_id ? Number(f.employee_id) : null }); TK_SEARCH = ''; await refresh(); $('#tkadd input[name=title]')?.focus(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#tksearch').addEventListener('input', (ev) => { TK_SEARCH = ev.target.value; const pos = ev.target.selectionStart; viewTaches(v).then(() => { const i = $('#tksearch'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }); });
+  const find = (id) => d.items.find((t) => t.id === Number(id));
+  v.querySelectorAll('[data-tkdone]').forEach((b) => b.addEventListener('change', async () => {
+    try { await api('PUT', `/api/taches/${b.dataset.tkdone}`, { done: b.checked }); await refresh(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  v.querySelectorAll('[data-tkstar]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('PUT', `/api/taches/${b.dataset.tkstar}`, { starred: !find(b.dataset.tkstar).starred }); await refresh(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  v.querySelectorAll('[data-tkedit]').forEach((b) => b.addEventListener('click', () => {
+    const t = find(b.dataset.tkedit), li = b.closest('.tk-row');
+    li.innerHTML = `<form class="tk-edit">
+      <input name="title" maxlength="300" value="${esc(t.title)}" required>
+      <textarea name="note" rows="3" maxlength="5000" placeholder="Note (facultative)">${esc(t.note)}</textarea>
+      <div class="tk-addopts">
+        <select name="kind">${Object.entries(TK_KIND).map(([k, l]) => `<option value="${k}" ${k === t.kind ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <input type="date" name="due_date" value="${t.due_date || ''}">
+        <select name="employee_id">${empOpts(t.employee_id)}</select>
+      </div>
+      <div class="row"><button>Enregistrer</button><button type="button" class="ghost" data-x>Annuler</button><button type="button" class="ghost danger-t" data-del>Supprimer</button></div>
+    </form>`;
+    const ef = li.querySelector('form');
+    ef.title.focus();
+    ef.querySelector('[data-x]').onclick = () => viewTaches(v);
+    ef.querySelector('[data-del]').onclick = async () => {
+      if (!confirm('Supprimer définitivement cette tâche ?')) return;
+      try { await api('DELETE', `/api/taches/${t.id}`); await refresh(); } catch (e) { toast(e.message, 'err'); }
+    };
+    ef.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const f = Object.fromEntries(new FormData(ef));
+      try { await api('PUT', `/api/taches/${t.id}`, { ...f, employee_id: f.employee_id ? Number(f.employee_id) : null }); await refresh(); } catch (e) { toast(e.message, 'err'); }
+    });
+  }));
+}
+
 // Pilotage › Impact : 3 familles d'indicateurs mesurées dans l'appli, avec leur méthode de calcul
 async function viewImpact(v) {
   const [d, ind] = await Promise.all([api('GET', '/api/impact'), api('GET', '/api/indicateurs').catch(() => null)]);
@@ -8161,7 +8251,7 @@ const GUIDE = {
       ['Paie', [['#/variables', 'Absences et variables', 'Validation des absences, arrêts de travail, primes et variables du mois.'], ['#/paie', 'Bulletins de paie', 'Calcul, livre de paie, cotisations, DSN, écritures comptables.'], ['#/virements', 'Virements', 'Fichier de virement des salaires.'], ['#/frais', 'Notes de frais', 'Validation et remboursement.']]],
       ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/documents-entreprise', "Documents de l'entreprise", 'DUERP, règlement intérieur, PV du CSE, DSN, URSSAF : rangés par dossier, avec un accès réglé dossier par dossier.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
       ['Recruter et former', [['#/recrutement', 'Recrutement', 'Offres, candidatures, page carrières.'], ['#/formation', 'Plan de formation', 'Actions, participants, heures, financements.'], ['#/entretiens', 'Entretiens individuels', 'Entretiens annuels, professionnels, de suivi et de fin de période : planifiés, préparés, signés.'], ['#/simulateur', 'Simulateur d\'embauche', 'Coût d\'un recrutement, aides et allègements.']]],
-      ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
+      ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/taches', 'Mes tâches', 'Votre liste personnelle : à faire, réflexions, rappels.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
       ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signature intégrée à ZotRH, sans abonnement à un service extérieur, avec une preuve pour chaque document.'], ['#/protection', 'Protection des données', 'Les mesures qui protègent les données des salariés et de l\'entreprise.'], ['#/banque', 'Paiement des salaires via Bridge', 'Ce qu\'est Bridge, pourquoi nous l\'avons choisi, et ce qui est transmis.'], ['#/securite', 'Mon compte : sécurité et e-mails', 'Appareils connectés, historique des connexions, mot de passe ; chaque salarié choisit l\'adresse et les e-mails qu\'il reçoit.']]],
       ['Paramètres', [['#/parametres', 'Paramètres', 'Société, sites, règles de temps, sécurité, logo.'], ['#/groupe', 'Groupe et gérant', 'Sociétés du groupe, invitation du gérant.'], ['#/rgpd', 'RGPD', 'Registre des traitements, demandes des salariés.']]],
     ],
@@ -8213,6 +8303,7 @@ const CATALOGUE = {
   '#/simulateur': { d: ['Coût d\'une embauche selon le contrat et le salaire', 'Aides et allègements applicables', 'Comparaison de plusieurs hypothèses'], g: ['Vous décidez en connaissant le coût réel', 'Vous n\'oubliez pas une aide', 'Une discussion plus sereine avec le futur salarié'] },
   '#/tableau': { d: ['Ce qui demande votre attention aujourd\'hui', 'Demandes à valider, documents à signer, échéances proches', 'Accès direct à chaque action'], g: ['Vous commencez la journée avec une liste claire', 'Rien ne reste en attente sans le savoir', 'Moins de temps passé à chercher'] },
   '#/indicateurs': { d: ['Effectif, entrées et sorties, absentéisme', 'Masse salariale et répartitions (contrats, âges, sites)', 'Détail nominatif sur chaque chiffre'], g: ['Une vision objective de l\'entreprise', 'Des chiffres prêts pour vos réunions', 'Les tendances visibles avant qu\'elles deviennent des problèmes'] },
+  '#/taches': { d: ['Tâches, réflexions et rappels avec échéance', 'Lien facultatif vers un salarié', 'Rappel au tableau de bord le jour venu'], g: ['Plus besoin d\'une appli de notes à part', 'Liste strictement personnelle et chiffrée', 'Rien ne s\'oublie entre deux journées chargées'] },
   '#/impact': { d: ['Indicateurs social et humain, sociétal et territorial, environnemental', 'Méthode de calcul affichée pour chaque chiffre', 'Export pour vos dossiers et partenaires'], g: ['Vous valorisez ce que l\'entreprise fait déjà', 'Des chiffres sourcés, prêts pour un appel à projets', 'Une démarche RSE sans saisie supplémentaire'] },
   '#/meteo': { d: ['Baromètre bien-être anonyme de l\'équipe, semaine par semaine', 'Résultats affichés seulement à partir de 5 réponses', 'Personne de confiance à désigner'], g: ['Vous sentez le climat de l\'équipe', 'L\'anonymat encourage des réponses sincères', 'Vous agissez avant qu\'une situation se dégrade'] },
   '#/registre': { d: ['Registre unique du personnel tenu automatiquement', 'Mentions obligatoires reprises des fiches', 'Export à présenter en cas de contrôle'], g: ['Une obligation légale tenue sans effort', 'Toujours à jour, à chaque entrée et sortie', 'Prêt en quelques secondes'] },
