@@ -42,7 +42,7 @@ const CATALOG = [
   { code: 'autre', label: 'Autre gain soumis', cat: 'gains', treatment: 'brut', unit: '€', on: true },
   // Avantages en nature
   { code: 'avantage', label: 'Avantage en nature (autre)', cat: 'aen', treatment: 'aen', unit: '€', on: true },
-  { code: 'aen_vehicule', label: 'Avantage en nature : véhicule', cat: 'aen', treatment: 'aen', unit: '€' },
+  { code: 'aen_vehicule', label: 'Avantage en nature : véhicule', cat: 'aen', treatment: 'aen', unit: '€', on: true },
   { code: 'aen_logement', label: 'Avantage en nature : logement', cat: 'aen', treatment: 'aen', unit: '€' },
   { code: 'aen_repas', label: 'Avantage en nature : repas', cat: 'aen', treatment: 'aen', unit: '€' },
   { code: 'aen_ntic', label: 'Avantage en nature : téléphone, ordinateur', cat: 'aen', treatment: 'aen', unit: '€' },
@@ -66,6 +66,7 @@ const CATALOG = [
   { code: 'avance', label: 'Avance sur salaire', cat: 'retenues', treatment: 'retenue_net', unit: '€' },
   { code: 'saisie', label: 'Saisie sur salaire', cat: 'retenues', treatment: 'retenue_net', unit: '€' },
   { code: 'pret', label: 'Remboursement de prêt', cat: 'retenues', treatment: 'retenue_net', unit: '€' },
+  { code: 'participation_aen', label: 'Participation du salarié à un avantage (véhicule, logement…)', cat: 'retenues', treatment: 'retenue_net', unit: '€', on: true },
   { code: 'retenue_absence', label: 'Retenue pour absence (montant)', cat: 'retenues', treatment: 'retenue_brut', unit: '€' },
   { code: 'greve', label: 'Retenue pour grève', cat: 'retenues', treatment: 'retenue_brut', unit: '€' },
   // Informations
@@ -85,6 +86,14 @@ function companyItems(c) {
   return { all, byCode: Object.fromEntries(all.map((x) => [x.code, x])) };
 }
 
+/** Active un élément du catalogue pour l'entreprise (utilisé dès qu'on le saisit) ; renvoie la nouvelle configuration. */
+function enableItem(c, code) {
+  let cfg = {}; try { cfg = JSON.parse(c.pay_items || '{}'); } catch { cfg = {}; }
+  const cur = companyItems(c).all.filter((x) => x.enabled).map((x) => x.code);
+  cfg.enabled = [...new Set([...cur, code])];
+  return JSON.stringify(cfg);
+}
+
 /** Part du temps de travail pour l'abonnement transport : entière à partir d'un mi-temps, au prorata en dessous. */
 const transportProrata = (weekly) => Math.min(1, Number(weekly || 35) / 17.5);
 
@@ -98,4 +107,4 @@ function amountOf(item, value, hourly, weekly) {
   return null;
 }
 
-module.exports = { CATALOG, TREATMENTS, CATEGORIES, companyItems, amountOf, transportProrata };
+module.exports = { enableItem, CATALOG, TREATMENTS, CATEGORIES, companyItems, amountOf, transportProrata };

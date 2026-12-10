@@ -11,6 +11,7 @@ const { renderBulletin, MODELS, styleOf } = require('../lib/bulletin');
 const { extractPages, matchPage } = require('../lib/payslips');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
+const Recurrents = require('../lib/recurrents');
 const CP = require('../lib/conges');
 const LOD = require('../lib/lodeom');
 const TS = require('../lib/taxesalaires');
@@ -67,6 +68,7 @@ function register(app, ctx) {
     // Éléments de paie saisis dans la préparation : chacun avec son traitement (catalogue de l'entreprise)
     const cat = PI.companyItems(c).byCode;
     const items = [];
+    Recurrents.materialize(q, c.id, period, e.id); // éléments « tous les mois » (véhicule, participation…)
     for (const r of q.all('SELECT kind, label, value, comment FROM var_items WHERE employee_id = ? AND period = ? ORDER BY id', e.id, period)) {
       const it = cat[r.kind]; if (!it || it.treatment === 'info') continue;
       items.push({ code: it.code, label: r.label || it.label, treatment: it.treatment, unit: it.unit, value: r.value, rate_pct: it.rate_pct ?? null, unit_value: it.unit_value ?? null });
@@ -320,13 +322,22 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  /** Salarié à payer sur le mois : entré avant la fin du mois, pas sorti avant son début, ni administrateur hors effectif.
+   *  Une fiche archivée sans date de sortie n'est plus proposée (sortie probablement non saisie). */
+  const inPayroll = (e, start, end) => {
+    if (!e.start_date || e.start_date > end || e.hors_effectif) return false;
+    const left = e.exit_date || e.end_date;
+    if (left) return left >= start;
+    return e.active !== 0;
+  };
+
   app.get('/api/paie/:period', auth, role('admin'), (req, res) => {
     const period = checkPeriod(req.params.period);
     const c = company(req.user.company_id);
     const emps = q.all('SELECT * FROM employees WHERE company_id = ? ORDER BY last_name', c.id);
     const slips = q.all('SELECT * FROM payslips WHERE company_id = ? AND period = ?', c.id, period);
     const { start, end } = monthBounds(period);
-    const rows = emps.filter((e) => e.start_date <= end && (!e.end_date || e.end_date >= start)).map((e) => {
+    const rows = emps.filter((e) => slips.some((s) => s.employee_id === e.id && s.status !== 'draft') || inPayroll(e, start, end)).map((e) => {
       const p = slips.find((s) => s.employee_id === e.id);
       if (p) return rowOut(p, e);
       return { employee_id: e.id, name: `${e.first_name} ${String(e.last_name).toUpperCase()}`, matricule: e.matricule, contract_type: e.contract_type, status: 'todo',
@@ -341,7 +352,12 @@ function register(app, ctx) {
       const c = company(req.user.company_id);
       const vars = variablesFor(c.id, period);
       const { start, end } = monthBounds(period);
-      const emps = q.all('SELECT * FROM employees WHERE company_id = ? AND start_date <= ? AND (end_date IS NULL OR end_date >= ?)', c.id, end, start);
+      const all = q.all('SELECT * FROM employees WHERE company_id = ?', c.id);
+      // Sélection facultative : un salarié, quelques-uns ou tous (liste vide ou absente = tous)
+      const only = Array.isArray((req.body || {}).employee_ids) && req.body.employee_ids.length ? new Set(req.body.employee_ids.map(Number)) : null;
+      const emps = all.filter((e) => inPayroll(e, start, end) && (!only || only.has(e.id)));
+      // Brouillons restés pour des personnes parties entre-temps : retirés (un bulletin validé n'est jamais touché)
+      for (const e of all.filter((x) => !inPayroll(x, start, end))) q.run("DELETE FROM payslips WHERE employee_id = ? AND period = ? AND status = 'draft'", e.id, period);
       let n = 0;
       for (const e of emps) {
         const existing = q.get('SELECT * FROM payslips WHERE employee_id = ? AND period = ?', e.id, period);
@@ -403,8 +419,9 @@ function register(app, ctx) {
       const period = checkPeriod(req.params.period);
       const c = company(req.user.company_id);
       if (!c.payroll_live) throw bad('Mode paie à blanc : comparez d\'abord avec vos bulletins actuels, puis passez en production dans les paramètres de paie.');
-      const drafts = q.all("SELECT * FROM payslips WHERE company_id = ? AND period = ? AND status = 'draft'", c.id, period);
-      if (!drafts.length) throw bad('Aucun bulletin à valider');
+      const only = Array.isArray((req.body || {}).employee_ids) && req.body.employee_ids.length ? new Set(req.body.employee_ids.map(Number)) : null;
+      const drafts = q.all("SELECT * FROM payslips WHERE company_id = ? AND period = ? AND status = 'draft'", c.id, period).filter((p) => !only || only.has(p.employee_id));
+      if (!drafts.length) throw bad(only ? 'Aucun bulletin calculé à valider pour les salariés cochés' : 'Aucun bulletin à valider');
       let n = 0;
       for (const p of drafts) {
         const e = q.get('SELECT * FROM employees WHERE id = ?', p.employee_id);

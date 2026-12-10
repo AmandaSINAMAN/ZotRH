@@ -98,7 +98,7 @@ test('catalogue des éléments de paie de l\'entreprise : activer, régler, cré
   let cat = (await call('GET', '/api/payitems')).data.items;
   assert.ok(cat.find((x) => x.code === 'prime_objectifs').enabled);
   assert.ok(!cat.find((x) => x.code === 'treizieme').enabled);
-  assert.equal((await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'treizieme', value: 2000 })).status, 400, 'non activé');
+  assert.equal((await call('POST', '/api/varsuivi/2026-11/items', { employee_id: L.id, kind: 'inexistant', value: 2000 })).status, 400, 'élément inconnu');
   const enabled = [...cat.filter((x) => x.enabled).map((x) => x.code), 'treizieme', 'panier'];
   cat = (await call('PUT', '/api/payitems', { enabled, params: { panier: { unit_value: '7,30' } }, custom: [{ label: 'Prime de jury CCN 1516', treatment: 'brut', unit: '€' }] })).data.items;
   const perso = cat.find((x) => x.custom);

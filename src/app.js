@@ -2521,7 +2521,7 @@ function createApp(db, opts = {}) {
   discussions.register(app, { q, auth, audit, bad, HttpError, clock, push });
   push.register(app, { auth, bad });
   registre.register(app, { q, auth, role, audit, bad, HttpError, clock, ownEmployee });
-  const vs = varsuivi.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
+  const vs = varsuivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath });
   materiel.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument, signHooks });
   profil.register(app, { q, auth, role, audit, bad, HttpError, ownEmployee, checkManager, vaultPath });
   contrats.register(app, { q, auth, role, audit, bad, HttpError, clock, storeDocument, signHooks, authHooks, mutuelleHooks, sendTemplate: mdl.sendTo, mail });

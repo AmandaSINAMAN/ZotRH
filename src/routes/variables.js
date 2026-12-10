@@ -11,6 +11,7 @@ const ExcelJS = require('exceljs');
 const { encryptBuffer, decryptBuffer, sha256, token } = require('../lib/secret');
 const R = require('../lib/reunion');
 const PI = require('../lib/payitems');
+const Recurrents = require('../lib/recurrents');
 
 const KINDS = {
   prime: { label: 'Prime', unit: '€' },
@@ -35,7 +36,8 @@ const isPeriod = (p) => typeof p === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(
 const prevPeriod = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.toISOString().slice(0, 7); };
 
 function register(app, ctx) {
-  const { q, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath } = ctx;
+  const { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, variablesFor, vaultPath } = ctx;
+  Recurrents.ensure(db);
   const today = () => R.localDate(clock());
   const checkPeriod = (p) => { if (!isPeriod(p)) throw bad('Période invalide'); return p; };
   const periodRow = (companyId, period) => q.get('SELECT * FROM var_periods WHERE company_id = ? AND period = ?', companyId, period)
@@ -51,7 +53,9 @@ function register(app, ctx) {
 
   function build(companyId, period) {
     const c = q.get('SELECT * FROM companies WHERE id = ?', companyId);
+    Recurrents.materialize(q, companyId, period);
     const v = variablesFor(companyId, period);
+    const recs = q.all('SELECT * FROM var_recurring WHERE company_id = ? AND from_period <= ? AND (to_period IS NULL OR to_period >= ?) ORDER BY id', companyId, period, period);
     const prev = Object.fromEntries(variablesFor(companyId, prevPeriod(period)).rows.map((r) => [r.employee_id, r]));
     const items = itemsOf(companyId, period);
     const checks = new Set(q.all('SELECT employee_id FROM var_checks WHERE company_id = ? AND period = ?', companyId, period).map((x) => x.employee_id));
@@ -69,7 +73,7 @@ function register(app, ctx) {
       const p = prev[r.employee_id];
       const delta = p ? Math.round((r.hours_worked - p.hours_worked) * 100) / 100 : null;
       return { ...r, matricule: e.matricule, checked: checks.has(r.employee_id), blockers, prev_hours: p ? p.hours_worked : null, delta_hours: delta,
-        items: items.filter((i) => i.employee_id === r.employee_id) };
+        items: items.filter((i) => i.employee_id === r.employee_id), recurring: recs.filter((x) => x.employee_id === r.employee_id) };
     });
     return { c, v, rows, items };
   }
@@ -82,7 +86,8 @@ function register(app, ctx) {
     res.json({ period, payroll_mode: c.payroll_mode || 'zotrh', var_share: c.var_share || 'all', start: v.start, end: v.end, cutoff_day: c.variables_cutoff_day, status: pr.status, status_label: STATUS[pr.status], version: pr.version || 0,
       verified_at: pr.verified_at || null, sent_at: pr.sent_at || null, received_at: pr.received_at || null,
       changed_since_sent: Boolean(pr.sent_fingerprint) && pr.sent_fingerprint !== fingerprint(v, items),
-      overtime_mode: c.overtime_mode, kinds: Object.fromEntries(PI.companyItems(c).all.filter((x) => x.enabled).map((x) => [x.code, x])), categories: PI.CATEGORIES, statuses: STATUS, rows, history });
+      overtime_mode: c.overtime_mode, kinds: Object.fromEntries(PI.companyItems(c).all.filter((x) => x.enabled).map((x) => [x.code, x])),
+      others: PI.companyItems(c).all.filter((x) => !x.enabled).map((x) => ({ code: x.code, label: x.label, cat: x.cat, unit: x.unit })), categories: PI.CATEGORIES, statuses: STATUS, rows, history });
   });
 
   // Historique des éléments saisis (primes, frais, acomptes…) sur 24 mois, pour retrouver ce qui a été versé
@@ -97,29 +102,82 @@ function register(app, ctx) {
   });
 
   // ---------- Éléments saisis à la main ----------
-  app.post('/api/varsuivi/:period/items', auth, role('admin'), (req, res) => {
-    const period = checkPeriod(req.params.period);
-    const b = req.body || {};
-    const e = ownEmployee(req, b.employee_id);
-    const k = PI.companyItems(q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id)).byCode[b.kind];
+  /** Contrôle d'un élément saisi ; un élément du catalogue pas encore activé l'est dès qu'on l'utilise. */
+  function cleanItem(c, b) {
+    let cat = PI.companyItems(c).byCode;
+    let k = cat[b.kind];
+    if (k && !k.enabled && !k.custom) {
+      q.run('UPDATE companies SET pay_items = ? WHERE id = ?', PI.enableItem(c, k.code), c.id);
+      c.pay_items = q.get('SELECT pay_items FROM companies WHERE id = ?', c.id).pay_items;
+      k = PI.companyItems(c).byCode[b.kind];
+    }
     if (!k || !k.enabled) throw bad("Élément de paie inconnu ou non activé pour l'entreprise");
-    const value = k.unit ? Number(String(b.value ?? '').replace(',', '.')) : null;
-    if (k.unit && !(Number.isFinite(value) && value !== 0 && Math.abs(value) < 1e7)) throw bad('Montant ou quantité invalide');
+    const value = k.unit ? Number(String(b.value ?? '').replace(/\s/g, '').replace(',', '.')) : null;
+    if (k.unit && !(Number.isFinite(value) && value !== 0 && Math.abs(value) < 1e7)) throw bad(`${k.label} : montant ou quantité invalide`);
     const label = String(b.label || k.label).trim().slice(0, 120);
     const comment = String(b.comment || '').trim().slice(0, 500) || null;
     if (b.kind === 'commentaire' && !comment) throw bad('Commentaire vide');
-    const sent = periodRow(req.user.company_id, period).status === 'sent' || periodRow(req.user.company_id, period).status === 'received';
-    const r = q.run(`INSERT INTO var_items (company_id, employee_id, period, kind, label, value, comment, after_sent, created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
-      req.user.company_id, e.id, period, b.kind, label, value, comment, sent ? 1 : 0, req.user.id);
-    q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', req.user.company_id, e.id, period); // à revérifier
-    audit(req, 'variables.item_add', { period, employee_id: e.id, kind: b.kind, value });
-    res.status(201).json({ id: Number(r.lastInsertRowid) });
+    return { kind: b.kind, label, value, comment, recurring: Boolean(b.recurring) && b.kind !== 'commentaire' };
+  }
+  function addItems(req, period, employeeId, list) {
+    const c = q.get('SELECT * FROM companies WHERE id = ?', req.user.company_id);
+    const e = ownEmployee(req, employeeId);
+    const clean = list.map((b) => cleanItem(c, b || {}));
+    const st = periodRow(c.id, period).status;
+    const sent = st === 'sent' || st === 'received';
+    const ids = [];
+    for (const it of clean) {
+      const rec = it.recurring ? Number(q.run('INSERT INTO var_recurring (company_id, employee_id, kind, label, value, comment, from_period, created_by) VALUES (?,?,?,?,?,?,?,?)',
+        c.id, e.id, it.kind, it.label, it.value, it.comment, period, req.user.id).lastInsertRowid) : null;
+      ids.push(Number(q.run(`INSERT INTO var_items (company_id, employee_id, period, kind, label, value, comment, after_sent, created_by, recurring_id) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        c.id, e.id, period, it.kind, it.label, it.value, it.comment, sent ? 1 : 0, req.user.id, rec).lastInsertRowid));
+      audit(req, 'variables.item_add', { period, employee_id: e.id, kind: it.kind, value: it.value, recurring: it.recurring || undefined });
+    }
+    q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', c.id, e.id, period); // à revérifier
+    return ids;
+  }
+
+  app.post('/api/varsuivi/:period/items', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const b = req.body || {};
+    const [id] = addItems(req, period, b.employee_id, [b]);
+    res.status(201).json({ id });
+  });
+
+  // Saisie de plusieurs éléments d'un coup (tout ou rien)
+  app.post('/api/varsuivi/:period/items/batch', auth, role('admin'), (req, res) => {
+    const period = checkPeriod(req.params.period);
+    const b = req.body || {};
+    const list = Array.isArray(b.items) ? b.items.filter((x) => x && x.kind) : [];
+    if (!list.length) throw bad('Aucun élément à ajouter');
+    if (list.length > 50) throw bad('50 éléments au plus à la fois');
+    db.exec('BEGIN');
+    try { const ids = addItems(req, period, b.employee_id, list); db.exec('COMMIT'); res.status(201).json({ ids }); } catch (e) { db.exec('ROLLBACK'); throw e; }
+  });
+
+  // Arrêter un élément « tous les mois » à partir d'un mois (ce mois-là et les suivants non transmis sont retirés)
+  app.post('/api/varsuivi/recurrents/:id/stop', auth, role('admin'), (req, res) => {
+    const r = q.get('SELECT * FROM var_recurring WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
+    if (!r) throw new HttpError(404, 'Élément introuvable');
+    const period = checkPeriod((req.body || {}).period);
+    const last = prevPeriod(period);
+    if (last < r.from_period) q.run('DELETE FROM var_recurring WHERE id = ?', r.id);
+    else q.run('UPDATE var_recurring SET to_period = ? WHERE id = ?', last, r.id);
+    const sentP = new Set(q.all("SELECT period FROM var_periods WHERE company_id = ? AND status IN ('sent','received')", r.company_id).map((x) => x.period));
+    for (const it of q.all('SELECT id, period FROM var_items WHERE recurring_id = ? AND period >= ?', r.id, period)) {
+      if (!sentP.has(it.period)) q.run('DELETE FROM var_items WHERE id = ?', it.id);
+    }
+    if (last < r.from_period) q.run('UPDATE var_items SET recurring_id = NULL WHERE recurring_id = ?', r.id);
+    q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period >= ?', r.company_id, r.employee_id, period);
+    audit(req, 'variables.recurring_stop', { employee_id: r.employee_id, kind: r.kind, from: period });
+    res.json({ ok: true });
   });
 
   app.delete('/api/varsuivi/items/:id', auth, role('admin'), (req, res) => {
     const it = q.get('SELECT * FROM var_items WHERE id = ? AND company_id = ?', req.params.id, req.user.company_id);
     if (!it) throw new HttpError(404, 'Élément introuvable');
     q.run('DELETE FROM var_items WHERE id = ?', it.id);
+    if (it.recurring_id) q.run('INSERT OR IGNORE INTO var_recurring_skips (recurring_id, period) VALUES (?, ?)', it.recurring_id, it.period); // retiré ce mois-ci seulement
     q.run('DELETE FROM var_checks WHERE company_id = ? AND employee_id = ? AND period = ?', req.user.company_id, it.employee_id, it.period);
     audit(req, 'variables.item_delete', { period: it.period, employee_id: it.employee_id, kind: it.kind, value: it.value });
     res.json({ ok: true });

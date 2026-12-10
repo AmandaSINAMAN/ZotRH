@@ -6627,6 +6627,8 @@ function ppExports(box, period, re) {
 
 function ppDetail(v, period, d, empId) {
   const r = d.rows.find((x) => x.employee_id === empId), K = d.kinds;
+  const other = Object.fromEntries((d.others || []).map((x) => [x.code, x]));
+  const unitOf = (k) => (K[k] || other[k] || {}).unit || null, labelOf = (k) => (K[k] || other[k] || {}).label || '';
   const box = document.createElement('div'); box.className = 'overlay';
   const autoList = [['hours_worked', 'Heures travaillées', 'h'], ['overtime_25', 'Heures sup 25 %', 'h'], ['overtime_50', 'Heures sup 50 %', 'h'], ['rcc_credit_hours', 'Repos compensateur acquis', 'h'], ['recup_hours', 'Récupération prise', 'h'],
     ['complementary_1', 'Heures complémentaires 1er palier', 'h'], ['complementary_2', 'Heures complémentaires 25 %', 'h'], ['holiday_hours', 'Heures un jour férié', 'h'],
@@ -6635,20 +6637,51 @@ function ppDetail(v, period, d, empId) {
     <div class="grid2"><div><h3>Calculé automatiquement</h3>${autoList.map(([k, l, u]) => `<div class="absent"><span>${l}</span><strong>${num(r[k])} ${u}</strong></div>`).join('') || '<p class="muted small">Rien ce mois-ci.</p>'}
       ${r.prev_hours != null ? `<p class="small muted">Mois précédent : ${num(r.prev_hours)} h travaillées.</p>` : ''}
       ${r.blockers.length ? `<h3>À contrôler</h3>${r.blockers.map((b) => `<div class="alert ${b.level === 'bad' ? 'high' : 'medium'}">${esc(b.text)}${b.info ? `<small style="display:block">${esc(b.info)}</small>` : ''}</div>`).join('')}<p class="small"><a href="#/ecarts">Corriger dans Prévu / réalisé ›</a></p>` : ''}</div>
-    <div><h3>Éléments ajoutés</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${K[i.kind].unit ? `${num(i.value)} ${K[i.kind].unit === 'abo' ? '€ (abonnement)' : K[i.kind].unit}` : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
-      <form id="ppf" class="grid" style="margin-top:10px"><label>Élément<select name="kind">${Object.entries(d.categories || {}).map(([ck, cl]) => { const opts = Object.entries(K).filter(([, x]) => x.cat === ck); return opts.length ? `<optgroup label="${esc(cl)}">${opts.map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label>
-        <label>Libellé<input name="label" maxlength="120" placeholder="ex. Prime de fin d'année" data-allow-empty="1"></label>
-        <label id="ppvl">Montant (€)<input name="value" inputmode="decimal" data-allow-empty="1"></label>
-        <label style="grid-column:1/-1">Commentaire pour le gestionnaire<input name="comment" maxlength="500" data-allow-empty="1"></label>
-        <div><button type="submit">Ajouter</button></div></form></div></div></div>`;
+    <div><h3>Éléments du mois</h3>${r.items.map((i) => `<div class="absent"><span><strong>${esc(i.label)}</strong> ${unitOf(i.kind) ? `${num(i.value)} ${unitOf(i.kind) === 'abo' ? '€ (abonnement)' : unitOf(i.kind)}` : ''}${i.recurring_id ? ' <span class="pill info">tous les mois</span>' : ''}${i.comment ? `<small class="muted" style="display:block">${esc(i.comment)}</small>` : ''}${i.after_sent ? ' <span class="pill warn">après transmission</span>' : ''}</span><button type="button" class="ghost small" data-ppdel="${i.id}" title="${i.recurring_id ? 'Retirer de ce mois seulement' : 'Retirer'}">×</button></div>`).join('') || '<p class="muted small">Aucun élément.</p>'}
+      ${(r.recurring || []).length ? `<h3>Reportés tous les mois</h3>${r.recurring.map((x) => `<div class="absent"><span><strong>${esc(x.label)}</strong> ${x.value != null ? `${num(x.value)} ${unitOf(x.kind) || ''}` : ''}<small class="muted" style="display:block">depuis ${esc(monthLabel(x.from_period))}</small></span><button type="button" class="ghost small" data-ppstop="${x.id}">Arrêter à partir de ce mois</button></div>`).join('')}` : ''}
+      <h3 style="margin-top:14px">Ajouter des éléments</h3>
+      <form id="ppf"><div id="pplines"></div>
+        <button type="button" class="ghost small" id="ppmore">+ Ajouter une ligne</button>
+        <label style="margin-top:10px">Commentaire pour le gestionnaire (facultatif)<input name="comment" maxlength="500" data-allow-empty="1"></label>
+        <p class="small muted">Cochez « tous les mois » pour un élément qui revient chaque mois (avantage véhicule, participation, prime fixe) : il sera reporté automatiquement, jusqu'à ce que vous l'arrêtiez.</p>
+        <div class="row"><button type="submit">Enregistrer</button></div></form></div></div></div>`;
   document.body.appendChild(box);
   const close = () => { box.remove(); viewPrepaPaie(v, period); };
   box.querySelector('#ppx').addEventListener('click', close);
-  const f = box.querySelector('#ppf');
-  const unitLabel = () => { const k = K[f.elements.kind.value]; box.querySelector('#ppvl').hidden = !k.unit; box.querySelector('#ppvl').firstChild.textContent = k.unit === '€' ? 'Montant (€)' : k.unit === 'abo' ? "Prix de l'abonnement du mois (€)" : k.unit === 'km' ? 'Kilomètres' : k.unit === 'h' ? 'Heures' : k.unit === 'j' ? 'Jours' : 'Nombre'; f.elements.label.placeholder = k.label; };
-  f.elements.kind.addEventListener('change', unitLabel); unitLabel();
-  onSubmit(f, async (x) => { await api('POST', `/api/varsuivi/${period}/items`, { employee_id: empId, ...x }); toast('Élément ajouté'); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); });
-  box.querySelectorAll('[data-ppdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/varsuivi/items/${b.dataset.ppdel}`); box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); }));
+  const reopen = async () => { box.remove(); const d2 = await api('GET', `/api/varsuivi/${period}`); ppDetail(v, period, d2, empId); };
+  const opts = `${Object.entries(d.categories || {}).map(([ck, cl]) => { const o = Object.entries(K).filter(([, x]) => x.cat === ck); return o.length ? `<optgroup label="${esc(cl)}">${o.map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''; }).join('')}
+    ${(d.others || []).length ? `<optgroup label="Autres éléments du catalogue">${d.others.map((x) => `<option value="${x.code}">${esc(x.label)}</option>`).join('')}</optgroup>` : ''}`;
+  const lines = box.querySelector('#pplines');
+  const unitText = (u) => (u === '€' ? 'Montant (€)' : u === 'abo' ? "Prix de l'abonnement (€)" : u === 'km' ? 'Kilomètres' : u === 'h' ? 'Heures' : u === 'nb' ? 'Nombre' : u === 'j' ? 'Jours' : '');
+  const addLine = () => {
+    const div = document.createElement('div'); div.className = 'pp-line';
+    div.innerHTML = `<label>Élément<select data-k>${opts}</select></label><label>Libellé<input data-l maxlength="120" placeholder="(par défaut)"></label>
+      <label data-vw><span>Montant (€)</span><input data-v inputmode="decimal"></label>
+      <label class="row small pp-rec"><input type="checkbox" data-r style="width:auto"> tous les mois</label>
+      <button type="button" class="ghost small" data-rm title="Retirer cette ligne">×</button>`;
+    lines.appendChild(div);
+    const sel = div.querySelector('[data-k]');
+    const upd = () => { const u = unitOf(sel.value); div.querySelector('[data-vw]').hidden = !u; div.querySelector('[data-vw] span').textContent = unitText(u); div.querySelector('[data-l]').placeholder = labelOf(sel.value); };
+    sel.addEventListener('change', upd); upd();
+    div.querySelector('[data-rm]').onclick = () => { div.remove(); if (!lines.children.length) addLine(); };
+    return div;
+  };
+  addLine();
+  box.querySelector('#ppmore').addEventListener('click', () => addLine().querySelector('[data-k]').focus());
+  box.querySelector('#ppf').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const items = [...lines.children].map((div) => ({ kind: div.querySelector('[data-k]').value, label: div.querySelector('[data-l]').value.trim() || undefined, value: div.querySelector('[data-v]').value.trim(), recurring: div.querySelector('[data-r]').checked }))
+      .filter((x) => !unitOf(x.kind) || x.value !== '');
+    const comment = box.querySelector('#ppf [name=comment]').value.trim();
+    if (comment) items.push({ kind: 'commentaire', comment });
+    if (!items.length) { toast('Indiquez au moins un montant.'); return; }
+    try { await api('POST', `/api/varsuivi/${period}/items/batch`, { employee_id: empId, items }); toast(items.length > 1 ? `${items.length} éléments ajoutés` : 'Élément ajouté'); reopen(); } catch (e) { toast(e.message); }
+  });
+  box.querySelectorAll('[data-ppdel]').forEach((b) => b.addEventListener('click', async () => { await api('DELETE', `/api/varsuivi/items/${b.dataset.ppdel}`); reopen(); }));
+  box.querySelectorAll('[data-ppstop]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(`Ne plus reporter cet élément à partir de ${monthLabel(period)} ?`)) return;
+    try { await api('POST', `/api/varsuivi/recurrents/${b.dataset.ppstop}/stop`, { period }); toast('Élément arrêté'); reopen(); } catch (e) { toast(e.message); }
+  }));
 }
 
 async function viewVariablesTable(v, period = currentPeriod()) {
@@ -7218,13 +7251,13 @@ async function viewPaie(v) {
     ${data.payroll_live ? '' : `<div class="alert medium">Mode <strong>paie à blanc</strong> : ZotRH calcule les bulletins en parallèle de votre paie actuelle. Comparez-les avec vos bulletins (bouton « Comparer »), puis passez en production dans les paramètres ci-dessous quand les écarts sont nuls.</div>`}
     <div class="card row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="pper" value="${period}"></label>
-        <button id="prun">Calculer la paie</button>
+        <button id="prun">Calculer la paie</button><span class="small muted" id="pselinfo">Tous les salariés · cochez-en pour n'en traiter que quelques-uns</span>
         <label class="ghost-file"><input type="file" id="pcmp" accept="application/pdf" hidden><span class="btnlike">Comparer avec mes bulletins actuels (PDF)</span></label></div>
       <button id="pval" class="secondary" ${data.payroll_live && done.some((r) => r.status === 'draft') ? '' : 'disabled'}>Valider et publier les bulletins</button></div>
     <div id="pcmpres"></div>
     <div class="card"><div class="table-wrap"><table>
-      <thead><tr><th>Salarié</th><th>Contrat</th><th class="num">Brut</th><th class="num">Cotis. salariales</th><th class="num">Net avant impôt</th><th class="num">Impôt (PAS)</th><th class="num">Net payé</th><th class="num">Coût employeur</th><th>Statut</th></tr></thead>
-      <tbody>${data.rows.map((r) => `<tr><td><strong>${esc(r.name)}</strong>${r.matricule ? `<small class="muted" style="display:block">${esc(r.matricule)}</small>` : ''}
+      <thead><tr><th style="width:28px"><input type="checkbox" id="pselall" style="width:auto" title="Tout cocher / décocher" aria-label="Tout cocher"></th><th>Salarié</th><th>Contrat</th><th class="num">Brut</th><th class="num">Cotis. salariales</th><th class="num">Net avant impôt</th><th class="num">Impôt (PAS)</th><th class="num">Net payé</th><th class="num">Coût employeur</th><th>Statut</th></tr></thead>
+      <tbody>${data.rows.map((r) => `<tr><td>${r.status === 'validated' ? '' : `<input type="checkbox" data-psel="${r.employee_id}" style="width:auto" aria-label="Choisir ${esc(r.name)}">`}</td><td><strong>${esc(r.name)}</strong>${r.matricule ? `<small class="muted" style="display:block">${esc(r.matricule)}</small>` : ''}
           ${(r.warnings || []).map((w) => `<small class="warn-t" style="display:block;white-space:normal">${ICO.alert} ${esc(w)}</small>`).join('')}
           ${r.totals ? `<span class="slipbtns"><button class="ghost small" data-pd="${r.employee_id}">Détail</button><button class="ghost small" data-pp="${r.employee_id}">PDF</button></span>` : ''}</td>
         <td>${CONTRACTS[r.contract_type]}</td>
@@ -7233,7 +7266,7 @@ async function viewPaie(v) {
     : '<td colspan="6" class="muted">Non calculé</td>'}
         <td>${{ draft: '<span class="pill warn">brouillon</span>', validated: '<span class="pill ok">validé</span>', todo: '<span class="pill">à calculer</span>' }[r.status]}</td>
 </tr>`).join('')}</tbody>
-      ${done.length ? `<tfoot><tr><th colspan="2">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
+      ${done.length ? `<tfoot><tr><th colspan="3">Total (${done.length})</th><th class="num">${euros(done.reduce((s, r) => s + r.brut, 0) * 100)}</th><th class="num">${euros(sum('employee') * 100)}</th><th class="num">${euros(sum('net_before_tax') * 100)}</th><th class="num">${euros(sum('pas') * 100)}</th><th class="num">${euros(sum('net_paid') * 100)}</th><th class="num">${euros(sum('employer_cost') * 100)}</th><th></th></tr></tfoot>` : ''}
     </table></div><p class="notice">Cotisations calculées par le moteur officiel de l'Urssaf (« modèle social », beta.gouv)${done[0] ? `, version ${esc(done[0].engine_version)}` : ''}, LODEOM comprise. ZotRH propose les heures et absences du mois à partir du badgeage et des congés validés : vérifiez-les dans « Détail » avant de valider.</p></div>
     <div id="pdet"></div>
     <div class="card"><h2>Documents pour le comptable</h2>
@@ -7298,10 +7331,22 @@ async function viewPaie(v) {
   if ($('#fecf')) onSubmit($('#fecf'), async (d) => { await download(`/api/compta/fec?from=${d.from}&to=${d.to}`, `ecritures-paie-${d.from}-${d.to}.txt`); });
   v.querySelectorAll('[data-cpt]').forEach((b) => b.addEventListener('click', () => download(`/api/compta/${period}/${b.dataset.cpt}`, `${b.dataset.cpt.split('.')[0]}-${period}.${b.dataset.cpt.split('.')[1]}`).catch((e) => toast(e.message))));
   $('#cptacc').addEventListener('toggle', () => { if ($('#cptacc').open) comptaAccounts($('#cptbox')); }, { once: true });
-  $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
+  // Sélection : rien de coché = tous ; sinon seulement les salariés cochés (calcul et validation)
+  const picked = () => [...v.querySelectorAll('[data-psel]:checked')].map((x) => Number(x.dataset.psel));
+  const selInfo = () => {
+    const n = picked().length;
+    $('#pselinfo').textContent = n ? `${n} salarié(s) coché(s)` : "Tous les salariés · cochez-en pour n'en traiter que quelques-uns";
+    $('#prun').textContent = n ? `Calculer pour ${n} salarié(s)` : 'Calculer la paie';
+    $('#pval').textContent = n ? `Valider et publier (${n})` : 'Valider et publier les bulletins';
+    const all = v.querySelectorAll('[data-psel]'); $('#pselall').checked = n > 0 && n === all.length; $('#pselall').indeterminate = n > 0 && n < all.length;
+  };
+  v.querySelectorAll('[data-psel]').forEach((x) => x.addEventListener('change', selInfo));
+  $('#pselall').addEventListener('change', (ev) => { v.querySelectorAll('[data-psel]').forEach((x) => { x.checked = ev.target.checked; }); selInfo(); });
+  $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`, { employee_ids: picked() }); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
   $('#pval').addEventListener('click', async () => {
-    if (!confirm(`Valider les bulletins de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;
-    try { const r = await api('POST', `/api/paie/${period}/validate`); toast(`${r.validated} bulletin(s) validé(s) et publié(s)`); viewPaie(v); } catch (e) { toast(e.message); }
+    const ids = picked();
+    if (!confirm(`Valider ${ids.length ? `les bulletins des ${ids.length} salarié(s) coché(s)` : 'tous les bulletins'} de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;
+    try { const r = await api('POST', `/api/paie/${period}/validate`, { employee_ids: ids }); toast(`${r.validated} bulletin(s) validé(s) et publié(s)`); viewPaie(v); } catch (e) { toast(e.message); }
   });
   v.querySelectorAll('[data-pp]').forEach((b) => b.addEventListener('click', () => window.open(`/api/paie/${period}/${b.dataset.pp}/pdf`, '_blank', 'noopener')));
   v.querySelectorAll('[data-pd]').forEach((b) => b.addEventListener('click', () => paieDetail(v, period, data.rows.find((r) => r.employee_id === Number(b.dataset.pd)))));
