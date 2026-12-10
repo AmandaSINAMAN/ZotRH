@@ -77,11 +77,12 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
-  /** Embauches imminentes ou récentes sans DPAE enregistrée (hors fiche du créateur du compte, datée du jour de l'inscription). */
+  /** Embauches imminentes ou récentes sans DPAE enregistrée ni rangée dans le dossier du salarié (hors fiche du créateur du compte, datée du jour de l'inscription). */
   function missing(companyId) {
     const t = today();
     return q.all(`SELECT id, first_name, last_name, start_date FROM employees WHERE company_id = ? AND active = 1 AND COALESCE(hors_effectif, 0) = 0
       AND dpae_done_at IS NULL AND contract_type != 'STAGE' AND start_date BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.employee_id = employees.id AND (d.kind = 'dpae' OR lower(d.title) LIKE '%dpae%' OR lower(COALESCE(d.original_name, '')) LIKE '%dpae%'))
       AND id NOT IN (SELECT u.employee_id FROM users u JOIN companies c ON c.owner_user_id = u.id WHERE c.id = ? AND u.employee_id IS NOT NULL)
       ORDER BY start_date`, companyId, R.addDays(t, -30), R.addDays(t, 8), companyId);
   }

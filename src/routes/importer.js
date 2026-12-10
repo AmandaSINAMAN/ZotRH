@@ -893,6 +893,7 @@ function register(app, ctx) {
         filled.push(`entretien professionnel du ${when.split('-').reverse().join('/')} ajouté au Suivi RH (à vérifier)`);
       }
       audit(req, 'import.fichier', { employee_id: emp.id, kind, method: found.method, mime, filled: filled.length });
+      if (kind === 'dpae') { try { await dpaeFromDocs(req.user.company_id, emp.id); } catch { /* lecture facultative */ } }
       return ({ stored: true, filename, path: relPath, document_id: id, employee: `${capFirst(emp.first_name)} ${String(emp.last_name).toUpperCase()}`, employee_id: emp.id, kind, folder: sub, method: found.method, filled });
   }
   try { db.exec(`CREATE TABLE IF NOT EXISTS import_log (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, batch TEXT, filename TEXT, path TEXT, size INTEGER,
@@ -1470,6 +1471,35 @@ function register(app, ctx) {
     }
     return out;
   }
+  /** DPAE rangée dans le dossier du salarié : la DPAE est notée « faite » sur sa fiche (plus de rappel « DPAE à faire »).
+   *  Date : celle lue dans le document (la plus récente avant le jour d'embauche), sinon le jour d'embauche. */
+  async function dpaeFromDocs(companyId, employeeId = null) {
+    const done = [];
+    const rows = q.all(`SELECT d.id, d.title, d.original_name, d.mime, d.storage_key, d.kind, e.id AS emp_id, e.first_name, e.last_name, e.start_date
+      FROM documents d JOIN employees e ON e.id = d.employee_id
+      WHERE d.company_id = ? AND e.dpae_done_at IS NULL ${employeeId ? 'AND e.id = ?' : ''}
+        AND (d.kind = 'dpae' OR lower(d.title) LIKE '%dpae%' OR lower(COALESCE(d.original_name, '')) LIKE '%dpae%')
+      ORDER BY d.id DESC`, companyId, ...(employeeId ? [employeeId] : []));
+    const seen = new Set();
+    for (const d of rows) {
+      if (seen.has(d.emp_id)) continue;
+      let text = '';
+      if ((d.mime || 'application/pdf') === 'application/pdf') { try { text = await textOf(decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))), 'application/pdf'); } catch { text = ''; } }
+      if (d.kind !== 'dpae' && !/\bdpae\b|declaration prealable/.test(key(`${d.title} ${d.original_name || ''} ${text.slice(0, 2000)}`))) continue;
+      const dates = [...String(text).matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)].map((m) => `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`)
+        .filter((x) => !Number.isNaN(Date.parse(x)));
+      const limit = d.start_date || '9999-12-31';
+      // La date d'embauche est aussi écrite sur la DPAE : la déclaration est la date la plus récente avant elle (sinon le jour même)
+      const before = dates.filter((x) => x < limit).sort();
+      const today = new Date(clock().getTime() + 4 * 3600000).toISOString().slice(0, 10);
+      let when = before.pop() || d.start_date || today;
+      if (when > today) when = today;
+      q.run('UPDATE employees SET dpae_done_at = ?, dpae_doc_id = COALESCE(dpae_doc_id, ?) WHERE id = ? AND dpae_done_at IS NULL', when, d.id, d.emp_id);
+      seen.add(d.emp_id); done.push(empName(d));
+    }
+    return done;
+  }
+  ctx.dpaeFromDocs = dpaeFromDocs;
   // Au démarrage : correction en arrière-plan, notée dans le compte rendu de vérification du coffre-fort
   setTimeout(async () => {
     try {
@@ -2769,6 +2799,7 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
     if (ren !== ren0) ren.renamed += ren0.renamed;
     const refiled = refileBulletins(companyId);
     const dpae = await fixDpae(companyId);
+    let dpaeDone = []; try { dpaeDone = await dpaeFromDocs(companyId); } catch (e) { console.error('DPAE :', e.message); }
     const hidden = q.all(`SELECT e.first_name, e.last_name, COUNT(d.id) AS n FROM documents d JOIN employees e ON e.id = d.employee_id
       WHERE d.company_id = ? AND COALESCE(e.hors_effectif, 0) = 1 AND e.active = 0 GROUP BY e.id`, companyId)
       .map((x) => ({ employee: empName(x), n: x.n }));
@@ -2795,8 +2826,8 @@ Pour tout ce qui n'est pas écrit ou pas lisible : chaîne vide "" (ou 0 pour le
       at: new Date().toISOString(),
       checked: q.get('SELECT COUNT(*) AS n FROM documents WHERE company_id = ?', companyId).n,
       bulletins: chk.checked, unreadable: chk.unreadable,
-      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, secured, wrong_person: wrong.moved.length, staff_back: back.moved.length, departures: dep.done.length, back: dep.back.length },
-      departures: dep.done, departures_back: dep.back, wrong_person: wrong.moved.slice(0, 200),
+      fixed: { moved_from_hidden: moved, bulletins: chk.fixed, renamed: ren.renamed, matricules: chk.matricules, refiled, dpae: dpae.reclassed, fin_contrat: fin.length, signer, retyped, secured, wrong_person: wrong.moved.length, staff_back: back.moved.length, dpae_done: dpaeDone.length, departures: dep.done.length, back: dep.back.length },
+      dpae_done: dpaeDone, departures: dep.done, departures_back: dep.back, wrong_person: wrong.moved.slice(0, 200),
       medical_to_check: dpae.medical_cleared,
       left: {
         homonyms: chk.problems.filter((p) => p.issues.some((i) => i.type === 'homonyme')).map((p) => ({ document_id: p.document_id, title: p.title, employee: p.employee, candidates: p.issues.find((i) => i.type === 'homonyme').candidates || [] })),
