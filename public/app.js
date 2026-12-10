@@ -7323,6 +7323,7 @@ async function viewPaie(v) {
     <button type="submit">Enregistrer</button></form>
     <p class="notice">Les valeurs de mutuelle et de prévoyance figurent sur vos contrats (ou sur un bulletin actuel). Le taux AT/MP est sur votre compte accidents du travail (net-entreprises).</p></div>`;
   $('#pper').addEventListener('change', (e) => { PAIE_PERIOD = e.target.value; viewPaie(v); });
+  if (PAIE_SCROLL) { PAIE_SCROLL = false; setTimeout(() => { const f = $('#psf'); if (f) { f.scrollIntoView({ behavior: 'smooth', block: 'start' }); f.querySelector('[name=mut_sal]')?.focus({ preventScroll: true }); } }, 300); }
   dsnCard($('#pdsn'), period, data.payroll_live);
   lodeomEligibility($('#lodelig')).catch((e) => { $('#lodelig').innerHTML = `<p class="muted small">${esc(e.message)}</p>`; });
   $('#lodrun').addEventListener('click', () => lodeomCheck($('#lodres'), period, false).catch((e) => toast(e.message)));
@@ -7617,11 +7618,20 @@ async function viewPayroll(v, period = today().slice(0, 7)) {
 
 // ---------------- Paramètres ----------------
 let COMMUNES_RE = null;
+/** Ouvre la page Bulletins de paie directement sur ses paramètres (mutuelle, prévoyance…). */
+function goPaieSettings() {
+  PAIE_SCROLL = true; location.hash = '#/paie';
+}
+let PAIE_SCROLL = false;
+
 async function viewSettings(v) {
   if (!COMMUNES_RE) COMMUNES_RE = await api('GET', '/api/communes').catch(() => []);
   const sites = await api('GET', '/api/sites');
   const c = ME.company;
   v.innerHTML = `<h1>Paramètres</h1>
+    ${(c.payroll_mode || 'zotrh') === 'zotrh' ? `<div class="card"><h2>Paramètres de paie</h2>
+      <p class="small muted">Mutuelle (part du salarié et de l'employeur), prévoyance, taux accidents du travail, LODEOM, titres-restaurant, indemnités kilométriques.</p>
+      <button type="button" id="gopaieset">Ouvrir les paramètres de paie</button></div>` : ''}
     <div class="card"><h2>Alerte cyclonique</h2><p class="muted small">En alerte rouge, le badgeage est suspendu et un bandeau prévient tous les salariés.</p>
       <div class="row">${['none', 'vigilance', 'orange', 'rouge'].map((l) => `<button class="${l === c.cyclone_level ? '' : 'ghost'} ${l === 'rouge' ? 'danger' : ''}" data-cy="${l}">${{ none: 'Aucune', vigilance: 'Vigilance', orange: 'Orange', rouge: 'Rouge' }[l]}</button>`).join('')}</div></div>
     ${c.bank_connect_available ? `<div class="card"><h2>Banque connectée</h2>
@@ -7741,6 +7751,7 @@ async function viewSettings(v) {
       try { await api('PUT', '/api/bank/provider', { provider_id: Number($('#bank').value) || null }); toast('Banque enregistrée'); ME = null; router(); } catch (e) { toast(e.message); }
     });
   }
+  $('#gopaieset')?.addEventListener('click', goPaieSettings);
   v.querySelectorAll('[data-cy]').forEach((b) => b.addEventListener('click', async () => {
     if (b.dataset.cy === 'rouge' && !confirm('Passer en alerte rouge ? Le badgeage sera suspendu pour tous.')) return;
     await api('PUT', '/api/company/cyclone', { level: b.dataset.cy }); ME = null; router();
