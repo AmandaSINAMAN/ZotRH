@@ -657,21 +657,32 @@ function register(app, ctx) {
       if (contract === 'APPRENTISSAGE') pct = apprentiPct(b.age, b.apprentice_year);
       const emp = (brut) => ({ id: 0, company_id: c.id, first_name: 'Simulation', last_name: '', contract_type: contract, weekly_hours: weekly, cadre: b.cadre ? 1 : 0,
         start_date: `${period}-01`, end_date: contract === 'CDD' ? `${period}-28` : null, base_salary_cents: Math.round(brut * 100), mutuelle: 'adherent', site_id: site?.id || null, pas_rate: 0 });
-      const run = async (brut) => compute(c, emp(brut), period, { pas_rate: 0 });
+      // Éléments facultatifs : prime, avantage en nature (soumis puis déduit du net), retenue sur le net (participation du salarié), taux de prélèvement à la source
+      const money = (x) => { const n = Number(String(x ?? '').replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0; };
+      const extra = { bonus_cents: money(b.prime), aen_cents: money(b.aen), advance_cents: money(b.retenue_net) };
+      const pasIn = String(b.pas_rate ?? '').replace(',', '.').trim();
+      const pasRate = pasIn === '' ? 0 : Number(pasIn);
+      if (!Number.isFinite(pasRate) || pasRate < 0 || pasRate > 60) throw bad('Taux de prélèvement à la source invalide');
+      const run = async (brut) => compute(c, emp(brut), period, { pas_rate: pasRate, ...extra });
       let brut = Number(String(b.amount || '').replace(/\s/g, '').replace(',', '.'));
       if (b.mode === 'apprenti_min' && pct) brut = Math.round(smicMonth * pct) / 100;
       if (!(brut > 0)) throw bad('Indiquez un montant');
       let slip;
       if (b.mode === 'net') {
-        // Recherche du brut qui donne le net voulu (net avant impôt)
-        let lo = brut, hi = brut * 2.5;
-        for (let i = 0; i < 22; i++) { const mid = (lo + hi) / 2; const s = await run(mid); if (s.totals.net_before_tax < brut) lo = mid; else hi = mid; }
+        // Recherche du salaire de base qui donne le net voulu (net avant impôt, avantage en nature et retenues déduits)
+        const netOf = (s) => s.totals.net_before_tax - (s.totals.aen_deduction || 0) - (s.totals.advance || 0);
+        let lo = brut * 0.5, hi = brut * 2.5;
+        for (let i = 0; i < 22; i++) { const mid = (lo + hi) / 2; const s = await run(mid); if (netOf(s) < brut) lo = mid; else hi = mid; }
         brut = Math.round(hi * 100) / 100; slip = await run(brut);
       } else slip = await run(brut);
       const t = slip.totals;
       const annual = (x) => Math.round(x * 12 * 100) / 100;
       res.json({
-        brut: slip.brut, net_before_tax: t.net_before_tax, net_social: t.net_social, employee_contrib: t.employee, employer_contrib: t.employer, employer_cost: t.employer_cost,
+        brut: slip.brut, base: Math.round(slip.brut * 100 - extra.bonus_cents - extra.aen_cents) / 100, prime: extra.bonus_cents / 100, aen: t.aen_deduction || 0, retenue_net: t.advance || 0,
+        net_before_tax: t.net_before_tax, net_social: t.net_social, net_taxable: t.net_taxable, pas_rate: pasRate, pas: t.pas || 0, net_paid: t.net_paid,
+        net_before_pas: Math.round((t.net_before_tax - (t.aen_deduction || 0) - (t.advance || 0)) * 100) / 100, employee_contrib: t.employee, employer_contrib: t.employer, employer_cost: t.employer_cost,
+        // Coût réellement décaissé, comme le « coût global » des bulletins : sans l'avantage déjà fourni en nature ni la participation payée par le salarié
+        employer_cash_cost: Math.round((t.employer_cost - (t.aen_deduction || 0) - (t.advance || 0)) * 100) / 100,
         reductions: Math.round(((t.exonerations || 0) + (t.lodeom || 0)) * 100) / 100,
         annual: { brut: annual(slip.brut), employer_cost: annual(t.employer_cost), net_before_tax: annual(t.net_before_tax) },
         cdd_end: contract === 'CDD' ? { precarite_pct: 10, note: "En fin de CDD : indemnité de précarité de 10 % du brut total (sauf exceptions) et indemnité de congés payés de 10 %, si les congés n'ont pas été pris." } : null,

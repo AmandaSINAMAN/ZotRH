@@ -18,6 +18,15 @@ test('simulateur : brut → net et coût, net → brut, minimum apprenti ; indic
   assert.ok(Math.abs(n.brut - 2000) < 1, `brut retrouvé ${n.brut}`);
   const ap = (await call('POST', '/api/simulateur', { mode: 'apprenti_min', contract_type: 'APPRENTISSAGE', age: 19, apprentice_year: 1 })).data;
   assert.equal(ap.apprentice.pct, 43); assert.ok(Math.abs(ap.brut - ap.smic_month * 0.43) < 0.02);
+  // Prime, avantage en nature (soumis puis déduit du net), participation du salarié et impôt à la source
+  const v = (await call('POST', '/api/simulateur', { mode: 'brut', amount: '2500', prime: '100', aen: '300', retenue_net: '200', pas_rate: '3', contract_type: 'CDI' })).data;
+  assert.equal(v.brut, 2900); assert.equal(v.base, 2500); assert.equal(v.aen, 300); assert.equal(v.retenue_net, 200);
+  assert.ok(Math.abs(v.pas - Math.round(v.net_taxable * 3) / 100) < 0.02, JSON.stringify(v));
+  assert.ok(Math.abs(v.net_paid - (v.net_before_tax - 300 - 200 - v.pas)) < 0.02);
+  assert.ok(Math.abs(v.employer_cash_cost - (v.employer_cost - 500)) < 0.02);
+  const vn = (await call('POST', '/api/simulateur', { mode: 'net', amount: String(v.net_before_pas), prime: '100', aen: '300', retenue_net: '200', contract_type: 'CDI' })).data;
+  assert.ok(Math.abs(vn.base - 2500) < 1, `salaire de base retrouvé ${vn.base}`);
+  assert.equal((await call('POST', '/api/simulateur', { mode: 'brut', amount: '2000', pas_rate: '90' })).status, 400);
   // Indicateurs
   await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Hoarau', start_date: '2020-01-06', birth_date: '1990-05-01' });
   const i = (await call('GET', '/api/indicateurs')).data;

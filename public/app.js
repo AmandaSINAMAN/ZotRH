@@ -5210,8 +5210,10 @@ async function viewSimulateur(v, last = null) {
   v.innerHTML = `<h1>Simulateur d'embauche</h1>
     ${modeEmploi('simulateur', ['Avant de recruter ou d\'augmenter quelqu\'un : combien touchera le salarié, et combien cela coûte à l\'entreprise.',
       'Le calcul utilise le même moteur que vos bulletins (Urssaf), avec vos réglages : effectif, LODEOM, mutuelle, prévoyance, versement mobilité.',
-      'Partez du <strong>brut</strong>, du <strong>net</strong> souhaité, ou pour un apprenti du <strong>minimum légal</strong> selon son âge et son année.'])}
+      'Partez du <strong>brut</strong>, du <strong>net</strong> souhaité, ou pour un apprenti du <strong>minimum légal</strong> selon son âge et son année.',
+      'Pour vérifier un bulletin, choisissez le salarié puis ajoutez au besoin la prime, l\'avantage en nature (véhicule, logement), la participation du salarié et son taux d\'impôt : vous obtenez le net à payer.'])}
     <div class="card"><form id="simf" class="grid">
+      <label>Partir d'un salarié (facultatif)<select name="emp" id="simemp"><option value="">Saisie libre</option></select></label>
       <label>Je pars de<select name="mode"><option value="brut">Un salaire brut mensuel</option><option value="net">Un salaire net mensuel souhaité</option><option value="apprenti_min">Le minimum légal d'un apprenti</option></select></label>
       <label>Montant (€ par mois)<input name="amount" inputmode="decimal" placeholder="ex. 2 000" data-allow-empty="1"></label>
       <label>Contrat<select name="contract_type"><option value="CDI">CDI</option><option value="CDD">CDD</option><option value="APPRENTISSAGE">Apprentissage</option></select></label>
@@ -5219,28 +5221,58 @@ async function viewSimulateur(v, last = null) {
       <label class="row small" style="gap:6px;align-self:end"><input type="checkbox" name="cadre" style="width:auto"> Cadre</label>
       <label class="simapp">Âge de l'apprenti<input name="age" inputmode="numeric" value="19"></label>
       <label class="simapp">Année du contrat<select name="apprentice_year"><option value="1">1re année</option><option value="2">2e année</option><option value="3">3e année</option></select></label>
+      <details class="simmore" style="grid-column:1/-1"><summary class="small">Prime, avantage en nature, participation, impôt à la source</summary><div class="grid" style="margin-top:8px">
+        <label>Prime du mois (€)<input name="prime" inputmode="decimal" placeholder="0" data-allow-empty="1"></label>
+        <label>Avantage en nature (€ par mois)<input name="aen" inputmode="decimal" placeholder="ex. véhicule, logement" data-allow-empty="1"></label>
+        <label>Participation du salarié retenue sur le net (€)<input name="retenue_net" inputmode="decimal" placeholder="ex. participation au véhicule" data-allow-empty="1"></label>
+        <label>Taux de prélèvement à la source (%)<input name="pas_rate" inputmode="decimal" placeholder="0" data-allow-empty="1"></label>
+      </div></details>
       <div><button type="submit">Calculer</button></div></form></div>
     <div id="simres"></div>`;
   const f = $('#simf');
   const toggle = () => { const app = f.contract_type.value === 'APPRENTISSAGE'; v.querySelectorAll('.simapp').forEach((x) => { x.hidden = !app; }); if (!app && f.mode.value === 'apprenti_min') f.mode.value = 'brut'; f.amount.disabled = f.mode.value === 'apprenti_min'; };
   f.contract_type.addEventListener('change', toggle); f.mode.addEventListener('change', () => { if (f.mode.value === 'apprenti_min') f.contract_type.value = 'APPRENTISSAGE'; toggle(); }); toggle();
+  // Pré-remplissage depuis la fiche d'un salarié : salaire de base, contrat, horaire, statut, taux d'impôt
+  api('GET', '/api/employees').then((emps) => {
+    const list = emps.filter((e) => e.active !== 0 && !e.hors_effectif && ['CDI', 'CDD', 'APPRENTISSAGE'].includes(e.contract_type));
+    $('#simemp').insertAdjacentHTML('beforeend', list.map((e) => `<option value="${e.id}">${esc(e.first_name)} ${esc(e.last_name)}</option>`).join(''));
+    $('#simemp').addEventListener('change', () => {
+      const e = list.find((x) => String(x.id) === f.emp.value); if (!e) return;
+      f.mode.value = 'brut'; f.contract_type.value = e.contract_type; f.weekly_hours.value = String(e.weekly_hours || 35).replace('.', ',');
+      f.cadre.checked = Boolean(e.cadre); f.amount.value = e.base_salary_cents ? (e.base_salary_cents / 100).toFixed(2).replace('.', ',') : '';
+      f.pas_rate.value = e.pas_rate != null && e.pas_rate !== '' ? String(e.pas_rate).replace('.', ',') : '';
+      toggle();
+      if (!e.base_salary_cents) toast('Salaire de base absent de la fiche : indiquez le montant.');
+    });
+  }).catch(() => {});
   onSubmit(f, async (x) => {
     $('#simres').innerHTML = '<p class="muted small">Calcul en cours…</p>';
-    const r = await api('POST', '/api/simulateur', { ...x, cadre: Boolean(x.cadre) });
+    const r = await api('POST', '/api/simulateur', { ...x, emp: undefined, cadre: Boolean(x.cadre) });
+    const extras = r.prime || r.aen || r.retenue_net || r.pas;
     $('#simres').innerHTML = `<div class="grid">
         <div class="card"><div class="muted small">Salaire brut</div><div class="kpi">${eur(r.brut)}</div><div class="small muted">par mois · ${eur(r.annual.brut)} par an</div></div>
-        <div class="card"><div class="muted small">Net avant impôt (versé au salarié)</div><div class="kpi">${eur(r.net_before_tax)}</div><div class="small muted">avant prélèvement à la source</div></div>
-        <div class="card"><div class="muted small">Coût pour l'entreprise</div><div class="kpi">${eur(r.employer_cost)}</div><div class="small muted">par mois · ${eur(r.annual.employer_cost)} par an</div></div></div>
+        <div class="card"><div class="muted small">Net avant impôt${r.aen || r.retenue_net ? '' : ' (versé au salarié)'}</div><div class="kpi">${eur(r.net_before_tax)}</div><div class="small muted">avant prélèvement à la source</div></div>
+        ${extras ? `<div class="card"><div class="muted small">Net à payer${r.pas ? ' après impôt' : ''}</div><div class="kpi">${eur(r.net_paid)}</div><div class="small muted">${r.aen || r.retenue_net ? 'avantage en nature et participation déduits' : ''}${r.pas ? `${r.aen || r.retenue_net ? ' · ' : ''}impôt ${String(r.pas_rate).replace('.', ',')} %` : ''}</div></div>` : ''}
+        <div class="card"><div class="muted small">Coût pour l'entreprise</div><div class="kpi">${eur(r.employer_cash_cost)}</div><div class="small muted">par mois · ${eur(r.employer_cash_cost * 12)} par an${r.aen ? " · hors valeur de l'avantage en nature" : ''}</div></div></div>
       <div class="card"><h2>Le détail</h2>
+        ${extras ? `<div class="absent"><span>Salaire de base</span><strong>${eur(r.base)}</strong></div>
+        ${r.prime ? `<div class="absent"><span>Prime</span><strong>${eur(r.prime)}</strong></div>` : ''}
+        ${r.aen ? `<div class="absent"><span>Avantage en nature (ajouté au brut, puis déduit du net)</span><strong>${eur(r.aen)}</strong></div>` : ''}` : ''}
         <div class="absent"><span>Cotisations salariales</span><strong>${eur(r.employee_contrib)}</strong></div>
         <div class="absent"><span>Cotisations patronales (après réductions)</span><strong>${eur(r.employer_contrib)}</strong></div>
         ${r.reductions ? `<div class="absent"><span>Dont réductions de cotisations (réduction générale ou LODEOM)</span><strong>− ${eur(r.reductions)}</strong></div>` : ''}
+        ${extras ? `<div class="absent"><span>Net avant impôt</span><strong>${eur(r.net_before_tax)}</strong></div>
+        ${r.retenue_net ? `<div class="absent"><span>Participation du salarié</span><strong>− ${eur(r.retenue_net)}</strong></div>` : ''}
+        ${r.aen ? `<div class="absent"><span>Avantage en nature déjà fourni</span><strong>− ${eur(r.aen)}</strong></div>` : ''}
+        <div class="absent"><span>Net imposable</span><strong>${eur(r.net_taxable)}</strong></div>
+        ${r.pas ? `<div class="absent"><span>Impôt prélevé à la source (${String(r.pas_rate).replace('.', ',')} %)</span><strong>− ${eur(r.pas)}</strong></div>` : ''}
+        <div class="absent"><span>Net à payer</span><strong>${eur(r.net_paid)}</strong></div>` : ''}
         ${r.apprentice ? `<p class="small">Apprenti : minimum légal <strong>${r.apprentice.pct} % du SMIC</strong>, soit ${eur(r.apprentice.min_brut)} brut par mois. ${esc(r.apprentice.note)}</p>` : ''}
         ${r.below_smic ? `<div class="alert medium">Attention : ce brut est inférieur au SMIC pour cet horaire (${eur(r.smic_month)}).</div>` : ''}
         ${r.cdd_end ? `<p class="small">${esc(r.cdd_end.note)}</p>` : ''}
         ${(r.warnings || []).map((w) => `<p class="small muted">${esc(w)}</p>`).join('')}
         <details class="small"><summary>Toutes les cotisations</summary><table><thead><tr><th>Cotisation</th><th class="num">Salarié</th><th class="num">Employeur</th></tr></thead><tbody>${r.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${eur(l.employee)}</td><td class="num">${eur(l.employer)}</td></tr>`).join('')}</tbody></table></details>
-        <p class="small muted">Estimation pour un mois complet (${esc(monthLabel(r.period))}) avec les règles en vigueur ; hors heures supplémentaires, primes et absences. Le minimum de votre convention collective s'applique s'il est plus élevé.</p></div>`;
+        <p class="small muted">Estimation pour un mois complet (${esc(monthLabel(r.period))}) avec les règles en vigueur ; hors heures supplémentaires et absences. Le minimum de votre convention collective s'applique s'il est plus élevé.</p></div>`;
   });
 }
 
