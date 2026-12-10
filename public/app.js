@@ -7310,8 +7310,10 @@ async function viewPaie(v) {
       <label>L'entreprise facture-t-elle de la TVA ?<select name="tva_regime" id="tvareg"><option value="">— À préciser —</option>${[['assujetti', 'Oui, sur toute son activité'], ['non', 'Non (ex. formation exonérée, association) : taxe sur les salaires'], ['partiel', 'En partie : taxe sur les salaires au prorata']].map(([k, l]) => `<option value="${k}" ${st.tva_regime === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label id="tvarat" ${st.tva_regime === 'partiel' ? '' : 'hidden'}>Part du chiffre d'affaires soumise à la TVA (%)<input type="number" step="0.1" min="0" max="100" name="tva_ratio" value="${st.tva_ratio ?? ''}" data-allow-empty="1" placeholder="rapport d'assujettissement"></label>
       <label>Barème LODEOM<select name="lodeom_bareme">${[['', 'Aucun (réduction générale)'], ['compétitivité', 'Compétitivité'], ['compétitivité renforcée', 'Compétitivité renforcée'], ['innovation et croissance', 'Innovation et croissance']].map(([k, l]) => `<option value="${k}" ${k === (st.lodeom_bareme || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label>Complémentaire santé : cotisation totale (€/mois)<input name="mutuelle_euros" inputmode="decimal" value="${st.mutuelle_euros ?? ''}" data-allow-empty="1"></label>
-      <label>Part employeur de la mutuelle (%)<input type="number" step="1" min="50" max="100" name="mutuelle_employer_pct" value="${st.mutuelle_employer_pct}"></label>
+      ${(() => { const tot = st.mutuelle_euros, pe = st.mutuelle_employer_pct ?? 50; const emp = tot != null ? Math.round(tot * pe) / 100 : null; const sal = tot != null ? Math.round((tot - emp) * 100) / 100 : null;
+        const f2 = (x) => (x == null ? '' : x.toFixed(2).replace('.', ','));
+        return `<label>Mutuelle : part du salarié (€ par mois)<input name="mut_sal" inputmode="decimal" value="${f2(sal)}" data-allow-empty="1" placeholder="ex. 27,77"></label>
+      <label>Mutuelle : part de l'employeur (€ par mois)<input name="mut_emp" inputmode="decimal" value="${f2(emp)}" data-allow-empty="1" placeholder="ex. 27,77"><small class="muted">Au moins la moitié du total (obligation légale).</small></label>`; })()}
       <label>Prévoyance tranche 1 : salarié (%)<input type="number" step="0.001" name="prev_employee_pct" value="${st.prev_employee_pct}"></label>
       <label>Prévoyance tranche 1 : employeur (%)<input type="number" step="0.001" name="prev_employer_pct" value="${st.prev_employer_pct}"></label>
       <label>Prévoyance tranche 2 : salarié (%)<input type="number" step="0.001" name="prev_employee_pct_t2" value="${st.prev_employee_pct_t2 ?? ''}" data-allow-empty="1" placeholder="= tranche 1"></label>
@@ -7387,7 +7389,16 @@ async function viewPaie(v) {
       <p class="small muted">Déclarée et payée aux impôts (espace professionnel impots.gouv, formulaires 2501 et 2502), pas à l'Urssaf. Rythme selon la taxe de l'année précédente : ${t.rhythm}. Les apprentis sont exonérés. Faites confirmer votre situation par votre centre des impôts.</p>`;
     $('#lodcard').after(card);
   }).catch(() => {});
-  onSubmit($('#psf'), async (d) => { d.mutuelle_euros = d.mutuelle_euros === '' || d.mutuelle_euros == null ? '' : String(d.mutuelle_euros).replace(',', '.');
+  onSubmit($('#psf'), async (d) => {
+    // Mutuelle saisie en euros (part salarié, part employeur) : convertie en cotisation totale et part employeur en %
+    const eu = (x) => (x == null || String(x).trim() === '' ? null : Number(String(x).replace(/\s/g, '').replace(',', '.')));
+    const ms = eu(d.mut_sal), me = eu(d.mut_emp); delete d.mut_sal; delete d.mut_emp;
+    if (ms == null && me == null) d.mutuelle_euros = '';
+    else {
+      if (!(ms >= 0) || !(me >= 0) || ms + me <= 0) throw new Error('Montants de mutuelle invalides');
+      if (me < ms) throw new Error("La part de l'employeur doit être au moins égale à celle du salarié (50 % minimum).");
+      d.mutuelle_euros = String(Math.round((ms + me) * 100) / 100); d.mutuelle_employer_pct = String(Math.round(me / (ms + me) * 1e6) / 1e4);
+    }
     if (d.km_rate) d.km_rate = String(d.km_rate).replace(',', '.'); await api('PUT', '/api/paie/settings', d); toast('Paramètres de paie enregistrés'); viewPaie(v); });
 }
 
