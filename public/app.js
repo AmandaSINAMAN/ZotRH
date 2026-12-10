@@ -7261,7 +7261,9 @@ async function viewPaie(v) {
     <div class="card row" style="justify-content:space-between">
       <div class="row"><label style="margin:0">Mois<input type="month" id="pper" value="${period}"></label>
         <button id="prun">Calculer la paie</button><span class="small muted" id="pselinfo">Tous les salariés · cochez-en pour n'en traiter que quelques-uns</span>
-        <label class="ghost-file"><input type="file" id="pcmp" accept="application/pdf" hidden><span class="btnlike">Comparer avec mes bulletins actuels (PDF)</span></label></div>
+        <label class="ghost-file"><input type="file" id="pcmp" accept="application/pdf" hidden><span class="btnlike">Comparer avec mes bulletins actuels (PDF)</span></label>
+        <details class="pclr"><summary class="btnlike">Remettre à zéro</summary><div class="pclr-box"><p class="small muted" style="margin:0 0 8px">Efface les bulletins calculés mais <strong>non validés</strong>. Les bulletins validés (déjà dans le coffre-fort des salariés) ne sont jamais effacés.</p>
+          <div class="row"><button class="ghost small" id="pclr1">Effacer ce mois</button><button class="ghost small danger-t" id="pclrall">Effacer tous les mois</button></div></div></details></div>
       <button id="pval" class="secondary" ${data.payroll_live && done.some((r) => r.status === 'draft') ? '' : 'disabled'}>Valider et publier les bulletins</button></div>
     <div id="pcmpres"></div>
     <div class="card"><div class="table-wrap"><table>
@@ -7360,6 +7362,18 @@ async function viewPaie(v) {
   v.querySelectorAll('[data-psel]').forEach((x) => x.addEventListener('change', selInfo));
   $('#pselall').addEventListener('change', (ev) => { v.querySelectorAll('[data-psel]').forEach((x) => { x.checked = ev.target.checked; }); selInfo(); });
   $('#prun').addEventListener('click', async () => { $('#prun').disabled = true; try { const r = await api('POST', `/api/paie/${period}/run`, { employee_ids: picked() }); toast(`${r.computed} bulletin(s) calculé(s)`); viewPaie(v); } catch (e) { toast(e.message); $('#prun').disabled = false; } });
+  const clearSlips = async (allPeriods) => {
+    const ids = picked();
+    const who = ids.length ? `des ${ids.length} salarié(s) coché(s)` : 'de tous les salariés';
+    const when = allPeriods ? 'de tous les mois' : `de ${monthLabel(period)}`;
+    if (!confirm(`Effacer les bulletins non validés ${who} ${when} ? Vous pourrez les recalculer ensuite avec « Calculer la paie ». Les bulletins validés ne sont pas touchés.`)) return;
+    try {
+      const r = await api('POST', `/api/paie/${period}/clear`, { employee_ids: ids, all_periods: allPeriods });
+      toast(`${r.deleted} bulletin(s) effacé(s)${r.kept_validated ? ` · ${r.kept_validated} validé(s) conservé(s)` : ''}`); viewPaie(v);
+    } catch (e) { toast(e.message); }
+  };
+  $('#pclr1').addEventListener('click', () => clearSlips(false));
+  $('#pclrall').addEventListener('click', () => clearSlips(true));
   $('#pval').addEventListener('click', async () => {
     const ids = picked();
     if (!confirm(`Valider ${ids.length ? `les bulletins des ${ids.length} salarié(s) coché(s)` : 'tous les bulletins'} de ${monthLabel(period)} ? Ils seront publiés dans le coffre-fort des salariés et les nets transmis au virement. Un bulletin validé n'est plus modifiable.`)) return;

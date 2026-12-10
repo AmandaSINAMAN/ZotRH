@@ -125,10 +125,15 @@ async function renderBulletin({ company, employee, slip, draft = false, leaveBal
   for (const l of detail) { T(l.label, cols.label, y); R(fmt(l.amount), cols.pat, y); y -= 12; }
   if (slip.totals.ijss_net) { T('Indemnités journalières nettes (subrogation)', cols.label, y); R(fmt(slip.totals.ijss_net), cols.pat, y); y -= 12; }
   for (const [label, val, sign] of [['Frais professionnels remboursés', otherExpenses > 0.004 ? otherExpenses : 0, 1], ['Avantage en nature (déjà fourni)', slip.totals.aen_deduction, -1],
-    ['Titres-restaurant (part salariale)', slip.totals.meals, -1], ['Acompte déjà versé', slip.totals.advance, -1]]) {
+    ['Titres-restaurant (part salariale)', slip.totals.meals, -1]]) {
     if (!val) continue;
     T(label, cols.label, y); R(`${sign < 0 ? '-' : ''}${fmt(val)}`, cols.pat, y); y -= 12;
   }
+  // Retenues sur le net : chaque élément sous son nom (participation véhicule…), le reste en acompte
+  const netLines = slip.totals.advance_lines || [];
+  for (const l of netLines) { T(l.label, cols.label, y); R(`-${fmt(l.amount)}`, cols.pat, y); y -= 12; }
+  const acompte = Math.round(((slip.totals.advance || 0) - netLines.reduce((a, l) => a + l.amount, 0)) * 100) / 100;
+  if (acompte > 0.004) { T('Acompte déjà versé', cols.label, y); R(`-${fmt(acompte)}`, cols.pat, y); y -= 12; }
   box(`NET PAYÉ (virement le ${lastDay}/${String(m0).padStart(2, '0')}/${y0})`, slip.totals.net_paid, true);
   y -= 2;
   if (st.show_cost) T(`Coût total employeur : ${fmt(slip.totals.employer_cost)} €`, cols.label, y, { color: grey });

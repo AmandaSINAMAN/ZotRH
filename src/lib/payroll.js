@@ -307,6 +307,8 @@ async function computePayslip({ period, company, employee, vars = {} }) {
   if (kmAmount) expenseLines.push({ label: `Frais kilométriques (${kmQty} km)`, amount: kmAmount });
   // Retenues sur le net : acompte déjà versé, part salariale des titres-restaurant, avantage en nature déjà fourni
   const advance = r2((vars.advance_cents || 0) / 100 + itemList.filter((it) => it.treatment === 'retenue_net').reduce((s, it) => s + (amt(it) || 0), 0));
+  // Détail des retenues sur le net, une ligne par élément (participation à un avantage, remboursement de prêt…)
+  const netLines = itemList.filter((it) => it.treatment === 'retenue_net' && amt(it)).map((it) => ({ label: it.label, amount: r2(amt(it)) }));
   const mealCount = Number(vars.meal_count || 0) + itemList.filter((it) => it.treatment === 'tr').reduce((s, it) => s + Number(it.value || 0), 0);
   const meals = r2(mealCount * ((company.tr_value_cents || 0) / 100) * (1 - (company.tr_employer_pct ?? 50) / 100));
   if (mealCount && !company.tr_value_cents) warnings.push('Titres-restaurant saisis sans valeur du titre : renseignez-la dans les paramètres de paie.');
@@ -320,7 +322,7 @@ async function computePayslip({ period, company, employee, vars = {} }) {
     period, gross, brut, lines,
     totals: {
       employee: totalEmployee, employer: totalEmployer, net_before_tax: netBefore, net_taxable: netTaxable,
-      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, conges: cpInfo, km_amount: kmAmount, aen_deduction: aenTotal, advance, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
+      expenses, expense_lines: expenseLines, ijss_net: subrogationNet, conges: cpInfo, km_amount: kmAmount, aen_deduction: aenTotal, advance, advance_lines: netLines, meals, pas_rate: appliedRate, pas_neutral: pasRate == null, pas_base: pasBase, pas, net_paid: netPaid, net_social: netSocial, employer_cost: r2(brut + totalEmployer),
       exonerations: r2(exoEmployer), lodeom: r2(lodeom),
     },
     parameters: { smic_hourly: v('SMIC . horaire'), pmss: v('plafond sécurité sociale'), monthly_hours: monthlyHours },

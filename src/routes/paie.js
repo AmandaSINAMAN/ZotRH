@@ -384,6 +384,24 @@ function register(app, ctx) {
     } catch (err) { next(err); }
   });
 
+  // Remise à zéro : efface les bulletins NON validés (un mois, ou tous les mois ; tous les salariés ou seulement les cochés).
+  // Un bulletin validé est un document légal publié au coffre-fort : il n'est jamais effacé ici.
+  app.post('/api/paie/:period/clear', auth, role('admin'), (req, res, next) => {
+    try {
+      const period = checkPeriod(req.params.period);
+      const c = company(req.user.company_id);
+      const b = req.body || {};
+      const allPeriods = b.all_periods === true;
+      const only = Array.isArray(b.employee_ids) && b.employee_ids.length ? new Set(b.employee_ids.map(Number)) : null;
+      const rows = q.all(`SELECT id, employee_id, status FROM payslips WHERE company_id = ?${allPeriods ? '' : ' AND period = ?'}`, ...(allPeriods ? [c.id] : [c.id, period]))
+        .filter((p) => !only || only.has(p.employee_id));
+      const drafts = rows.filter((p) => p.status !== 'validated');
+      for (const p of drafts) q.run("DELETE FROM payslips WHERE id = ? AND status != 'validated'", p.id);
+      audit(req, 'paie.clear', { period: allPeriods ? 'tous' : period, count: drafts.length });
+      res.json({ deleted: drafts.length, kept_validated: rows.length - drafts.length });
+    } catch (err) { next(err); }
+  });
+
   app.put('/api/paie/:period/:employeeId', auth, role('admin'), async (req, res, next) => {
     try {
       const period = checkPeriod(req.params.period);
