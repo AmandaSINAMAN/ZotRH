@@ -109,7 +109,7 @@ function register(app, ctx) {
   const withHeadcount = (c) => ({ ...c, headcount: headcountOf(c.id) });
 
   /** Moteurs et contrôles choisis par l'entreprise. */
-  const controlsOf = (c) => { let x = {}; try { x = JSON.parse(c.controls || '{}'); } catch { x = {}; } return { urssaf_online: x.urssaf_online !== false, openfisca_url: x.openfisca_url || '', vm_ref: Boolean(x.vm_ref) }; };
+  const controlsOf = (c) => { let x = {}; try { x = JSON.parse(c.controls || '{}'); } catch { x = {}; } return { urssaf_online: x.urssaf_online !== false, openfisca_url: x.openfisca_url || '', vm_ref: x.vm_ref !== false }; };
 
   /** Établissement du salarié pour le versement mobilité : son site, sinon le seul site de l'entreprise.
    *  Taux non saisi : taux de référence de la commune si l'entreprise l'a choisi. */
@@ -693,6 +693,29 @@ function register(app, ctx) {
   const APPRENTI = { 1: [27, 43, 53, 100], 2: [39, 51, 61, 100], 3: [55, 67, 78, 100] };
   const apprentiPct = (age, year) => { const row = APPRENTI[Math.min(3, Math.max(1, Number(year) || 1))]; const a = Number(age) || 18; return a < 18 ? row[0] : a <= 20 ? row[1] : a <= 25 ? row[2] : row[3]; };
   // Réglages de paie qui changent le résultat : affichés avant le calcul, pour comprendre un écart avec un bulletin
+  /** Versement mobilité : dû à partir de 11 salariés, taux de l'établissement (saisi ou taux de référence de la commune). */
+  function vmCheck(c) {
+    const hc = headcountOf(c.id);
+    const sites = q.all('SELECT name, commune_insee, vm_rate FROM sites WHERE company_id = ?', c.id);
+    const rateOf = (s) => (s.vm_rate != null ? Number(s.vm_rate) : s.commune_insee && controlsOf(c).vm_ref ? Communes.byInsee[s.commune_insee]?.vm_ref ?? null : null);
+    if (hc < 11) return { key: 'vm', label: 'Versement mobilité', ok: true, value: `non dû (moins de 11 salariés : ${hc})`, hint: 'Ligne « Versement mobilité » dans les autres contributions de l\'employeur.' };
+    const missing = sites.filter((s) => rateOf(s) == null);
+    const rates = [...new Set(sites.map(rateOf).filter((x) => x != null))];
+    return { key: 'vm', label: 'Versement mobilité', ok: sites.length > 0 && !missing.length,
+      value: !sites.length ? 'aucun site : ajoutez votre établissement (Paramètres › Sites)' : missing.length ? `commune à indiquer pour ${missing.map((s) => s.name).join(', ')} (Paramètres › Sites)` : `${rates.map((r) => `${String(r).replace('.', ',')} %`).join(', ')} (commune de l'établissement)`,
+      hint: 'Dû à partir de 11 salariés ; le taux dépend de la commune (Sainte-Marie, Saint-Denis : 2 %).', fix: 'sites' };
+  }
+  /** Taux de prélèvement à la source : salariés sans taux = taux neutre (souvent trop élevé ou trop bas). */
+  function pasCheck(c) {
+    const today = R.localDate(clock());
+    const emps = q.all('SELECT first_name, last_name, pas_rate, start_date, end_date, exit_date, active, hors_effectif FROM employees WHERE company_id = ?', c.id)
+      .filter((e) => !e.hors_effectif && e.active !== 0 && (!e.start_date || e.start_date <= today) && !((e.exit_date || e.end_date) && (e.exit_date || e.end_date) < today));
+    const none = emps.filter((e) => e.pas_rate == null);
+    return { key: 'pas', label: "Taux d'impôt (prélèvement à la source)", ok: !none.length,
+      value: none.length ? `manquant pour ${none.length} salarié(s) : ${none.slice(0, 4).map((e) => `${e.first_name} ${String(e.last_name || '').toUpperCase()}`).join(', ')}${none.length > 4 ? '…' : ''}` : 'renseigné pour tous les salariés',
+      hint: 'À saisir sur la fiche du salarié, ou automatiquement avec l\'import des comptes rendus net-entreprises.', fix: 'pas' };
+  }
+
   app.get('/api/simulateur/reglages', auth, role('admin'), (req, res) => {
     const c = company(req.user.company_id);
     const eur = (cents) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
@@ -704,6 +727,8 @@ function register(app, ctx) {
       { key: 'lodeom', label: 'Exonération LODEOM (Outre-mer)', ok: Boolean(c.lodeom_bareme), value: c.lodeom_bareme ? `barème ${c.lodeom_bareme}` : 'non choisie : réduction générale appliquée à la place', hint: 'Figure sur le bulletin : « Exonérations, écrêtements et allégements ».' },
       { key: 'at', label: 'Taux accidents du travail', ok: c.at_rate != null, value: c.at_rate != null ? `${String(c.at_rate).replace('.', ',')} %` : 'non renseigné : taux moyen utilisé', hint: 'Ligne « Accidents du travail » du bulletin (ex. 1,25 %).' },
       { key: 'mutuelle', label: 'Mutuelle', ok: mut, value: mut ? `salarié ${eur(c.mutuelle_cents - mutEmp * 100)}, employeur ${eur(mutEmp * 100)}` : 'non renseignée', hint: 'Ligne « Complémentaire santé » du bulletin.' },
+      vmCheck(c),
+      pasCheck(c),
       { key: 'prevoyance', label: 'Prévoyance', ok: prevFixed || prevPct, value: prevFixed ? `salarié ${eur(c.prev_employee_cents || 0)}, employeur ${eur(c.prev_employer_cents || 0)}` : prevPct ? `salarié ${String(c.prev_employee_pct).replace('.', ',')} %, employeur ${String(c.prev_employer_pct).replace('.', ',')} %` : 'non renseignée', hint: 'Ligne « Complémentaire incapacité-invalidité-décès » du bulletin.' },
     ]);
   });

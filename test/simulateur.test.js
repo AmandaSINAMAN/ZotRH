@@ -30,6 +30,8 @@ test('simulateur : brut → net et coût, net → brut, minimum apprenti ; indic
   // Réglages affichés et prévoyance en montant fixe
   let reg = (await call('GET', '/api/simulateur/reglages')).data;
   assert.ok(reg.find((x) => x.key === 'prevoyance' && !x.ok));
+  assert.ok(reg.find((x) => x.key === 'vm' && x.ok && /non dû/.test(x.value)), 'versement mobilité non dû sous 11 salariés');
+  assert.ok(reg.find((x) => x.key === 'pas'), 'contrôle du taux d\'impôt');
   await call('PUT', '/api/paie/settings', { prev_employee_euros: '30,60', prev_employer_euros: '30,60', mutuelle_euros: '55.54', mutuelle_employer_pct: '50' });
   reg = (await call('GET', '/api/simulateur/reglages')).data;
   assert.match(reg.find((x) => x.key === 'prevoyance').value, /30,60/); assert.match(reg.find((x) => x.key === 'mutuelle').value, /salarié 27,77 €, employeur 27,77 €/);

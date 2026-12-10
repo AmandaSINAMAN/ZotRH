@@ -151,8 +151,14 @@ function register(app, ctx) {
     const list = Array.isArray(b.items) ? b.items.filter((x) => x && x.kind) : [];
     if (!list.length) throw bad('Aucun élément à ajouter');
     if (list.length > 50) throw bad('50 éléments au plus à la fois');
+    // Saisie groupée : les mêmes éléments pour plusieurs salariés d'un coup (tout ou rien)
+    const targets = Array.isArray(b.employee_ids) && b.employee_ids.length ? [...new Set(b.employee_ids.map(Number))] : [b.employee_id];
+    if (targets.length > 300) throw bad('300 salariés au plus à la fois');
     db.exec('BEGIN');
-    try { const ids = addItems(req, period, b.employee_id, list); db.exec('COMMIT'); res.status(201).json({ ids }); } catch (e) { db.exec('ROLLBACK'); throw e; }
+    try {
+      const ids = []; for (const id of targets) ids.push(...addItems(req, period, id, list));
+      db.exec('COMMIT'); res.status(201).json({ ids, employees: targets.length });
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
   });
 
   // Arrêter un élément « tous les mois » à partir d'un mois (ce mois-là et les suivants non transmis sont retirés)
