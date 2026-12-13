@@ -74,6 +74,7 @@ const indicateurs = require('./routes/indicateurs');
 const bienetre = require('./routes/bienetre');
 const impact = require('./routes/impact');
 const taches = require('./routes/taches');
+const googleTasks = require('./routes/googletasks');
 const { distanceMeters } = require('./lib/geo');
 
 const SESSION_DAYS = 7;
@@ -2543,7 +2544,8 @@ function createApp(db, opts = {}) {
   indicateurs.register(app, { q, auth, role, clock });
   bienetre.register(app, { q, db, auth, role, audit, bad, HttpError, clock });
   impact.register(app, { q, auth, role, clock });
-  const tch = taches.register(app, { q, db, auth, role, bad, HttpError, clock, encrypt, decrypt, ownEmployee });
+  const google = googleTasks.register(app, { q, auth, audit, bad, HttpError, fetchImpl, noTimer: Boolean(opts.noTimers) });
+  const tch = taches.register(app, { q, db, auth, role, bad, HttpError, clock, encrypt, decrypt, ownEmployee, google });
   const ccn = veilleccn.register(app, { q, auth, role, audit, bad, clock, fetchImpl });
   actualites.register(app, { q, role, bad, audit, auth, clock, fetchImpl, ccn, keyParameters: require('./lib/payroll').keyParameters });
   qualiopiRoutes.register(app, { q, db, auth, role, audit, bad, HttpError, clock, synthese: sv.qualiopi, ccnState: ccn.stateFor, vaultPath });

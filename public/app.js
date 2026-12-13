@@ -296,13 +296,12 @@ async function viewHome(v) {
       </div></header>
     <section class="home-hello"><h1>${hour < 12 ? 'Bonjour' : hour < 18 ? 'Bon après-midi' : 'Bonsoir'}${e.first_name ? ` ${esc(e.first_name)}` : ''}</h1>
       <p class="muted">Que souhaitez-vous faire ?</p></section>
-    ${['admin', 'manager'].includes(NAV_ROLE) && ROUTES['#/taches'] ? '<div class="card htasks" id="htasks" style="margin-bottom:16px"></div>' : ''}
     ${NAV_ROLE === 'employee' && ME.employee ? '<div class="card htodo" id="htodo" hidden style="margin-bottom:16px"></div><div class="card" id="hbank" hidden style="margin-bottom:16px"></div>' : ''}
     <div class="home-tiles">${doms.map((d, i) => {
       const go = d.items.find(([h]) => h === DOMAIN_PREF[d.name])?.[0] || d.items[0][0];
       const sub = few ? (SECTIONS.includes(sectionOf(d.items[0][1])) ? sectionOf(d.items[0][1]) : '') : d.items.slice(0, 3).map(([, r]) => r.label).join(' · ') + (d.items.length > 3 ? '…' : '');
       return `<a class="htile t-${DOMAIN_TONE[i % DOMAIN_TONE.length]}" href="${go}"><span class="htile-i">${navIcon(go)}</span><strong>${esc(d.name)}</strong><small>${esc(sub)}</small><span class="htile-go" aria-hidden="true">›</span></a>`;
-    }).join('')}</div>
+    }).join('')}${['admin', 'manager'].includes(NAV_ROLE) && ROUTES['#/taches'] ? '<div class="htile htasks-tile t-bleu" id="htasks"></div>' : ''}</div>
     <a class="home-guide" href="#/guide"><span class="htile-i">${navIcon('#/apprendre')}</span><span><strong>Catalogue et mode d'emploi</strong><small>Tout ce que vous pouvez faire dans ZotRH, pas à pas</small></span><span class="htile-go" aria-hidden="true">›</span></a>
   </div>`;
   v.querySelectorAll('[data-vw]').forEach((b) => b.addEventListener('click', () => { if (VIEW === b.dataset.vw) return; VIEW = b.dataset.vw; try { localStorage.setItem('zotrh-view', VIEW); } catch { /* */ } router(); }));
@@ -335,28 +334,28 @@ async function viewHome(v) {
   }).catch(() => {});
 }
 
-/** Accueil (administrateur, responsable) : les tâches qui comptent maintenant, et un ajout rapide. */
+/** Accueil (administrateur, responsable) : tuile « Mes tâches » dans la grille, avec les tâches du moment et un ajout rapide. */
 async function homeTasks(box) {
   let d;
-  try { d = await api('GET', '/api/taches'); } catch { box.hidden = true; return; }
+  try { d = await api('GET', '/api/taches'); } catch { box.remove(); return; }
   if (!document.body.contains(box)) return;
   const today = d.today, soon = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10);
   const open = d.items.filter((t) => !t.done_at && t.kind !== 'idee');
   const late = open.filter((t) => t.due_date && t.due_date < today).length;
   const shown = open.filter((t) => !t.due_date || t.due_date <= soon || t.starred)
-    .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999')).slice(0, 5);
-  const when = (t) => (!t.due_date ? '' : t.due_date < today ? `<span class="pill bad">en retard · ${fr(t.due_date)}</span>` : t.due_date === today ? '<span class="pill warn">aujourd\'hui</span>' : `<span class="pill">${fr(t.due_date)}</span>`);
-  box.innerHTML = `<div class="htasks-h"><h2>Mes tâches ${late ? `<span class="pill bad">${late} en retard</span>` : ''}</h2><a href="#/taches" class="small">Tout voir ›</a></div>
-    ${shown.length ? `<ul class="htasks-l">${shown.map((t) => `<li><input type="checkbox" class="tk-check" data-hkdone="${t.id}" aria-label="Marquer comme fait"><span class="htasks-t">${t.starred ? '<span class="tk-star on" aria-hidden="true">★</span> ' : ''}${esc(t.title)}</span>${when(t)}</li>`).join('')}</ul>`
-      : `<p class="small muted">${open.length ? `Rien d'urgent cette semaine (${open.length} tâche${open.length > 1 ? 's' : ''} en attente).` : 'Aucune tâche en cours.'}</p>`}
-    <form id="hkadd" class="htasks-add"><input name="title" maxlength="300" placeholder="Noter une tâche…" autocomplete="off" required><input type="date" name="due_date" aria-label="Échéance"><button>Ajouter</button></form>`;
+    .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999')).slice(0, 4);
+  const when = (t) => (!t.due_date ? '' : t.due_date < today ? '<span class="pill bad">retard</span>' : t.due_date === today ? '<span class="pill warn">auj.</span>' : `<span class="pill">${fr(t.due_date).slice(0, 5)}</span>`);
+  box.innerHTML = `<a class="htk-h" href="#/taches"><span class="htile-i">${navIcon('#/taches')}</span><strong>Mes tâches</strong>${late ? `<span class="pill bad">${late} en retard</span>` : ''}<span class="htile-go" aria-hidden="true">›</span></a>
+    ${shown.length ? `<ul class="htk-l">${shown.map((t) => `<li><input type="checkbox" class="tk-check" data-hkdone="${t.id}" aria-label="Marquer comme fait"><span class="htk-t" title="${esc(t.title)}">${esc(t.title)}</span>${when(t)}</li>`).join('')}</ul>`
+      : `<small class="htk-empty">${open.length ? 'Rien d\'urgent cette semaine.' : 'Aucune tâche en cours.'}</small>`}
+    <form id="hkadd" class="htk-add"><input name="title" maxlength="300" placeholder="Noter une tâche…" autocomplete="off" required aria-label="Nouvelle tâche"><button aria-label="Ajouter" title="Ajouter">+</button></form>`;
   box.querySelectorAll('[data-hkdone]').forEach((b) => b.addEventListener('change', async () => {
     try { await api('PUT', `/api/taches/${b.dataset.hkdone}`, { done: true }); toast('Bravo, c\'est fait'); homeTasks(box); api('GET', '/api/taches/count').then((c) => setBadge('nb-taches', c.due)).catch(() => {}); } catch (e) { toast(e.message, 'err'); }
   }));
   box.querySelector('#hkadd').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(ev.target));
-    try { await api('POST', '/api/taches', { title: f.title, due_date: f.due_date || null }); toast('Tâche ajoutée'); await homeTasks(box); box.querySelector('#hkadd input[name=title]')?.focus(); api('GET', '/api/taches/count').then((c) => setBadge('nb-taches', c.due)).catch(() => {}); } catch (e) { toast(e.message, 'err'); }
+    try { await api('POST', '/api/taches', { title: f.title }); toast('Tâche ajoutée'); await homeTasks(box); box.querySelector('#hkadd input[name=title]')?.focus(); } catch (e) { toast(e.message, 'err'); }
   });
 }
 
@@ -8293,28 +8292,66 @@ function tkGcal(t, today) {
   const p = new URLSearchParams({ action: 'TEMPLATE', text: `${t.kind === 'rappel' ? 'Rappel' : 'À faire'} : ${t.title}`, dates: `${day.replace(/-/g, '')}/${next.replace(/-/g, '')}`, details: 'Tâche ZotRH (Pilotage › Mes tâches)' });
   return `https://calendar.google.com/calendar/render?${p}`;
 }
-/** Carte « Mes tâches dans mon agenda » : abonnement automatique (lien secret) ou ajout tâche par tâche. */
-async function tkAgendaCard(box) {
-  const f = await api('GET', '/api/calendar').catch(() => ({ active: false }));
-  const on = f.active && f.include_tasks;
-  box.innerHTML = `<details class="card tk-cal"><summary><strong>Mes tâches dans Google Agenda</strong> <span class="pill ${on ? 'ok' : ''}">${on ? 'activé' : 'non activé'}</span></summary>
-    <p class="small muted">Deux façons de faire :</p>
-    <ol class="small">
-      <li><strong>Automatique</strong> : activez l'option ci-dessous, puis cliquez une seule fois sur « Ajouter à Google Agenda ». Vos tâches datées apparaissent alors le jour prévu, sans le détail de la note. Google Agenda se met à jour tout seul, mais avec du retard (souvent quelques heures).</li>
-      <li><strong>Tâche par tâche</strong> : le bouton « Agenda » à côté d'une tâche l'ajoute tout de suite dans Google Agenda.</li>
-    </ol>
-    <label class="small"><input type="checkbox" id="tkcalon" ${on ? 'checked' : ''} style="width:auto"> Envoyer mes tâches datées dans mon agenda</label>
-    ${f.active ? `<div class="row" style="margin-top:8px"><a href="${esc(f.google)}" target="_blank" rel="noopener"><button type="button">Ajouter à Google Agenda</button></a><a href="${esc(f.webcal)}"><button type="button" class="ghost">Outlook / iPhone</button></a></div>
-      <p class="small muted">C'est le même lien que « Mon planning dans mon agenda » : si vous l'avez déjà ajouté à Google, vous n'avez rien d'autre à faire. Ne partagez pas ce lien : il donne accès au titre de vos tâches.</p>` : ''}
-    <p class="small muted">Google Tasks (la liste de tâches de Google) ne peut pas être reliée directement : Google ne le permet qu'avec une autorisation spéciale. Les tâches arrivent donc dans Google Agenda, qui les affiche le bon jour et peut vous envoyer un rappel.</p>
+/** Carte « Synchroniser » de Mes tâches : Google Tasks (dans les deux sens) et Google Agenda (tâches choisies ou toutes). */
+function tkSyncCard(box, g, f, rerender) {
+  const calOn = f.active && f.include_tasks;
+  const gState = !g.configured ? '<span class="pill">à activer</span>' : g.connected ? '<span class="pill ok">connecté</span>' : '<span class="pill">non connecté</span>';
+  const open = TK_SYNC_OPEN || (g.connected && g.last_error) ? ' open' : '';
+  box.innerHTML = `<details class="card tk-cal"${open}><summary><strong>Google Tasks et Google Agenda</strong> ${gState}</summary>
+    <p class="small muted">Vous choisissez tâche par tâche ce qui part chez Google : boutons « Google Tasks » et « Agenda » sur chaque ligne.</p>
+    <div class="tk-sync-grid">
+      <div><h3>Google Tasks</h3>
+        ${!g.configured ? `<p class="small">Pour relier ZotRH à Google Tasks, il faut une autorisation de Google, à créer une seule fois (environ 15 minutes).</p>
+          <details class="small"><summary>Voir les étapes</summary><ol class="tk-steps">
+            <li>Allez sur <strong>console.cloud.google.com</strong> avec votre compte Google, créez un projet nommé « ZotRH ».</li>
+            <li>Menu « API et services » › « Bibliothèque » : cherchez <strong>Google Tasks API</strong>, cliquez « Activer ».</li>
+            <li>« Écran de consentement OAuth » (ou « Google Auth Platform ») : type <strong>Externe</strong>, nom « ZotRH », votre e-mail. Dans « Audience », cliquez <strong>Publier l'application</strong> (sinon la connexion se coupe tous les 7 jours).</li>
+            <li>« Identifiants » (ou « Clients ») › « Créer un ID client OAuth » › type <strong>Application Web</strong>. Dans « URI de redirection autorisés », collez : <code>${esc(g.redirect_uri)}</code></li>
+            <li>Google affiche un <strong>ID client</strong> et un <strong>code secret</strong>. Ajoutez-les sur le serveur dans le fichier de réglages (lignes <code>GOOGLE_CLIENT_ID=</code> et <code>GOOGLE_CLIENT_SECRET=</code>), puis lancez la mise à jour. Ne les envoyez à personne, et pas en capture d'écran.</li>
+          </ol></details>`
+        : !g.connected ? `<p class="small">Vos tâches ZotRH et la liste « ZotRH » de Google Tasks restent identiques : cochée d'un côté, cochée de l'autre. Une tâche ajoutée dans Google Tasks (téléphone, Gmail) arrive aussi dans ZotRH.</p>
+          <button type="button" id="gconnect">Connecter mon compte Google</button>
+          <p class="small muted">Google peut afficher « application non validée » : c'est normal, c'est votre propre application. Cliquez « Paramètres avancés » puis « Accéder à ZotRH ».</p>`
+        : `<p class="small">Liste <strong>« ZotRH »</strong> dans Google Tasks. ${g.last_sync_at ? `Dernière synchronisation : ${dateTime(g.last_sync_at + 'Z')}.` : ''}</p>
+          ${g.last_error ? `<p class="small bad-t">Dernier essai en erreur : ${esc(g.last_error)}</p>` : ''}
+          <label class="small"><input type="checkbox" id="gauto" ${g.auto_new ? 'checked' : ''} style="width:auto"> Envoyer automatiquement mes nouvelles tâches</label>
+          <div class="row" style="margin-top:8px"><button type="button" id="gsyncnow">Synchroniser maintenant</button><button type="button" class="ghost danger" id="gdisc">Déconnecter</button></div>
+          <p class="small muted">Le titre, la note et la date partent dans Google. Supprimer une tâche dans Google la garde dans ZotRH.</p>`}
+      </div>
+      <div><h3>Google Agenda</h3>
+        <p class="small">Les tâches avec le bouton <strong>« Agenda »</strong> allumé apparaissent le jour prévu dans votre agenda (titre seulement, jamais la note).</p>
+        <label class="small"><input type="checkbox" id="tkcalon" ${calOn ? 'checked' : ''} style="width:auto"> Mettre aussi <strong>toutes</strong> mes tâches datées</label>
+        ${f.active ? `<div class="row" style="margin-top:8px"><a href="${esc(f.google)}" target="_blank" rel="noopener"><button type="button">Ajouter à Google Agenda</button></a><a href="${esc(f.webcal)}"><button type="button" class="ghost">Outlook / iPhone</button></a></div>
+          <p class="small muted">À faire une seule fois. Google Agenda se met à jour tout seul, avec un peu de retard (quelques heures). Ne partagez pas ce lien.</p>`
+        : '<p class="small muted">Allumez « Agenda » sur une tâche : le bouton « Ajouter à Google Agenda » apparaît ici.</p>'}
+      </div>
+    </div>
   </details>`;
+  box.querySelector('details').addEventListener('toggle', (ev) => { TK_SYNC_OPEN = ev.target.open; });
+  box.querySelector('#gconnect')?.addEventListener('click', async () => {
+    try { const r = await api('POST', '/api/google/connect'); location.href = r.url; } catch (e) { toast(e.message, 'err'); }
+  });
+  box.querySelector('#gauto')?.addEventListener('change', async (ev) => { await api('PUT', '/api/google/options', { auto_new: ev.target.checked }); toast('Réglage enregistré'); });
+  box.querySelector('#gsyncnow')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try { const r = await api('POST', '/api/google/sync'); toast(`Synchronisé : ${r.pushed || 0} envoyée(s), ${(r.pulled || 0) + (r.imported || 0)} reçue(s)`); } catch (e) { toast(e.message, 'err'); }
+    rerender();
+  });
+  box.querySelector('#gdisc')?.addEventListener('click', async () => {
+    if (!confirm('Déconnecter Google Tasks ? Vos tâches restent dans ZotRH et dans Google, mais ne seront plus synchronisées.')) return;
+    await api('DELETE', '/api/google'); toast('Google Tasks déconnecté'); rerender();
+  });
   box.querySelector('#tkcalon').addEventListener('change', async (ev) => {
-    try { await api('POST', '/api/calendar/tasks', { on: ev.target.checked }); toast(ev.target.checked ? 'Tâches envoyées dans votre agenda' : 'Tâches retirées de votre agenda'); await tkAgendaCard(box); box.querySelector('details').open = true; } catch (e) { toast(e.message, 'err'); }
+    try { await api('POST', '/api/calendar/tasks', { on: ev.target.checked }); toast(ev.target.checked ? 'Toutes vos tâches datées vont dans votre agenda' : 'Seules les tâches choisies vont dans votre agenda'); rerender(); } catch (e) { toast(e.message, 'err'); }
   });
 }
+let TK_SYNC_OPEN = false, TK_SYNCED = 0;
 let TK_SEARCH = '';
 async function viewTaches(v) {
-  const [d, emps] = await Promise.all([api('GET', '/api/taches'), api('GET', '/api/employees').catch(() => [])]);
+  // Google Tasks connecté : on récupère d'abord ce qui a changé chez Google (au plus une fois par minute)
+  const g = await api('GET', '/api/google/status').catch(() => ({ configured: false, connected: false }));
+  if (g.connected && Date.now() - TK_SYNCED > 60000) { TK_SYNCED = Date.now(); await api('POST', '/api/google/sync').catch(() => {}); Object.assign(g, await api('GET', '/api/google/status').catch(() => ({}))); }
+  const [d, emps, cal] = await Promise.all([api('GET', '/api/taches'), api('GET', '/api/employees').catch(() => []), api('GET', '/api/calendar').catch(() => ({ active: false }))]);
   const today = d.today, tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
   const people = emps.filter((e) => !e.hors_effectif).sort((a, b) => `${a.last_name} ${a.first_name}`.localeCompare(`${b.last_name} ${b.first_name}`, 'fr'));
   const empOpts = (sel) => `<option value="">Aucun salarié</option>${people.map((e) => `<option value="${e.id}" ${e.id === sel ? 'selected' : ''}>${esc(e.first_name)} ${esc(e.last_name)}${e.active === 0 ? ' (sorti)' : ''}</option>`).join('')}`;
@@ -8337,12 +8374,12 @@ async function viewTaches(v) {
         <div class="tk-meta">${t.kind !== 'todo' ? `<span class="pill info">${TK_KIND[t.kind]}</span>` : ''}${t.due_date ? `<span class="pill ${!t.done_at && t.kind !== 'idee' && t.due_date < today ? 'bad' : !t.done_at && t.due_date === today ? 'warn' : ''}">${when(t)}</span>` : ''}${t.employee ? `<span class="pill">${esc(t.employee)}</span>` : ''}${t.done_at ? `<span class="muted small">fait le ${fr(t.done_at.slice(0, 10))}</span>` : ''}</div>
       </div>
       <button type="button" class="tk-star${t.starred ? ' on' : ''}" data-tkstar="${t.id}" title="${t.starred ? 'Retirer des importantes' : 'Marquer comme importante'}" aria-pressed="${t.starred}">★</button>
-      ${!t.done_at && t.kind !== 'idee' && t.due_date ? `<a class="btnlike ghost small tk-gcal" href="${esc(tkGcal(t, today))}" target="_blank" rel="noopener" title="Ajouter cette tâche à Google Agenda">Agenda</a>` : ''}
+      ${t.done_at ? '' : `<span class="tk-togs">${g.connected ? `<button type="button" class="tk-tog${t.gsync ? ' on' : ''}" data-tkg="${t.id}" aria-pressed="${t.gsync}" title="${t.gsync ? 'Dans Google Tasks : cliquer pour la retirer' : 'Envoyer dans Google Tasks'}">Google Tasks</button>` : ''}<button type="button" class="tk-tog${t.in_agenda || (cal.include_tasks && t.kind !== 'idee' && t.due_date) ? ' on' : ''}" data-tka="${t.id}" aria-pressed="${t.in_agenda}" ${t.due_date ? '' : 'disabled'} title="${t.due_date ? (t.in_agenda ? 'Dans mon agenda : cliquer pour la retirer' : 'Mettre dans mon agenda') : 'Ajoutez une date pour la mettre dans l\'agenda'}">Agenda</button></span>`}
       <button type="button" class="ghost small" data-tkedit="${t.id}">Modifier</button>
     </li>`;
   v.innerHTML = `<h1>Mes tâches</h1>
     <p class="muted">Vos choses à faire, vos réflexions et vos rappels, au même endroit. Cette liste est personnelle : personne d'autre ne la voit, pas même un autre administrateur, et son contenu est chiffré.</p>
-    <div id="tkcal"></div>
+    <div id="tksync"></div>
     <div class="card"><form id="tkadd" class="tk-add">
       <input name="title" maxlength="300" placeholder="Nouvelle tâche ou réflexion…" autocomplete="off" required>
       <div class="tk-addopts">
@@ -8351,19 +8388,24 @@ async function viewTaches(v) {
         <select name="employee_id" aria-label="Salarié concerné">${empOpts(null)}</select>
         <button>Ajouter</button>
       </div>
+      <div class="tk-addsend small"><span class="muted">Envoyer aussi :</span>${g.connected ? `<label><input type="checkbox" name="gsync" ${g.auto_new ? 'checked' : ''}> Google Tasks</label>` : ''}<label title="Il faut une date"><input type="checkbox" name="in_agenda"> Agenda (si datée)</label></div>
       <details class="tk-more"><summary class="small muted">Ajouter une note détaillée</summary><textarea name="note" rows="3" maxlength="5000" placeholder="Détails, pistes, personnes à contacter..."></textarea></details>
     </form></div>
     <div class="tk-tools"><input id="tksearch" type="search" placeholder="Rechercher dans mes tâches" value="${esc(TK_SEARCH)}"></div>
     ${groups.filter(([, l]) => l.length).map(([label, l, tone]) => `<div class="card tk-group"><h2 class="${tone ? `${tone}-t` : ''}">${label} <span class="muted small">${l.length}</span></h2><ul class="tk-list">${l.map(row).join('')}</ul></div>`).join('')
       || `<div class="card"><p class="muted">${s ? 'Aucune tâche ne correspond à cette recherche.' : 'Rien pour le moment. Notez ici ce que vous avez en tête : une relance, une idée pour l\'équipe, un document à demander.'}</p></div>`}
     ${done.length ? `<details class="card tk-group"><summary><strong>Terminées</strong> <span class="muted small">${done.length}</span></summary><ul class="tk-list">${done.map(row).join('')}</ul></details>` : ''}`;
-  tkAgendaCard($('#tkcal')).catch(() => {});
+  tkSyncCard($('#tksync'), g, cal, () => { TK_SYNCED = 0; viewTaches(v); });
   const refresh = async () => { await viewTaches(v); api('GET', '/api/taches/count').then((c) => setBadge('nb-taches', c.due)).catch(() => {}); };
   const form = $('#tkadd');
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(form));
-    try { await api('POST', '/api/taches', { ...f, employee_id: f.employee_id ? Number(f.employee_id) : null }); TK_SEARCH = ''; await refresh(); $('#tkadd input[name=title]')?.focus(); } catch (e) { toast(e.message, 'err'); }
+    const extra = { in_agenda: Boolean(form.in_agenda?.checked), ...(form.gsync ? { gsync: form.gsync.checked } : {}) };
+    if (extra.in_agenda && !f.due_date) { toast('Ajoutez une date pour mettre la tâche dans l\'agenda', 'err'); return; }
+    if (extra.in_agenda && !cal.active) await api('POST', '/api/calendar/tasks', { ensure: true }).catch(() => {});
+    delete f.gsync; delete f.in_agenda;
+    try { await api('POST', '/api/taches', { ...f, ...extra, employee_id: f.employee_id ? Number(f.employee_id) : null }); TK_SEARCH = ''; await refresh(); $('#tkadd input[name=title]')?.focus(); } catch (e) { toast(e.message, 'err'); }
   });
   $('#tksearch').addEventListener('input', (ev) => { TK_SEARCH = ev.target.value; const pos = ev.target.selectionStart; viewTaches(v).then(() => { const i = $('#tksearch'); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }); });
   const find = (id) => d.items.find((t) => t.id === Number(id));
@@ -8372,6 +8414,21 @@ async function viewTaches(v) {
   }));
   v.querySelectorAll('[data-tkstar]').forEach((b) => b.addEventListener('click', async () => {
     try { await api('PUT', `/api/taches/${b.dataset.tkstar}`, { starred: !find(b.dataset.tkstar).starred }); await refresh(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  v.querySelectorAll('[data-tkg]').forEach((b) => b.addEventListener('click', async () => {
+    const t = find(b.dataset.tkg); b.disabled = true;
+    try { await api('PUT', `/api/taches/${t.id}`, { gsync: !t.gsync }); if (!t.gsync) await api('POST', '/api/google/sync').catch(() => {}); toast(t.gsync ? 'Retirée de Google Tasks' : 'Envoyée dans Google Tasks'); await refresh(); } catch (e) { toast(e.message, 'err'); b.disabled = false; }
+  }));
+  v.querySelectorAll('[data-tka]').forEach((b) => b.addEventListener('click', async () => {
+    const t = find(b.dataset.tka);
+    if (cal.include_tasks && t.kind !== 'idee' && !t.in_agenda) { toast('Toutes vos tâches datées vont déjà dans l\'agenda (réglage en haut de la page)'); return; }
+    try {
+      if (!t.in_agenda && !cal.active) await api('POST', '/api/calendar/tasks', { ensure: true });
+      await api('PUT', `/api/taches/${t.id}`, { in_agenda: !t.in_agenda });
+      toast(t.in_agenda ? 'Retirée de l\'agenda' : (cal.active ? 'Ajoutée à l\'agenda' : 'Ajoutée. Cliquez une fois sur « Ajouter à Google Agenda » en haut de la page'));
+      if (!cal.active) TK_SYNC_OPEN = true;
+      await refresh();
+    } catch (e) { toast(e.message, 'err'); }
   }));
   v.querySelectorAll('[data-tkedit]').forEach((b) => b.addEventListener('click', () => {
     const t = find(b.dataset.tkedit), li = b.closest('.tk-row');
@@ -8383,7 +8440,7 @@ async function viewTaches(v) {
         <input type="date" name="due_date" value="${t.due_date || ''}">
         <select name="employee_id">${empOpts(t.employee_id)}</select>
       </div>
-      <div class="row"><button>Enregistrer</button><button type="button" class="ghost" data-x>Annuler</button><button type="button" class="ghost danger-t" data-del>Supprimer</button></div>
+      <div class="row"><button>Enregistrer</button><button type="button" class="ghost" data-x>Annuler</button><button type="button" class="ghost danger-t" data-del>Supprimer</button>${t.kind !== 'idee' ? `<a class="small" href="${esc(tkGcal(t, today))}" target="_blank" rel="noopener" style="align-self:center">Ajouter tout de suite dans Google Agenda ›</a>` : ''}</div>
     </form>`;
     const ef = li.querySelector('form');
     ef.title.focus();

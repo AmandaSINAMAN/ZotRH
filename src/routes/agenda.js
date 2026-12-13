@@ -83,16 +83,17 @@ function register(app, ctx) {
   // Mes tâches (datées) dans l'agenda : crée le lien d'agenda s'il n'existe pas encore, puis active ou coupe l'option
   app.post('/api/calendar/tasks', auth, (req, res) => {
     if (!canTasks(req.user.role)) throw new HttpError(403, 'Réservé aux administrateurs et responsables');
-    const on = Boolean((req.body || {}).on);
+    const b = req.body || {};
+    const on = Boolean(b.on);
     let cur = myFeed(req);
-    if (!cur && !on) return res.json(feedOut(req, null));
+    if (!cur && !on && !b.ensure) return res.json(feedOut(req, null));
     if (!cur) {
       const t = token();
       q.run(`INSERT INTO calendar_feeds (company_id, user_id, employee_id, token_hash, token_enc, detail, include_team, include_events, include_tasks)
-        VALUES (?,?,?,?,?,'full',0,1,1)`, req.user.company_id, req.user.id, req.user.employee_id || null, sha256(Buffer.from(t)), encrypt(t));
+        VALUES (?,?,?,?,?,'full',0,1,?)`, req.user.company_id, req.user.id, req.user.employee_id || null, sha256(Buffer.from(t)), encrypt(t), on ? 1 : 0);
       audit(req, 'calendar.create', { tasks: true });
       cur = myFeed(req);
-    } else q.run('UPDATE calendar_feeds SET include_tasks = ? WHERE id = ?', on ? 1 : 0, cur.id);
+    } else if (b.on !== undefined) q.run('UPDATE calendar_feeds SET include_tasks = ? WHERE id = ?', on ? 1 : 0, cur.id);
     res.json(feedOut(req, myFeed(req)));
   });
 
@@ -149,11 +150,13 @@ function register(app, ctx) {
         events.push({ uid: `post-${p.id}`, start, end: new Date(start.getTime() + 3600000), summary: busy ? 'Occupé' : `${p.kind === 'reunion' ? 'Réunion' : 'Événement'} : ${p.title}`, location: busy ? null : p.location, description: busy ? null : p.body?.slice(0, 500) });
       }
     }
-    if (f.include_tasks) {
-      // Tâches personnelles non terminées et datées (pas les réflexions), en journée entière ; jamais la note
-      const u = q.get('SELECT role FROM users WHERE id = ?', f.user_id);
-      const tasks = u && canTasks(u.role) ? q.all(`SELECT id, title_enc, kind, due_date FROM admin_tasks WHERE company_id = ? AND user_id = ?
-        AND done_at IS NULL AND kind != 'idee' AND due_date IS NOT NULL AND due_date BETWEEN ? AND ?`, f.company_id, f.user_id, from, to) : [];
+    const u = q.get('SELECT role FROM users WHERE id = ?', f.user_id);
+    if (u && canTasks(u.role) && q.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'admin_tasks'")) {
+      // Tâches personnelles non terminées et datées : celles choisies une à une (« Agenda »), ou toutes si l'option est cochée.
+      // En journée entière, jamais la note.
+      const tasks = q.all(`SELECT id, title_enc, kind, due_date FROM admin_tasks WHERE company_id = ? AND user_id = ?
+        AND done_at IS NULL AND due_date IS NOT NULL AND due_date BETWEEN ? AND ? AND (in_agenda = 1 OR (? = 1 AND kind != 'idee'))`,
+      f.company_id, f.user_id, from, to, f.include_tasks ? 1 : 0);
       for (const t of tasks) {
         events.push({ uid: `task-${t.id}`, allDay: true, start: t.due_date, end: t.due_date, free: true, private: true,
           summary: busy ? 'Tâche ZotRH' : `${t.kind === 'rappel' ? 'Rappel' : 'À faire'} : ${decrypt(t.title_enc)}`,
