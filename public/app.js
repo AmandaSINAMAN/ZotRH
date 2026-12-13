@@ -135,6 +135,7 @@ const ROUTES = {
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { group: 'Pilotage', label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/taches': { group: 'Pilotage', label: 'Mes tâches', section: 'RH', roles: ['admin', 'manager'], view: viewTaches, badge: 'nb-taches' },
   '#/indicateurs': { group: 'Pilotage', label: 'Indicateurs', section: 'RH', roles: ['admin'], view: viewIndicateurs },
   '#/salaries': { group: 'Salariés et dossiers', label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { group: 'Salariés et dossiers', label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
@@ -149,7 +150,6 @@ const ROUTES = {
   '#/formation': { group: 'Recruter et former', label: 'Plan de formation', section: 'RH', roles: ['admin'], view: viewFormation },
   '#/entretiens': { group: 'Recruter et former', label: 'Entretiens', section: 'RH', roles: ['admin', 'manager'], view: viewEntretiens },
   '#/obligations': { group: 'Pilotage', label: 'Obligations et conformité', section: 'RH', roles: ['admin'], view: viewObligations },
-  '#/taches': { group: 'Pilotage', label: 'Mes tâches', section: 'RH', roles: ['admin', 'manager'], view: viewTaches, badge: 'nb-taches' },
   '#/impact': { group: 'Pilotage', label: 'Impact', section: 'RH', roles: ['admin'], view: viewImpact },
   '#/meteo': { group: 'Pilotage', label: "Météo de l'équipe", section: 'RH', roles: ['admin'], view: viewMeteoRh },
   '#/contacts': { group: 'Pilotage', label: 'Contacts utiles', section: 'RH', roles: ['admin'], view: viewContacts },
@@ -5181,12 +5181,16 @@ async function viewIndicateurs(v) {
   const total = (rows) => Math.max(1, rows.reduce((s, r) => s + r.n, 0));
   const rep = (title, rows, note) => `<div class="card"><h2>${title}</h2>${rows.map((r) => `<div class="repart"><span>${esc(r.label)}</span><span class="rbar"><i style="width:${Math.round(r.n / total(rows) * 100)}%"></i></span><strong>${r.n}</strong></div>${r.names ? `<details class="small"><summary class="muted">Voir les noms</summary><p class="small">${r.names.map(esc).join(', ')}</p></details>` : ''}`).join('') || '<p class="muted small">Aucune donnée.</p>'}${note ? `<p class="small muted">${note}</p>` : ''}</div>`;
   const pay = d.months.filter((m) => m.payroll);
+  const D = d.details || { present: [], entries: [], exits: [], duplicates: [] };
+  const plist = (rows, withDate) => (rows.length ? `<div class="table-wrap"><table><thead><tr><th>Salarié</th><th>Contrat</th>${withDate ? '<th>Date</th>' : '<th>Arrivée</th><th>Fin prévue</th>'}<th></th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.contract)}</td>${withDate ? `<td>${fr(x.date)}</td>` : `<td>${x.start ? fr(x.start) : '—'}</td><td>${x.end ? fr(x.end) : '—'}</td>`}<td><a class="small" href="#/salaries">Salariés ›</a></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">Personne.</p>');
   v.innerHTML = `<h1>Indicateurs RH</h1>
     ${modeEmploi('indicateurs', ['Calculés automatiquement à partir des fiches, des absences, des arrêts et des bulletins de ZotRH, sur les 12 derniers mois.',
       '<strong>Rotation du personnel</strong> : (entrées + sorties) ÷ 2, rapporté à l\'effectif moyen. <strong>Absentéisme</strong> : jours d\'arrêt et d\'absence (hors congés payés) ÷ jours calendaires de présence.',
       'Survolez une barre pour voir le détail ; « Voir les données » affiche le tableau. Un mot inconnu ? Voir Apprendre.'])}
-    <div class="grid">${tile('Effectif', k.headcount, `${num(k.etp)} ETP`)}${tile('Entrées / sorties (12 mois)', `${k.entries12} / ${k.exits12}`, `rotation ${num(k.turnover)} %`)}
-      ${tile('Absentéisme (12 mois)', `${num(k.absenteeism12)} %`, 'arrêts et absences, hors congés payés')}${tile('Ancienneté moyenne', k.seniority != null ? durYears(k.seniority) : '—', `${k.seniority_permanent != null ? `hors apprentis et stagiaires : ${durYears(k.seniority_permanent)} · ` : ''}${k.under_one_year != null ? `${k.under_one_year} entrée(s) depuis moins d'un an · ` : ''}${k.age != null ? `âge moyen ${num(Math.round(k.age))} ans` : 'âge : dates de naissance à compléter'}`)}
+    <div class="grid">${tile('Effectif aujourd\'hui', k.headcount, `salariés sous contrat${D.apprentices ? `, dont ${D.apprentices} apprenti(s)` : ''} · effectif légal Urssaf : ${num(D.legal_headcount)} (sans apprentis, temps partiels au prorata) · <a href="#indv-present">voir les noms</a>`)}
+      ${tile('Arrivées / départs (12 mois)', `${k.entries12} / ${k.exits12}`, `${D.cdd_entries || D.cdd_exits ? `dont CDD : ${D.cdd_entries} / ${D.cdd_exits} (chaque CDD compte comme une arrivée puis un départ) · ` : ''}rotation ${num(k.turnover)} % · <a href="#indv-entries">voir les noms</a>`)}
+      ${tile('Absentéisme (12 mois)', `${num(k.absenteeism12)} %`, 'part des jours d\'arrêt maladie et d\'absence (hors congés payés) sur les jours de présence')}
+      ${tile('Ancienneté moyenne', k.seniority != null ? durYears(k.seniority) : '—', `depuis combien de temps vos salariés sont dans l'entreprise, en moyenne${k.seniority_permanent != null ? ` · hors apprentis : ${durYears(k.seniority_permanent)}` : ''}${k.under_one_year != null ? ` · ${k.under_one_year} arrivé(s) il y a moins d'un an` : ''}${k.age != null ? ` · âge moyen ${num(Math.round(k.age))} ans` : ''}`)}
       ${k.payroll12 ? tile(`Coût employeur (${k.payroll12.months} mois)`, eur(k.payroll12.employer_cost), `brut ${eur(k.payroll12.brut)}`) : ''}</div>
     <div class="grid2">
       <div class="card"><h2>Effectif en fin de mois</h2>${barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.headcount, tip: `${num(m.etp)} ETP, ${m.entries} entrée(s), ${m.exits} sortie(s)` })), { title: 'Effectif en fin de mois' })}</div>
@@ -5194,8 +5198,15 @@ async function viewIndicateurs(v) {
     </div>
     <div class="card"><h2>Coût employeur par mois</h2>${pay.length ? barChart(d.months.map((m) => ({ label: label(m.period), short: short(m.period), value: m.payroll ? m.payroll.employer_cost : 0, tip: m.payroll ? `brut ${eur(m.payroll.brut)}, net payé ${eur(m.payroll.net_paid)}, ${m.payroll.slips} bulletin(s)` : 'pas de bulletin' })), { fmt: eur, title: 'Coût employeur par mois' }) : '<p class="muted small">Apparaît dès que des bulletins sont calculés dans ZotRH.</p>'}</div>
     <div class="grid">${rep('Par contrat', d.by_contract, d.interns_outside ? `Dont ${d.interns_outside} stagiaire(s) hors effectif légal : ils apparaissent ici mais ne comptent pas dans l'effectif. Un nom mal classé ? Corrigez le type de contrat sur sa fiche.` : 'Un nom mal classé ? Corrigez le type de contrat sur sa fiche (Équipe).')}${rep('Par site', d.by_site)}${rep('Par service', d.by_department)}</div>
+    <div class="card" id="indverif"><h2>Vérifier les chiffres</h2>
+      <p class="small muted">Tout est calculé à partir des fiches salariés. Un chiffre vous paraît faux ? Ouvrez la liste : il manque souvent une date de sortie, une fiche est en double, ou le type de contrat est mal renseigné.</p>
+      ${D.duplicates.length ? `<div class="alert medium">Fiches peut-être en double (même nom) : <strong>${D.duplicates.map(esc).join(', ')}</strong>. Une personne en double compte deux fois dans l'effectif et les arrivées / départs.</div>` : ''}
+      <details id="indv-present"><summary><strong>Effectif aujourd'hui : ${D.present.length} personne(s)</strong></summary>${plist(D.present, false)}</details>
+      <details id="indv-entries"><summary><strong>Arrivées sur 12 mois : ${D.entries.length}</strong></summary>${plist(D.entries, true)}</details>
+      <details id="indv-exits"><summary><strong>Départs sur 12 mois : ${D.exits.length}</strong></summary>${plist(D.exits, true)}</details></div>
     <div class="row"><button type="button" class="ghost small" id="indcsv">Exporter les indicateurs (Excel / CSV)</button></div>`;
   bindCharts(v);
+  v.querySelectorAll('a[href^="#indv-"]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); const t = v.querySelector(a.getAttribute('href')); if (t) { t.open = true; t.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }));
   $('#indcsv').addEventListener('click', () => {
     const rows = [['Mois', 'Effectif', 'ETP', 'Entrées', 'Sorties', "Jours d'absence", 'Absentéisme %', 'Brut', 'Coût employeur', 'Net payé'],
       ...d.months.map((m) => [label(m.period), m.headcount, m.etp, m.entries, m.exits, m.absence_days, m.absenteeism, m.payroll?.brut ?? '', m.payroll?.employer_cost ?? '', m.payroll?.net_paid ?? ''])];

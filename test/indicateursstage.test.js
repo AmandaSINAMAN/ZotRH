@@ -25,6 +25,16 @@ test('indicateurs : les stagiaires apparaissent dans la répartition par contrat
   assert.ok(stage, 'ligne Stage présente');
   assert.equal(stage.n, 2, 'stagiaires en cours, y compris hors effectif ; stage terminé exclu');
   assert.deepEqual(stage.names, ['Inès Exemple', 'Kévin Essai']);
-  assert.equal(d.interns_outside, 1);
-  assert.equal(d.kpis.headcount, d.by_contract.reduce((s, r) => s + r.n, 0) - 1, "le stagiaire hors effectif ne compte pas dans l'effectif");
+  assert.equal(d.interns_outside, 2, 'un stagiaire n\'est pas un salarié : jamais dans l\'effectif');
+  assert.equal(d.kpis.headcount, d.by_contract.reduce((s, r) => s + r.n, 0) - 2, "les stagiaires ne comptent pas dans l'effectif");
+  // Détail nom par nom, et stagiaires absents des arrivées / départs
+  assert.ok(d.details.present.some((x) => x.name === 'Léa TESTA'));
+  assert.ok(!d.details.present.some((x) => /Essai|Exemple/.test(x.name)));
+  assert.ok(!d.details.entries.some((x) => /Essai|Exemple|Stage/.test(x.name)) && !d.details.exits.some((x) => /Stage/.test(x.name)));
+  // Fiche en double repérée ; CDD comptés à part
+  await call('POST', '/api/employees', { first_name: 'Léa', last_name: 'Testa', start_date: '2026-06-01', end_date: '2026-08-31', contract_type: 'CDD' });
+  const d2 = (await call('GET', '/api/indicateurs')).data;
+  assert.deepEqual(d2.details.duplicates, ['Léa TESTA']);
+  assert.equal(d2.details.cdd_entries, 1); assert.equal(d2.details.cdd_exits, 1);
+  assert.equal(typeof d2.details.legal_headcount, 'number');
 });
