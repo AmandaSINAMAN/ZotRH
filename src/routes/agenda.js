@@ -43,6 +43,9 @@ function buildIcs(name, events, now) {
 function register(app, ctx) {
   const { q, auth, audit, bad, HttpError, clock } = ctx;
   const local = (date, hhmm) => new Date(`${date}T${hhmm}:00+04:00`);
+  // Option « Mes tâches dans mon agenda » (administrateurs et responsables) : désactivée par défaut
+  if (!q.all('PRAGMA table_info(calendar_feeds)').some((c) => c.name === 'include_tasks')) q.run('ALTER TABLE calendar_feeds ADD COLUMN include_tasks INTEGER NOT NULL DEFAULT 0');
+  const canTasks = (role) => ['admin', 'manager'].includes(role);
   const origin = (req) => `${req.protocol}://${req.get('host')}`;
 
   function feedOut(req, f) {
@@ -50,7 +53,7 @@ function register(app, ctx) {
     const t = decrypt(f.token_enc);
     const url = `${origin(req)}/cal/${t}.ics`;
     return {
-      active: true, detail: f.detail, include_team: Boolean(f.include_team), include_events: Boolean(f.include_events),
+      active: true, detail: f.detail, include_team: Boolean(f.include_team), include_events: Boolean(f.include_events), include_tasks: Boolean(f.include_tasks),
       created_at: f.created_at, last_fetch_at: f.last_fetch_at, url, webcal: url.replace(/^https?:/, 'webcal:'),
       google: `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(url.replace(/^https?:/, 'webcal:'))}`,
     };
@@ -74,6 +77,22 @@ function register(app, ctx) {
       b.include_team ? 1 : 0, b.include_events === false ? 0 : 1);
       audit(req, cur ? 'calendar.rotate' : 'calendar.create', null);
     }
+    res.json(feedOut(req, myFeed(req)));
+  });
+
+  // Mes tâches (datées) dans l'agenda : crée le lien d'agenda s'il n'existe pas encore, puis active ou coupe l'option
+  app.post('/api/calendar/tasks', auth, (req, res) => {
+    if (!canTasks(req.user.role)) throw new HttpError(403, 'Réservé aux administrateurs et responsables');
+    const on = Boolean((req.body || {}).on);
+    let cur = myFeed(req);
+    if (!cur && !on) return res.json(feedOut(req, null));
+    if (!cur) {
+      const t = token();
+      q.run(`INSERT INTO calendar_feeds (company_id, user_id, employee_id, token_hash, token_enc, detail, include_team, include_events, include_tasks)
+        VALUES (?,?,?,?,?,'full',0,1,1)`, req.user.company_id, req.user.id, req.user.employee_id || null, sha256(Buffer.from(t)), encrypt(t));
+      audit(req, 'calendar.create', { tasks: true });
+      cur = myFeed(req);
+    } else q.run('UPDATE calendar_feeds SET include_tasks = ? WHERE id = ?', on ? 1 : 0, cur.id);
     res.json(feedOut(req, myFeed(req)));
   });
 
@@ -128,6 +147,17 @@ function register(app, ctx) {
         const start = new Date(p.event_at.length <= 16 ? `${p.event_at}:00+04:00` : p.event_at);
         if (Number.isNaN(start.getTime()) || R.localDate(start) < from || R.localDate(start) > to) continue;
         events.push({ uid: `post-${p.id}`, start, end: new Date(start.getTime() + 3600000), summary: busy ? 'Occupé' : `${p.kind === 'reunion' ? 'Réunion' : 'Événement'} : ${p.title}`, location: busy ? null : p.location, description: busy ? null : p.body?.slice(0, 500) });
+      }
+    }
+    if (f.include_tasks) {
+      // Tâches personnelles non terminées et datées (pas les réflexions), en journée entière ; jamais la note
+      const u = q.get('SELECT role FROM users WHERE id = ?', f.user_id);
+      const tasks = u && canTasks(u.role) ? q.all(`SELECT id, title_enc, kind, due_date FROM admin_tasks WHERE company_id = ? AND user_id = ?
+        AND done_at IS NULL AND kind != 'idee' AND due_date IS NOT NULL AND due_date BETWEEN ? AND ?`, f.company_id, f.user_id, from, to) : [];
+      for (const t of tasks) {
+        events.push({ uid: `task-${t.id}`, allDay: true, start: t.due_date, end: t.due_date, free: true, private: true,
+          summary: busy ? 'Tâche ZotRH' : `${t.kind === 'rappel' ? 'Rappel' : 'À faire'} : ${decrypt(t.title_enc)}`,
+          description: busy ? null : 'Tâche ZotRH (Pilotage › Mes tâches). Cochez-la dans ZotRH quand elle est faite.' });
       }
     }
     res.set('Content-Type', 'text/calendar; charset=utf-8').set('Cache-Control', 'private, max-age=900')

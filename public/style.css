@@ -1902,3 +1902,18 @@ details.slipwarn > summary::-webkit-details-marker { display: none; }
   /* Téléphone : salarié, net payé, statut ; le reste est dans « Détail » */
   .paie-tab :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(6), :nth-child(7), :nth-child(9)), .paie-tab tfoot { display: none; }
 }
+
+/* Accueil : carte Mes tâches */
+.htasks { border-left: 4px solid var(--accent); }
+.htasks-h { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.htasks-h h2 { margin: 0 0 6px; }
+.htasks-l { list-style: none; margin: 0; padding: 0; }
+.htasks-l li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.htasks-l li:first-child { border-top: 0; }
+.htasks-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.htasks-add { display: flex; gap: 8px; margin-top: 10px; }
+.htasks-add input[name=title] { flex: 1; min-width: 0; }
+.htasks-add input[type=date] { width: auto; }
+@media (max-width: 600px) { .htasks-add { flex-wrap: wrap; } .htasks-add input[name=title] { flex-basis: 100%; } }
+.tk-cal summary { cursor: pointer; }
+.tk-gcal { white-space: nowrap; }
