@@ -1899,6 +1899,148 @@ async function vaultFinder(v) {
   form.addEventListener('submit', (ev) => { ev.preventDefault(); const qs = new FormData(form).get('q'); if (qs) run(String(qs)); });
 }
 
+// ---------------- Documents <-> Google Drive / OneDrive (option) ----------------
+const DRIVE_HELP = {
+  google: [
+    'Sur <strong>console.cloud.google.com</strong>, créez un projet « ZotRH » (ou reprenez-le).',
+    '« API et services » › « Bibliothèque » : activez <strong>Google Drive API</strong> et <strong>Google Picker API</strong>.',
+    '« Écran de consentement OAuth » : type <strong>Externe</strong>, nom « ZotRH », puis <strong>Publier l\'application</strong>. L\'accès demandé (seulement les fichiers créés ou choisis) ne demande pas de validation par Google.',
+    '« Identifiants » › « Créer un ID client OAuth » › <strong>Application Web</strong>. URI de redirection autorisé : <code>{uri}</code>. Origine JavaScript autorisée : l\'adresse de ZotRH.',
+    '« Identifiants » › « Créer une clé API » (pour choisir un fichier dans le Drive), limitée à Google Picker API. Le numéro du projet est sur la page d\'accueil de la console.',
+    'Sur le serveur, dans le fichier de réglages : <code>GOOGLE_CLIENT_ID=</code>, <code>GOOGLE_CLIENT_SECRET=</code>, <code>GOOGLE_API_KEY=</code>, <code>GOOGLE_APP_ID=</code> (numéro du projet), puis la mise à jour.',
+  ],
+  onedrive: [
+    'Sur <strong>portal.azure.com</strong> (ou entra.microsoft.com) : « Inscriptions d\'applications » › « Nouvelle inscription », nom « ZotRH ».',
+    'Types de comptes : <strong>comptes dans un annuaire et comptes Microsoft personnels</strong>. URI de redirection (Web) : <code>{uri}</code>.',
+    '« Autorisations d\'API » › Microsoft Graph › autorisations déléguées : <strong>Files.ReadWrite.AppFolder</strong> et <strong>offline_access</strong>.',
+    '« Certificats et secrets » › « Nouveau secret client ». Copiez sa <strong>valeur</strong> tout de suite (elle n\'est plus affichée ensuite).',
+    'Sur le serveur, dans le fichier de réglages : <code>MS_CLIENT_ID=</code> (ID d\'application) et <code>MS_CLIENT_SECRET=</code>, puis la mise à jour.',
+  ],
+};
+async function driveSettingsCard(box) {
+  if (!box) return;
+  let d;
+  try { d = await api('GET', '/api/drive'); } catch { box.remove(); return; }
+  const L = d.link;
+  const kindBoxes = (sel) => `<div class="drv-kinds">${Object.entries(d.kinds).map(([k, l]) => `<label><input type="checkbox" name="kind" value="${k}" ${sel.includes(k) ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>`;
+  const help = (p) => `<details class="small"><summary>${esc(d.providers[p].label)} n'est pas encore activé sur le serveur : voir les étapes (une seule fois pour tous vos clients)</summary>
+    <ol class="drv-steps">${DRIVE_HELP[p].map((x) => `<li>${x.replace('{uri}', esc(d.redirect_uri))}</li>`).join('')}</ol>
+    <p class="muted">Ne communiquez jamais ces codes, et ne les montrez pas en capture d'écran.</p></details>`;
+  if (L) {
+    box.innerHTML = `<h2>Documents dans ${esc(L.label)} <span class="pill ok">connecté</span></h2>
+      <p class="small">Les documents du coffre-fort sont copiés dans le dossier <strong>${L.provider === 'google' ? '« ZotRH »' : '« Applications › ZotRH »'}</strong> de votre ${esc(L.label)}, rangés par salarié puis par type. Les originaux restent dans ZotRH. Supprimer un fichier dans le Drive ne supprime rien dans ZotRH, et inversement.</p>
+      <p class="small"><strong>${L.copied}</strong> document(s) copié(s)${L.pending ? `, <strong>${L.pending}</strong> en attente (copiés par lots toutes les 2 minutes)` : ''}.${L.last_sync_at ? ` Dernière copie : ${dateTime(L.last_sync_at + 'Z')}.` : ''}</p>
+      ${L.last_error ? `<p class="alert medium small">Dernier essai en erreur : ${esc(L.last_error)}</p>` : ''}
+      <form id="drvopt"><details class="small"><summary><strong>Types de documents copiés</strong> : ${L.kinds.length === Object.keys(d.kinds).length ? 'tous' : `${L.kinds.length} sur ${Object.keys(d.kinds).length}`} (cliquez pour modifier)</summary>
+        <p style="margin:6px 0"><button type="button" class="ghost small" id="drvall">Tout cocher</button> <button type="button" class="ghost small" id="drvnone">Tout décocher</button></p>
+        ${kindBoxes(L.kinds)}</details>
+        <label class="small"><input type="checkbox" name="copy_existing" ${L.copy_existing ? 'checked' : ''} style="width:auto"> Copier aussi les documents déposés avant la connexion</label>
+        <div class="row" style="margin-top:8px"><button type="submit">Enregistrer</button><button type="button" class="ghost" id="drvsync">Copier maintenant</button><button type="button" class="ghost danger" id="drvoff">Déconnecter</button></div></form>
+      <p class="small muted">Connecté le ${fr(L.created_at)}. Pour importer un fichier du Drive : Coffre-fort › Déposer › « Importer depuis ${esc(L.label)} ».</p>`;
+    const f = box.querySelector('#drvopt');
+    box.querySelector('#drvall').onclick = () => f.querySelectorAll('[name=kind]').forEach((c) => { c.checked = true; });
+    box.querySelector('#drvnone').onclick = () => f.querySelectorAll('[name=kind]').forEach((c) => { c.checked = false; });
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      await api('PUT', '/api/drive/options', { kinds: [...f.querySelectorAll('[name=kind]:checked')].map((c) => c.value), copy_existing: f.copy_existing.checked });
+      toast('Réglages enregistrés'); driveSettingsCard(box);
+    });
+    box.querySelector('#drvsync').onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { const r = await api('POST', '/api/drive/sync'); toast(`${r.copied} document(s) copié(s)${r.remaining ? `, ${r.remaining} restant(s)` : ''}`); } catch (e) { toast(e.message, 'err'); }
+      driveSettingsCard(box);
+    };
+    box.querySelector('#drvoff').onclick = async () => {
+      if (!confirm(`Déconnecter ${L.label} ? Les copies déjà faites restent dans le Drive ; plus rien n'y sera copié.`)) return;
+      await api('DELETE', '/api/drive'); toast('Drive déconnecté'); driveSettingsCard(box);
+    };
+    return;
+  }
+  const P = d.providers;
+  box.innerHTML = `<h2>Relier les documents à un Drive <span class="pill">option</span></h2>
+    <p class="small">Pour les entreprises qui le souhaitent : chaque document du coffre-fort est aussi copié dans votre <strong>Google Drive</strong> ou votre <strong>OneDrive</strong>, et vous pouvez faire entrer un fichier du Drive dans le coffre-fort d'un salarié. ZotRH n'a accès qu'à son propre dossier, jamais au reste de votre Drive.</p>
+    <form id="drvcon">
+      <div class="row">${Object.entries(P).map(([k, p]) => `<label class="mcase drv-prov"><input type="radio" name="provider" value="${k}" ${p.configured ? '' : 'disabled'} ${k === 'google' && p.configured ? 'checked' : ''}><span><strong>${esc(p.label)}</strong><small class="muted">${p.configured ? 'disponible' : 'pas encore activé sur le serveur'}</small></span></label>`).join('')}</div>
+      <details class="small" style="margin:10px 0 6px"><summary><strong>Types de documents copiés</strong> : tous (cliquez pour en retirer)</summary>${kindBoxes(Object.keys(d.kinds))}</details>
+      <label class="small"><input type="checkbox" name="copy_existing" checked style="width:auto"> Copier aussi les documents déjà présents dans ZotRH</label>
+      <div class="alert medium small" style="margin-top:10px"><strong>À lire avant d'activer.</strong> Dans ZotRH, les documents sont chiffrés et seul le service RH et le salarié concerné y ont accès. Dans le Drive, les copies sont protégées par votre compte Google ou Microsoft : toute personne qui a accès à ce dossier peut les lire (bulletins avec numéro de sécurité sociale et salaire, contrats…). Ne partagez pas ce dossier et protégez le compte par la double authentification.
+        <label class="check" style="margin-top:6px"><input type="checkbox" name="consent"> <span>J'ai compris : les copies dans le Drive sont sous la responsabilité de l'entreprise.</span></label></div>
+      <button type="submit" ${Object.values(P).some((p) => p.configured) ? '' : 'disabled'}>Connecter</button>
+    </form>
+    ${Object.keys(P).filter((k) => !P[k].configured).map(help).join('')}`;
+  const f = box.querySelector('#drvcon');
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const provider = f.querySelector('[name=provider]:checked')?.value;
+    if (!provider) { toast('Choisissez Google Drive ou OneDrive', 'err'); return; }
+    if (!f.consent.checked) { toast('Cochez la case « J\'ai compris »', 'err'); return; }
+    try {
+      const r = await api('POST', '/api/drive/connect', { provider, consent: true, copy_existing: f.copy_existing.checked, kinds: [...f.querySelectorAll('[name=kind]:checked')].map((c) => c.value) });
+      location.href = r.url;
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+let GPICKER_LOADED = null;
+function loadGooglePicker() {
+  if (!GPICKER_LOADED) {
+    GPICKER_LOADED = new Promise((ok, ko) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://apis.google.com/js/api.js';
+      sc.onload = () => window.gapi.load('picker', { callback: ok, onerror: ko });
+      sc.onerror = () => { GPICKER_LOADED = null; ko(new Error('Google Drive est injoignable')); };
+      document.head.append(sc);
+    });
+  }
+  return GPICKER_LOADED;
+}
+async function driveImportCard(box, reload) {
+  let d;
+  try { d = await api('GET', '/api/drive'); } catch { return; }
+  if (!d.link) return;
+  const L = d.link;
+  const emps = (await api('GET', '/api/employees').catch(() => [])).filter((e) => !e.hors_effectif).sort((a, b) => `${a.last_name} ${a.first_name}`.localeCompare(`${b.last_name} ${b.first_name}`, 'fr'));
+  box.hidden = false;
+  box.innerHTML = `<h2>Importer depuis ${esc(L.label)}</h2>
+    <p class="muted small">${L.provider === 'google' ? 'Choisissez un ou plusieurs PDF dans votre Google Drive : ils entrent dans le coffre-fort du salarié choisi.' : 'Déposez vos PDF dans le dossier <strong>Applications › ZotRH › À importer</strong> de votre OneDrive, puis choisissez-les ici.'}</p>
+    <div class="grid">
+      <label>Salarié<select id="drvemp"><option value="">— Choisir —</option>${emps.map((e) => `<option value="${e.id}">${esc(e.last_name)} ${esc(e.first_name)}${e.active === 0 ? ' (sorti)' : ''}</option>`).join('')}</select></label>
+      <label>Type<select id="drvkind">${Object.entries(d.kinds).filter(([k]) => k !== 'bulletin').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+    </div>
+    ${L.provider === 'google' ? `<button type="button" id="drvpick" ${d.picker ? '' : 'disabled'}>Choisir dans Google Drive</button>${d.picker ? '' : '<p class="small muted">Le sélecteur Google n\'est pas encore activé sur le serveur (clé GOOGLE_API_KEY et GOOGLE_APP_ID).</p>'}`
+      : '<div id="drvlist" class="small muted">Chargement…</div>'}`;
+  const target = () => {
+    const employee_id = Number(box.querySelector('#drvemp').value);
+    if (!employee_id) { toast('Choisissez d\'abord le salarié', 'err'); return null; }
+    return { employee_id, kind: box.querySelector('#drvkind').value };
+  };
+  const doImport = async (ids) => {
+    const t = target(); if (!t || !ids.length) return;
+    try { const r = await api('POST', '/api/drive/import', { ...t, file_ids: ids }); toast(`${r.imported.length} document(s) importé(s) dans le coffre-fort`); reload(); } catch (e) { toast(e.message, 'err'); }
+  };
+  if (L.provider === 'google') {
+    box.querySelector('#drvpick')?.addEventListener('click', async () => {
+      if (!target()) return;
+      try {
+        const [pk] = await Promise.all([api('GET', '/api/drive/picker'), loadGooglePicker()]);
+        const G = window.google.picker;
+        const view = new G.DocsView(G.ViewId.DOCS).setMimeTypes('application/pdf').setIncludeFolders(true);
+        new G.PickerBuilder().addView(view).enableFeature(G.Feature.MULTISELECT_ENABLED).setOAuthToken(pk.access_token).setDeveloperKey(pk.api_key).setAppId(pk.app_id)
+          .setLocale('fr').setCallback((r) => { if (r.action === G.Action.PICKED) doImport(r.docs.map((x) => x.id)); }).build().setVisible(true);
+      } catch (e) { toast(e.message || 'Google Drive est injoignable', 'err'); }
+    });
+    return;
+  }
+  const list = box.querySelector('#drvlist');
+  try {
+    const r = await api('GET', '/api/drive/importables');
+    list.innerHTML = r.items.length ? `<div class="drv-files">${r.items.map((x) => `<label><input type="checkbox" value="${esc(x.id)}"> ${esc(x.name)} <span class="muted">${Math.max(1, Math.round(x.size / 1024))} Ko</span></label>`).join('')}</div>
+      <div class="row" style="margin-top:8px"><button type="button" id="drvimp">Importer la sélection</button><button type="button" class="ghost" id="drvref">Actualiser</button></div>`
+      : `<p>Aucun fichier en attente dans « ${esc(r.folder)} ».</p><button type="button" class="ghost small" id="drvref">Actualiser</button>`;
+    list.querySelector('#drvimp')?.addEventListener('click', () => doImport([...list.querySelectorAll('input:checked')].map((c) => c.value)));
+    list.querySelector('#drvref').addEventListener('click', () => driveImportCard(box, reload));
+  } catch (e) { list.textContent = e.message; }
+}
+
 async function viewVault(v) {
   parcoursBanner(v);
   const admin = (NAV_ROLE || ME.user.role) === 'admin';
@@ -1932,6 +2074,7 @@ async function viewVault(v) {
         <div><button type="submit">Déposer</button></div>
       </form>
       <p class="notice">Ne déposez jamais d'information médicale : pour la médecine du travail, seule l'attestation de suivi ou l'avis d'aptitude remis par le service de santé au travail a sa place ici.</p></div>
+      <div class="card" id="vdrive" hidden></div>
       <div class="card"><h2>Dossiers du coffre-fort</h2>
         <p class="muted small">Les mêmes dossiers apparaissent dans le coffre-fort de chaque salarié, qui n'y voit que ses propres documents. Sans dossier choisi, ZotRH range automatiquement (Bulletins de paie › 2026, Contrats et avenants…). Pour un sous-dossier, utilisez « / » : <em>Formation/Attestations</em>.</p>
         <form id="vff" class="row"><input name="path" required maxlength="200" placeholder="Nouveau dossier, ex. Formation/Attestations" style="flex:1;min-width:220px"><button type="submit">Créer</button></form>
@@ -1955,6 +2098,7 @@ async function viewVault(v) {
           ${kebab(`<button data-dl="${d.id}">Télécharger</button>${d.action_done_at ? `<button data-proof="${d.id}">Preuve</button>` : ''}`)}</div></div>`) : '<p class="muted">Aucun document pour le moment. Le service RH dépose ici vos bulletins de paie, contrats, attestations… : vous pourrez les ouvrir et les télécharger à tout moment.</p>'}
       </div><div class="card" id="mymat"></div>` : ''}`;
   if ($('#mymat')) myMaterielCard($('#mymat'), () => viewVault(v));
+  if ($('#vdrive')) driveImportCard($('#vdrive'), () => viewVault(v));
   $('#eb-switch')?.addEventListener('click', async () => {
     const paper = !ME.employee.ebulletin_optout;
     if (paper && !confirm('Recevoir désormais vos bulletins de paie en papier ?')) return;
@@ -7717,6 +7861,7 @@ async function viewSettings(v) {
     ${(c.payroll_mode || 'zotrh') === 'zotrh' ? `<div class="card"><h2>Paramètres de paie</h2>
       <p class="small muted">Mutuelle (part du salarié et de l'employeur), prévoyance, taux accidents du travail, LODEOM, titres-restaurant, indemnités kilométriques.</p>
       <button type="button" id="gopaieset">Ouvrir les paramètres de paie</button></div>` : ''}
+    <div class="card" id="setdrive"></div>
     <div class="card"><h2>Alerte cyclonique</h2><p class="muted small">En alerte rouge, le badgeage est suspendu et un bandeau prévient tous les salariés.</p>
       <div class="row">${['none', 'vigilance', 'orange', 'rouge'].map((l) => `<button class="${l === c.cyclone_level ? '' : 'ghost'} ${l === 'rouge' ? 'danger' : ''}" data-cy="${l}">${{ none: 'Aucune', vigilance: 'Vigilance', orange: 'Orange', rouge: 'Rouge' }[l]}</button>`).join('')}</div></div>
     ${c.bank_connect_available ? `<div class="card"><h2>Banque connectée</h2>
@@ -7828,6 +7973,7 @@ async function viewSettings(v) {
         <label>Rayon (m)<input type="number" name="radius_m" value="150" min="30" max="2000"></label>
         <label>SIRET de l'établissement<input name="siret" inputmode="numeric" pattern="[0-9]{14}" maxlength="14" title="14 chiffres, sans espace" data-allow-empty="1"></label>
       </div><div class="row"><button type="submit">Ajouter</button><button type="button" class="ghost" id="here">Utiliser ma position actuelle</button></div></form></div>`;
+  driveSettingsCard($('#setdrive'));
   if (c.bank_connect_available) {
     api('GET', '/api/bank/providers').then((list) => {
       $('#bank').insertAdjacentHTML('beforeend', list.map((p) => `<option value="${p.id}" ${p.id === c.bank_provider_id ? 'selected' : ''}>${esc(p.name)}${p.max_transactions ? ` — jusqu'à ${p.max_transactions} salaires par ordre` : ''}${p.sandbox ? ' (test)' : ''}</option>`).join(''));

@@ -34,6 +34,7 @@ const suivi = require('./routes/suivi');
 const importer = require('./routes/importer');
 const groupe = require('./routes/groupe');
 const agenda = require('./routes/agenda');
+const drive = require('./routes/drive');
 const dsnRoutes = require('./routes/dsn');
 const chat = require('./routes/chat');
 const mutuelle = require('./routes/mutuelle');
@@ -2492,6 +2493,8 @@ function createApp(db, opts = {}) {
     return Number(r.lastInsertRowid);
   }
   const sv = suivi.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
+  drive.register(app, { q, auth, role, audit, bad, HttpError, fetchImpl, noTimer: Boolean(opts.noTimers), storeDocument, ownEmployee, docKinds: DOC_KINDS,
+    readDocument: (d) => decryptBuffer(fs.readFileSync(vaultPath(d.storage_key))) });
   sortie.register(app, { q, db, auth, role, audit, bad, HttpError, ownEmployee, clock, storeDocument });
   compta.register(app, { q, auth, role, audit, bad, HttpError, isPeriod });
   const mutuelleHooks = [];

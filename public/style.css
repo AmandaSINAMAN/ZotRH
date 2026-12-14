@@ -1884,3 +1884,12 @@ details.slipwarn > summary::-webkit-details-marker { display: none; }
 }
 
 
+
+/* Documents <-> Drive */
+.drv-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px; margin-bottom: 8px; }
+.drv-kinds label, .drv-files label { display: flex; align-items: center; gap: 8px; font-size: .88rem; margin: 0; font-weight: 400; }
+.drv-kinds input, .drv-files input { width: auto; flex: none; }
+.drv-files { display: grid; gap: 6px; }
+.drv-prov { flex: 1 1 220px; }
+.drv-steps li { margin-bottom: 4px; }
+.drv-steps code { background: var(--bg, #f3f1ee); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
