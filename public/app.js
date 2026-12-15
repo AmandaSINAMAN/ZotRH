@@ -135,6 +135,7 @@ const ROUTES = {
   '#/temps-salaries': { label: 'Temps des salariés', section: 'Équipe', roles: ['admin', 'manager'], view: (v) => viewTeamTime(v), badge: 'nb-ecarts' },
   '#/ecarts': { label: 'Prévu / réalisé', section: 'Équipe', roles: ['admin', 'manager'], view: viewAttendance, nav: false, parent: '#/temps-salaries' },
   '#/tableau': { group: 'Pilotage', label: 'Tableau de bord', section: 'RH', roles: ['admin', 'manager'], view: viewDashboard },
+  '#/demandes': { group: 'Pilotage', label: 'Demandes', section: 'RH', roles: ['admin', 'manager'], view: viewDemandes, badge: 'nb-demandes' },
   '#/indicateurs': { group: 'Pilotage', label: 'Indicateurs', section: 'RH', roles: ['admin'], view: viewIndicateurs },
   '#/salaries': { group: 'Salariés et dossiers', label: 'Salariés', section: 'RH', roles: ['admin', 'manager'], view: viewEmployees },
   '#/suivi': { group: 'Salariés et dossiers', label: 'Suivi RH', section: 'RH', roles: ['admin'], view: viewSuivi },
@@ -247,6 +248,7 @@ async function router() {
   shellChrome(hash);
   if (NAV_ROLE !== 'employee') {
     api('GET', '/api/time-requests/count').then((c) => setBadge('nb-ecarts', c.pending)).catch(() => {});
+    api('GET', '/api/demandes/count').then((c) => setBadge('nb-demandes', c.pending)).catch(() => {});
     if (ME.user.role === 'admin') api('GET', '/api/mutuelle/count').then((c) => setBadge('nb-mut', c.to_transmit)).catch(() => {});
   }
   startRestWatcher();
@@ -466,6 +468,7 @@ const ICON_PATHS = {
   '#/variables': '<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>',
   '#/paie': '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9.5v5M18 9.5v5"/>',
   '#/virements': '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  '#/demandes': '<path d="M4 13l2.5-7h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4l1.5 2.5h5L16 13h4"/>',
   '#/mes-demandes': '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12l2 2 4-4M9 17h6"/>',
   '#/mes-coordonnees': '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 16.5c.8-1.6 2-2.5 3.5-2.5s2.7.9 3.5 2.5M14 10h5M14 13.5h4"/>',
   '#/indicateurs': '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
@@ -5196,7 +5199,7 @@ async function bulkImportPanel(box, onDone, opt = {}) {
 function alertHref(a) {
   const t = `${a.title} ${a.detail || ''}`;
   const rules = [[/^Obligation|SST|sauveteur|Effectif officiel/i, '#/obligations'], [/mutuelle/i, '#/mutuelle-rh'], [/note\(s\) de frais/i, '#/frais'], [/arr[eê]t/i, '#/arrets'],
-    [/annonce/i, '#/annonces'], [/signature|accus[ée] de r[ée]ception|bulletin [ée]lectronique/i, '#/coffre'], [/demande\(s\) de cong/i, '#/conges'], [/pointage|badgeage|retard|d[ée]passement/i, '#/temps-salaries'],
+    [/annonce/i, '#/annonces'], [/signature|accus[ée] de r[ée]ception|bulletin [ée]lectronique/i, '#/coffre'], [/demande\(s\) de cong/i, '#/demandes'], [/pointage|badgeage|retard|d[ée]passement/i, '#/temps-salaries'],
     [/heures sup|contingent|seuil annuel|converties en repos/i, '#/temps-salaries'], [/mat[ée]riel/i, '#/materiel'], [/site/i, '#/parametres'], [/IBAN/i, '#/salaries'],
     [/visite m[ée]dicale|CDD|fin de contrat|p[ée]riode d.essai|entretien/i, '#/suivi'], [/cyclon/i, '#/planning']];
   const h = (rules.find(([re]) => re.test(t)) || [])[1];
@@ -8400,6 +8403,84 @@ async function viewMeteoRh(v) {
     try { await api('PUT', '/api/bienetre/referent', Object.fromEntries(new FormData(ev.target))); toast('Enregistré'); } catch (e) { toast(e.message); }
   });
 }
+// Pilotage › Demandes : toutes les demandes des salariés au même endroit (congés, heures, oublis de badgeage,
+// notes de frais, RIB, accès, créneaux, annonces), avec la décision directement sur la ligne.
+let DM_VUE = 'attente', DM_TYPE = '';
+const DM_DECIDE = {
+  conge: (id, ok, why) => api('POST', `/api/leaves/${id}/decide`, { status: ok ? 'approved' : 'refused', comment: why || undefined }),
+  temps: (id, ok, why) => api('POST', `/api/time-requests/${id}/decide`, { status: ok ? 'approved' : 'refused', note: why || undefined }),
+  correction: (id, ok, why) => api('POST', `/api/punch-fix/${id}/decide`, { status: ok ? 'approved' : 'refused', note: why || undefined }),
+  frais: (id, ok, why) => api('POST', `/api/frais/${id}/decide`, { status: ok ? 'approved' : 'refused', comment: why || undefined }),
+  rib: (id, ok, why) => api('POST', `/api/banque/demandes/${id}`, ok ? { decision: 'approve', verified: true } : { decision: 'refuse', note: why }),
+  creneau: (id, ok) => (ok ? api('POST', `/api/shifts/${id}/approve`) : api('DELETE', `/api/shifts/${id}`)),
+  annonce: (id) => api('POST', `/api/posts/${id}/approve`),
+};
+const DM_STATUS = { pending: ['à traiter', 'warn'], to_justify: ['justification attendue', ''], approved: ['accepté', 'ok'], refused: ['refusé', 'bad'] };
+async function viewDemandes(v) {
+  const d = await api('GET', `/api/demandes${DM_VUE === 'traitees' ? '?vue=traitees' : ''}`);
+  setBadge('nb-demandes', d.pending);
+  const items = d.items.filter((x) => !DM_TYPE || x.type === DM_TYPE);
+  const counts = DM_VUE === 'attente' ? d.by_type : Object.fromEntries(Object.keys(d.types).map((k) => [k, d.items.filter((x) => x.type === k).length]));
+  const row = (x) => `<li class="dm-row" data-dm="${x.type}:${x.id}">
+      <div class="dm-main">
+        <div class="dm-top"><span class="pill info">${esc(d.types[x.type] || x.type)}</span><strong>${esc(x.employee)}</strong>${x.status !== 'pending' ? `<span class="pill ${DM_STATUS[x.status]?.[1] || ''}">${DM_STATUS[x.status]?.[0] || esc(x.status)}</span>` : ''}</div>
+        <div class="dm-what"><strong>${esc(x.title)}</strong> ${esc(x.detail || '')}</div>
+        ${x.reason ? `<div class="dm-why">« ${esc(x.reason)} »</div>` : ''}
+        ${x.info ? `<div class="small ${/manquant|vérifier/.test(x.info) ? 'warn-t' : 'muted'}">${esc(x.info)}</div>` : ''}
+        <div class="small muted">Demandé le ${dateTime(String(x.created_at).replace(' ', 'T') + (/[Z+]/.test(String(x.created_at).slice(10)) ? '' : 'Z'))}${x.decided_at ? ` · traité le ${fr(x.decided_at)}` : ''}</div>
+      </div>
+      <div class="dm-acts">
+        ${x.status === 'pending' && x.decide ? `<button type="button" class="small" data-ok>${x.type === 'annonce' ? 'Publier' : 'Accepter'}</button>${x.approve_only ? '' : '<button type="button" class="small ghost danger-t" data-no>Refuser</button>'}` : ''}
+        ${x.document_id ? `<button type="button" class="small ghost" data-doc>${x.type === 'rib' ? 'Voir le RIB' : 'Justificatif'}</button>` : ''}
+        <a class="small" href="${x.link}">Ouvrir ›</a>
+      </div>
+      <div class="dm-form" hidden></div>
+    </li>`;
+  v.innerHTML = `<h1>Demandes</h1>
+    <p class="muted">Toutes les demandes de vos salariés au même endroit : congés, heures et badgeage, notes de frais, changements de RIB, créneaux, annonces. Acceptez ou refusez directement sur la ligne ; le salarié est prévenu.</p>
+    <div class="tabs dm-tabs"><button type="button" class="btnlike small ${DM_VUE === 'attente' ? '' : 'ghost'}" data-vue="attente">À traiter${d.pending ? ` (${d.pending})` : ''}</button><button type="button" class="btnlike small ${DM_VUE === 'traitees' ? '' : 'ghost'}" data-vue="traitees">Traitées (30 jours)</button></div>
+    <div class="dm-filters"><button type="button" class="dm-chip${DM_TYPE ? '' : ' on'}" data-type="">Toutes</button>${Object.entries(d.types).filter(([k]) => counts[k]).map(([k, l]) => `<button type="button" class="dm-chip${DM_TYPE === k ? ' on' : ''}" data-type="${k}">${esc(l)} <span>${counts[k]}</span></button>`).join('')}</div>
+    <div class="card">${items.length ? `<ul class="dm-list">${items.map(row).join('')}</ul>` : `<p class="muted">${DM_VUE === 'attente' ? 'Aucune demande en attente. Tout est à jour.' : 'Aucune demande traitée ces 30 derniers jours.'}</p>`}</div>`;
+  v.querySelectorAll('[data-vue]').forEach((b) => b.addEventListener('click', () => { DM_VUE = b.dataset.vue; DM_TYPE = ''; viewDemandes(v); }));
+  v.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => { DM_TYPE = b.dataset.type; viewDemandes(v); }));
+  const done = async (msg) => { toast(msg); await viewDemandes(v); };
+  v.querySelectorAll('.dm-row').forEach((li) => {
+    const [type, id] = li.dataset.dm.split(':');
+    const x = d.items.find((y) => y.type === type && String(y.id) === id);
+    const form = li.querySelector('.dm-form');
+    li.querySelector('[data-doc]')?.addEventListener('click', () => previewDoc(type === 'frais' ? `/api/frais/${id}/justificatif` : `/api/documents/${x.document_id}/file`, `${x.title} - ${x.employee}`));
+    li.querySelector('[data-ok]')?.addEventListener('click', async (ev) => {
+      if (type === 'rib') {
+        form.hidden = false;
+        form.innerHTML = `<label class="check"><input type="checkbox" id="dmv"> <span>J'ai vérifié ce changement <strong>de vive voix</strong> avec ${esc(x.employee)} (pas seulement par e-mail ou message).</span></label>
+          <div class="row"><button type="button" class="small" id="dmgo">Valider le nouveau RIB</button><button type="button" class="small ghost" id="dmx">Annuler</button></div>`;
+        form.querySelector('#dmx').onclick = () => { form.hidden = true; };
+        form.querySelector('#dmgo').onclick = async () => {
+          if (!form.querySelector('#dmv').checked) { toast('Cochez d\'abord la case de vérification', 'err'); return; }
+          try { await DM_DECIDE.rib(id, true); await done('RIB mis à jour'); } catch (e) { toast(e.message, 'err'); }
+        };
+        return;
+      }
+      ev.target.disabled = true;
+      try { await DM_DECIDE[type](id, true); await done(type === 'annonce' ? 'Annonce publiée' : 'Demande acceptée, le salarié est prévenu'); } catch (e) { ev.target.disabled = false; toast(e.message, 'err'); }
+    });
+    li.querySelector('[data-no]')?.addEventListener('click', () => {
+      const need = ['frais'].includes(type);
+      form.hidden = false;
+      form.innerHTML = type === 'creneau' ? `<p class="small">Refuser retire ce créneau du planning.</p><div class="row"><button type="button" class="small danger" id="dmgo">Retirer le créneau</button><button type="button" class="small ghost" id="dmx">Annuler</button></div>`
+        : `<label class="small">Motif du refus${need ? '' : ' (facultatif, transmis au salarié)'}<textarea id="dmwhy" rows="2" maxlength="300"></textarea></label>
+        <div class="row"><button type="button" class="small danger" id="dmgo">Refuser</button><button type="button" class="small ghost" id="dmx">Annuler</button></div>`;
+      form.querySelector('#dmwhy')?.focus();
+      form.querySelector('#dmx').onclick = () => { form.hidden = true; };
+      form.querySelector('#dmgo').onclick = async () => {
+        const why = form.querySelector('#dmwhy')?.value.trim() || '';
+        if (need && !why) { toast('Indiquez le motif du refus', 'err'); return; }
+        try { await DM_DECIDE[type](id, false, why); await done('Demande refusée, le salarié est prévenu'); } catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  });
+}
+
 // Pilotage › Impact : 3 familles d'indicateurs mesurées dans l'appli, avec leur méthode de calcul
 async function viewImpact(v) {
   const [d, ind] = await Promise.all([api('GET', '/api/impact'), api('GET', '/api/indicateurs').catch(() => null)]);
@@ -8494,7 +8575,7 @@ const GUIDE = {
       ['Paie', [['#/variables', 'Absences et variables', 'Validation des absences, arrêts de travail, primes et variables du mois.'], ['#/paie', 'Bulletins de paie', 'Calcul, livre de paie, cotisations, DSN, écritures comptables.'], ['#/virements', 'Virements', 'Fichier de virement des salaires.'], ['#/frais', 'Notes de frais', 'Validation et remboursement.'], ['#/simulateur', 'Simulateur de salaire', 'Du brut au net (ou du net au brut), avantage en nature, participation, impôt : le salaire et le coût pour l\'entreprise avant de décider.']]],
       ['Documents', [['#/coffre', 'Coffre-fort', 'Dépôt des bulletins et documents, classement, vérification, signatures.'], ['#/contrats', 'Contrats et avenants', 'Rédaction, signature en ligne, DPAE.'], ['#/documents-entreprise', "Documents de l'entreprise", 'DUERP, règlement intérieur, PV du CSE, DSN, URSSAF : rangés par dossier, avec un accès réglé dossier par dossier.'], ['#/modeles', 'Modèles de documents', 'Vos modèles à l\'en-tête de l\'entreprise.']]],
       ['Recruter et former', [['#/recrutement', 'Recrutement', 'Offres, candidatures, page carrières.'], ['#/formation', 'Plan de formation', 'Actions, participants, heures, financements.'], ['#/entretiens', 'Entretiens individuels', 'Entretiens annuels, professionnels, de suivi et de fin de période : planifiés, préparés, signés.']]],
-      ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
+      ['Pilotage', [['#/tableau', 'Tableau de bord', 'Ce qui demande votre attention aujourd\'hui.'], ['#/demandes', 'Demandes', 'Toutes les demandes des salariés au même endroit : congés, heures, frais, RIB… acceptées ou refusées en un clic.'], ['#/indicateurs', 'Indicateurs', 'Effectif, entrées et sorties, absentéisme, masse salariale, répartitions.'], ['#/impact', 'Impact', 'Indicateurs social, sociétal et environnemental, avec export.'], ['#/meteo', 'Météo de l\'équipe', 'Baromètre bien-être anonyme, personne à contacter.'], ['#/registre', 'Registre du personnel', 'Registre unique tenu automatiquement.'], ['#/obligations', 'Obligations et conformité', 'Seuils d\'effectif, échéances légales, contrôles.'], ['#/contacts', 'Contacts utiles', 'Organismes et interlocuteurs.']]],
       ['Confiance et sécurité', [['#/signature', 'Signature électronique', 'Signature intégrée à ZotRH, sans abonnement à un service extérieur, avec une preuve pour chaque document.'], ['#/protection', 'Protection des données', 'Les mesures qui protègent les données des salariés et de l\'entreprise.'], ['#/banque', 'Paiement des salaires via Bridge', 'Ce qu\'est Bridge, pourquoi nous l\'avons choisi, et ce qui est transmis.'], ['#/securite', 'Mon compte : sécurité et e-mails', 'Appareils connectés, historique des connexions, mot de passe ; chaque salarié choisit l\'adresse et les e-mails qu\'il reçoit.']]],
       ['Paramètres', [['#/parametres', 'Paramètres', 'Société, sites, règles de temps, sécurité, logo.'], ['#/groupe', 'Groupe et gérant', 'Sociétés du groupe, invitation du gérant.'], ['#/rgpd', 'RGPD', 'Registre des traitements, demandes des salariés.']]],
     ],

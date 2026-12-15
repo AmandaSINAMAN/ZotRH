@@ -2503,7 +2503,7 @@ function createApp(db, opts = {}) {
   const entHooks = {}; // l'import (enregistré plus bas) y ajoute la vérification des documents personnels
   docEntreprise.register(app, { q, db, auth, role, audit, bad, HttpError, vaultPath, encryptBuffer, decryptBuffer, token, express, hooks: entHooks });
   fichiersDoubles.register(app, { q, auth, role, audit, vaultPath, decryptBuffer });
-  demandes.register(app, { q, auth, bad });
+  demandes.register(app, { q, auth, role, bad });
   banque.register(app, { q, db, auth, role, audit, bad, HttpError, encrypt, decrypt, normalizeIban, isValidIban, isValidBic, maskIban, storeDocument, push, mail, adminEmails, ibanChanged, verifyPassword, vaultPath });
   prepa.register(app, { q, db, auth, role, audit, bad, HttpError, clock, storeDocument, push, insertRecord: sv.insertRecord });
   recrutement.register(app, { q, db, auth, role, audit, bad, HttpError, clock, push, mail, vaultPath });
