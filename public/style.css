@@ -1912,3 +1912,11 @@ details.slipwarn > summary::-webkit-details-marker { display: none; }
 .dm-form { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; }
 .dm-form textarea { width: 100%; }
 @media (max-width: 640px) { .dm-row { grid-template-columns: 1fr; } .dm-acts { justify-content: flex-start; } }
+/* Reprise d'un dossier depuis le Drive connecté */
+.drv-tree { border: 1px solid var(--line, #e5e0d8); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: var(--card, #fff); }
+.drv-tree p { margin: 4px 0 8px; }
+.drv-trail { margin: 6px 0; overflow-wrap: anywhere; }
+.drv-flist { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; max-height: 260px; overflow: auto; }
+.drv-flist button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drv-tree-off { margin: 0 0 10px; }
+.drv-tree label.row { flex-wrap: nowrap; align-items: flex-start; gap: 8px; } .drv-tree label.row input { flex: none; margin-top: 3px; }

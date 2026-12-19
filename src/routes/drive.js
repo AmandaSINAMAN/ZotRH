@@ -4,7 +4,9 @@
 //    rangé par salarié puis par type. Les originaux restent dans ZotRH ; une suppression d'un côté n'efface rien de l'autre.
 //  - Import : un fichier PDF du Drive entre dans le coffre-fort d'un salarié (Google : sélecteur de fichiers ;
 //    OneDrive : dossier « À importer » de l'application).
-// Accès limité : Google « drive.file » (seulement les fichiers créés par ZotRH ou choisis par l'utilisateur),
+//  - Reprise d'un dossier entier (import des dossiers du personnel) : sur demande, accès en LECTURE à tout le Drive
+//    (Google « drive.readonly », Microsoft « Files.Read »), pour parcourir le dossier choisi et ses sous-dossiers.
+// Accès de base limité : Google « drive.file » (seulement les fichiers créés par ZotRH ou choisis par l'utilisateur),
 // Microsoft « Files.ReadWrite.AppFolder » (seulement le dossier Applications/ZotRH).
 // Réglage serveur, une fois pour toutes : GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET (+ GOOGLE_API_KEY, GOOGLE_APP_ID
 // pour le sélecteur), MS_CLIENT_ID / MS_CLIENT_SECRET, dans /etc/zotrh/zotrh.env (jamais dans le code).
@@ -18,6 +20,7 @@ const PROVIDERS = {
     token: 'https://oauth2.googleapis.com/token',
     scope: 'https://www.googleapis.com/auth/drive.file',
     env: () => ({ id: process.env.GOOGLE_CLIENT_ID || '', secret: process.env.GOOGLE_CLIENT_SECRET || '' }),
+    read: 'https://www.googleapis.com/auth/drive.readonly',
     extra: { access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true' },
   },
   onedrive: {
@@ -25,6 +28,7 @@ const PROVIDERS = {
     auth: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
     scope: 'offline_access Files.ReadWrite.AppFolder',
+    read: 'Files.Read',
     env: () => ({ id: process.env.MS_CLIENT_ID || '', secret: process.env.MS_CLIENT_SECRET || '' }),
     extra: { response_mode: 'query', prompt: 'select_account' },
   },
@@ -34,6 +38,17 @@ const GUP = 'https://www.googleapis.com/upload/drive/v3';
 const MSG = 'https://graph.microsoft.com/v1.0/me/drive';
 const IMPORT_DIR = 'À importer';
 const MAX_BYTES = 15 * 1024 * 1024;
+const MAX_TREE_BYTES = 60 * 1024 * 1024; // reprise d'un dossier : mêmes limites que l'import des dossiers (ZIP 60 Mo)
+const FOLDER = 'application/vnd.google-apps.folder';
+// Fichiers Google (Docs, Sheets, Slides) : convertis au téléchargement
+const GEXPORT = {
+  'application/vnd.google-apps.document': ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+  'application/vnd.google-apps.spreadsheet': ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+  'application/vnd.google-apps.presentation': ['application/pdf', 'pdf'],
+  'application/vnd.google-apps.drawing': ['application/pdf', 'pdf'],
+};
+const scopeOf = (p, readAll) => `${PROVIDERS[p].scope}${readAll ? ` ${PROVIDERS[p].read}` : ''}`;
+const validId = (x) => /^[A-Za-z0-9!._-]{1,200}$/.test(String(x || ''));
 
 /** Nom de fichier ou de dossier accepté par Google Drive et OneDrive. */
 const safeName = (s) => String(s || '').replace(/[\\/:*?"<>|#%\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120) || 'Sans nom';
@@ -51,6 +66,8 @@ function register(app, ctx) {
   q.run(`CREATE TABLE IF NOT EXISTS drive_files (document_id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, file_id TEXT,
     origin TEXT NOT NULL DEFAULT 'copie', at TEXT NOT NULL DEFAULT (datetime('now')))`);
   q.run('CREATE TABLE IF NOT EXISTS drive_folders (company_id INTEGER NOT NULL, path TEXT NOT NULL, folder_id TEXT NOT NULL, PRIMARY KEY (company_id, path))');
+  for (const sql of ['ALTER TABLE drive_links ADD COLUMN read_all INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE drive_states ADD COLUMN read_all INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE drive_states ADD COLUMN back TEXT']) { try { q.run(sql); } catch { /* colonne déjà là */ } }
   q.run('CREATE TABLE IF NOT EXISTS drive_imports (company_id INTEGER NOT NULL, file_id TEXT NOT NULL, document_id INTEGER, at TEXT NOT NULL DEFAULT (datetime(\'now\')), PRIMARY KEY (company_id, file_id))');
 
   const configured = (p) => Boolean(PROVIDERS[p] && PROVIDERS[p].env().id && PROVIDERS[p].env().secret);
@@ -75,7 +92,7 @@ function register(app, ctx) {
     if (l.access_enc && l.expires_ms > Date.now() + 60000) return decrypt(l.access_enc);
     let j;
     try {
-      j = await tokenCall(l.provider, { grant_type: 'refresh_token', refresh_token: decrypt(l.refresh_enc), ...(l.provider === 'onedrive' ? { scope: PROVIDERS.onedrive.scope } : {}) });
+      j = await tokenCall(l.provider, { grant_type: 'refresh_token', refresh_token: decrypt(l.refresh_enc), ...(l.provider === 'onedrive' ? { scope: scopeOf('onedrive', l.read_all) } : {}) });
     } catch (e) {
       if (e.code === 'invalid_grant') {
         q.run("UPDATE drive_links SET last_error = 'Autorisation retirée : reconnectez le Drive' WHERE company_id = ?", l.company_id);
@@ -208,7 +225,7 @@ function register(app, ctx) {
       picker: pickerReady(), redirect_uri: redirectUri(req), kinds: docKinds,
       link: l ? {
         provider: l.provider, label: PROVIDERS[l.provider].label, kinds: kindsOf(l), copy_existing: Boolean(l.copy_existing),
-        consent_at: l.consent_at, created_at: l.created_at, last_sync_at: l.last_sync_at, last_error: l.last_error,
+        read_all: Boolean(l.read_all), consent_at: l.consent_at, created_at: l.created_at, last_sync_at: l.last_sync_at, last_error: l.last_error,
         copied: q.get("SELECT COUNT(*) AS n FROM drive_files WHERE company_id = ? AND origin = 'copie'", l.company_id).n, pending: pendingCount(l),
       } : null,
     };
@@ -223,30 +240,43 @@ function register(app, ctx) {
     if (!b.consent) throw bad('Cochez la case : les copies dans le Drive sont sous la responsabilité de l\'entreprise');
     const state = token();
     q.run('DELETE FROM drive_states WHERE expires_ms < ? OR (company_id = ? AND user_id = ?)', Date.now(), req.user.company_id, req.user.id);
-    q.run('INSERT INTO drive_states (state_hash, company_id, user_id, provider, kinds, copy_existing, expires_ms) VALUES (?,?,?,?,?,?,?)',
-      sha256(Buffer.from(state)), req.user.company_id, req.user.id, b.provider, JSON.stringify(cleanKinds(b.kinds)), b.copy_existing === false ? 0 : 1, Date.now() + 10 * 60000);
+    // read_all : accès en lecture pour reprendre un dossier entier ; back : page où revenir (import des dossiers)
+    const old = linkOf(req.user.company_id);
+    const readAll = b.read_all || (old && old.provider === b.provider && old.read_all) ? 1 : 0;
+    const back = /^#\/[a-z0-9-]{1,40}$/.test(String(b.back || '')) ? b.back : null;
+    q.run('INSERT INTO drive_states (state_hash, company_id, user_id, provider, kinds, copy_existing, expires_ms, read_all, back) VALUES (?,?,?,?,?,?,?,?,?)',
+      sha256(Buffer.from(state)), req.user.company_id, req.user.id, b.provider, JSON.stringify(cleanKinds(b.kinds)), b.copy_existing === false ? 0 : 1, Date.now() + 10 * 60000, readAll, back);
     const P = PROVIDERS[b.provider];
-    const u = new URLSearchParams({ client_id: P.env().id, redirect_uri: redirectUri(req), response_type: 'code', scope: P.scope, state, ...P.extra });
+    const u = new URLSearchParams({ client_id: P.env().id, redirect_uri: redirectUri(req), response_type: 'code', scope: scopeOf(b.provider, readAll), state, ...P.extra });
     res.json({ url: `${P.auth}?${u}` });
   });
 
   // Retour du fournisseur (sans cookie de session : l'état à usage unique identifie l'entreprise et la personne)
   app.get('/api/drive/callback', async (req, res) => {
-    const back = () => res.redirect('/#/parametres');
+    let to = '/#/parametres';
+    const back = () => res.redirect(to);
     try {
       const state = String(req.query.state || '');
       const st = state && q.get('SELECT * FROM drive_states WHERE state_hash = ?', sha256(Buffer.from(state)));
       if (st) q.run('DELETE FROM drive_states WHERE state_hash = ?', st.state_hash);
+      if (st?.back) to = `/${st.back}`;
       if (!st || st.expires_ms < Date.now() || req.query.error || !req.query.code) return back();
       const j = await tokenCall(st.provider, { grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: redirectUri(req),
-        ...(st.provider === 'onedrive' ? { scope: PROVIDERS.onedrive.scope } : {}) });
+        ...(st.provider === 'onedrive' ? { scope: scopeOf('onedrive', st.read_all) } : {}) });
       if (!j.refresh_token) return back();
       const old = linkOf(st.company_id);
-      if (old) { q.run('DELETE FROM drive_folders WHERE company_id = ?', st.company_id); q.run('DELETE FROM drive_files WHERE company_id = ?', st.company_id); }
-      q.run(`INSERT OR REPLACE INTO drive_links (company_id, provider, refresh_enc, access_enc, expires_ms, kinds, copy_existing, consent_by, consent_at)
-        VALUES (?,?,?,?,?,?,?,?, datetime('now'))`, st.company_id, st.provider, encrypt(j.refresh_token), encrypt(j.access_token),
-      Date.now() + (Number(j.expires_in) || 3600) * 1000, st.kinds, st.copy_existing, st.user_id);
-      audit({ user: { id: st.user_id, company_id: st.company_id } }, 'drive.connect', { provider: st.provider });
+      const exp = Date.now() + (Number(j.expires_in) || 3600) * 1000;
+      if (old && old.provider === st.provider && st.back) {
+        // Même Drive, autorisation complétée depuis l'import : copies et réglages gardés
+        q.run("UPDATE drive_links SET refresh_enc = ?, access_enc = ?, expires_ms = ?, read_all = MAX(read_all, ?), consent_by = ?, consent_at = datetime('now'), last_error = NULL WHERE company_id = ?",
+          encrypt(j.refresh_token), encrypt(j.access_token), exp, st.read_all, st.user_id, st.company_id);
+      } else {
+        if (old) { q.run('DELETE FROM drive_folders WHERE company_id = ?', st.company_id); q.run('DELETE FROM drive_files WHERE company_id = ?', st.company_id); }
+        q.run(`INSERT OR REPLACE INTO drive_links (company_id, provider, refresh_enc, access_enc, expires_ms, kinds, copy_existing, consent_by, consent_at, read_all)
+          VALUES (?,?,?,?,?,?,?,?, datetime('now'), ?)`, st.company_id, st.provider, encrypt(j.refresh_token), encrypt(j.access_token),
+        exp, st.kinds, st.copy_existing, st.user_id, st.read_all);
+      }
+      audit({ user: { id: st.user_id, company_id: st.company_id } }, 'drive.connect', { provider: st.provider, read_all: Boolean(st.read_all) });
       return back();
     } catch { return back(); }
   });
@@ -335,6 +365,105 @@ function register(app, ctx) {
       }
       audit(req, 'drive.import', { count: out.length, employee_id: e.id, kind });
       res.status(201).json({ imported: out });
+    } catch (e) { next(e); }
+  });
+
+  // ---------- Reprise d'un dossier entier (dossiers du personnel) ----------
+  const needRead = (req) => {
+    const l = needLink(req);
+    if (!l.read_all) throw bad('Autorisez d\'abord ZotRH à lire votre Drive (bouton « Autoriser la lecture »)');
+    return l;
+  };
+  async function gList(l, parent) {
+    const out = [];
+    let page = '';
+    do {
+      const qs = new URLSearchParams({ q: `'${parent.replace(/'/g, "\\'")}' in parents and trashed = false`, pageSize: '1000',
+        fields: 'nextPageToken,files(id,name,mimeType,size,shortcutDetails)', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', orderBy: 'folder,name' });
+      if (page) qs.set('pageToken', page);
+      const j = await call(l, 'GET', `${GAPI}/files?${qs}`);
+      if (!j) break;
+      for (const f of j.files || []) {
+        // Raccourci : on suit le fichier ou le dossier visé
+        const id = f.shortcutDetails?.targetId || f.id, mime = f.shortcutDetails?.targetMimeType || f.mimeType;
+        out.push({ id, name: f.name, folder: mime === FOLDER, mime, size: Number(f.size) || 0 });
+      }
+      page = j.nextPageToken || '';
+    } while (page);
+    return out;
+  }
+  async function msList(l, parent) {
+    const out = [];
+    let url = `${MSG}/${parent === 'root' ? 'root' : `items/${encodeURIComponent(parent)}`}/children?$top=500&$select=id,name,size,file,folder,remoteItem`;
+    while (url) {
+      const j = await call(l, 'GET', url);
+      if (!j) break;
+      for (const f of j.value || []) out.push({ id: f.id, name: f.name, folder: Boolean(f.folder || f.remoteItem?.folder), mime: f.file?.mimeType || '', size: Number(f.size) || 0 });
+      url = j['@odata.nextLink'] || '';
+    }
+    return out;
+  }
+  const list = (l, parent) => (l.provider === 'google' ? gList(l, parent) : msList(l, parent));
+
+  // Sous-dossiers d'un dossier (navigation pour choisir le dossier à reprendre)
+  app.get('/api/drive/dossiers', auth, role('admin'), async (req, res, next) => {
+    try {
+      const l = needRead(req);
+      const parent = req.query.parent && validId(req.query.parent) ? String(req.query.parent) : 'root';
+      const items = await list(l, parent);
+      res.json({ parent, folders: items.filter((x) => x.folder).map((x) => ({ id: x.id, name: x.name })), files: items.filter((x) => !x.folder).length });
+    } catch (e) { next(e); }
+  });
+  // Tous les fichiers du dossier choisi et de ses sous-dossiers, avec leur chemin (« Dossier/NOM Prénom/Contrats/x.pdf »)
+  app.get('/api/drive/arbre', auth, role('admin'), async (req, res, next) => {
+    try {
+      const l = needRead(req);
+      if (!validId(req.query.folder)) throw bad('Dossier inconnu');
+      const rootName = safeName(String(req.query.name || 'Drive')).slice(0, 120);
+      const files = [], skipped = [];
+      const stack = [{ id: String(req.query.folder), path: rootName, depth: 0 }];
+      const seen = new Set();
+      while (stack.length) {
+        const d = stack.shift();
+        if (seen.has(d.id) || d.depth > 15) continue;
+        seen.add(d.id);
+        for (const f of await list(l, d.id)) {
+          const path = `${d.path}/${f.name}`;
+          if (f.folder) { stack.push({ id: f.id, path, depth: d.depth + 1 }); continue; }
+          if (/^application\/vnd\.google-apps\./.test(f.mime) && !GEXPORT[f.mime]) { skipped.push({ path, reason: 'Fichier Google non convertible (formulaire, carte…)' }); continue; }
+          const ex = GEXPORT[f.mime];
+          const name = ex && !new RegExp(`\\.${ex[1]}$`, 'i').test(f.name) ? `${f.name}.${ex[1]}` : f.name;
+          files.push({ id: f.id, name, path: ex ? `${d.path}/${name}` : path, size: ex ? 1 : f.size, google: Boolean(ex) });
+          if (files.length >= 10000) break;
+        }
+        if (files.length >= 10000) { skipped.push({ path: rootName, reason: 'Plus de 10 000 fichiers : importez les sous-dossiers un par un' }); break; }
+      }
+      audit(req, 'drive.lecture_dossier', { provider: l.provider, files: files.length });
+      res.json({ files, skipped });
+    } catch (e) { next(e); }
+  });
+  // Contenu d'un fichier du Drive (pour l'envoyer ensuite à l'import des dossiers, comme un fichier de l'ordinateur)
+  app.get('/api/drive/fichier/:id', auth, role('admin'), async (req, res, next) => {
+    try {
+      const l = needRead(req);
+      if (!validId(req.params.id)) throw bad('Fichier inconnu');
+      const id = encodeURIComponent(req.params.id);
+      let buf;
+      if (l.provider === 'google') {
+        const m = await call(l, 'GET', `${GAPI}/files/${id}?fields=mimeType,size&supportsAllDrives=true`);
+        if (!m) throw bad('Fichier introuvable dans le Drive');
+        if (Number(m.size) > MAX_TREE_BYTES) throw bad('Fichier trop volumineux');
+        const ex = GEXPORT[m.mimeType];
+        buf = ex ? await call(l, 'GET', `${GAPI}/files/${id}/export?mimeType=${encodeURIComponent(ex[0])}`, { raw: true })
+          : await call(l, 'GET', `${GAPI}/files/${id}?alt=media&supportsAllDrives=true`, { raw: true });
+      } else {
+        const m = await call(l, 'GET', `${MSG}/items/${id}?$select=size`);
+        if (!m) throw bad('Fichier introuvable dans le Drive');
+        if (Number(m.size) > MAX_TREE_BYTES) throw bad('Fichier trop volumineux');
+        buf = await call(l, 'GET', `${MSG}/items/${id}/content`, { raw: true });
+      }
+      if (!buf) throw bad('Fichier introuvable dans le Drive');
+      res.set({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' }).send(buf);
     } catch (e) { next(e); }
   });
 

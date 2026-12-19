@@ -31,10 +31,16 @@ function fakeClouds() {
         if (!g.has(meta.parents[0])) return J(404, {});
         const id = `G${++n}`; g.set(id, { ...meta, id, data: raw.slice(raw.indexOf('%PDF')) }); return J(200, { id });
       }
+      const mimeOf = (x) => x.mimeType || (x.folder ? 'application/vnd.google-apps.folder' : 'application/pdf');
+      if (u.pathname === '/drive/v3/files' && m === 'GET') {
+        const parent = /^'(.+)' in parents/.exec(u.searchParams.get('q'))[1];
+        return J(200, { files: [...g.values()].filter((x) => (x.parents || ['root'])[0] === parent).map((x) => ({ id: x.id, name: x.name, mimeType: mimeOf(x), size: x.data ? String(x.data.length) : undefined })) });
+      }
+      if ((mm = u.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/))) return BIN(Buffer.from(`PK\x03\x04 export ${g.get(mm[1]).name}`, 'latin1'));
       if ((mm = u.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/))) {
         const x = g.get(mm[1]); if (!x) return J(404, {});
         if (u.searchParams.get('alt') === 'media') return BIN(Buffer.from(x.data, 'latin1'));
-        return J(200, { id: x.id, name: x.name, mimeType: 'application/pdf', size: String((x.data || '').length) });
+        return J(200, { id: x.id, name: x.name, mimeType: mimeOf(x), size: String((x.data || '').length) });
       }
     }
     if (u.host === 'graph.microsoft.com') {
@@ -158,4 +164,51 @@ test('OneDrive : copie dans le dossier de l\'application, import depuis « À im
   list = (await admin('GET', '/api/drive/importables')).data;
   assert.equal(list.items.length, 0, 'déjà importé : n\'apparaît plus');
   assert.equal((await admin('GET', '/api/drive/picker')).status, 400);
+});
+
+test('Google Drive : reprise d\'un dossier entier (lecture seule demandée à part, sous-dossiers, fichiers Google convertis)', async (t) => {
+  Object.assign(process.env, { GOOGLE_CLIENT_ID: 'id-test', GOOGLE_CLIENT_SECRET: 'secret-test' });
+  t.after(() => { delete process.env.GOOGLE_CLIENT_ID; delete process.env.GOOGLE_CLIENT_SECRET; });
+  const C = fakeClouds();
+  const { db, admin, anon, lina, L } = await setup(t, C);
+  // Connexion simple (Paramètres) : pas de lecture du Drive
+  await connect(admin, anon, { provider: 'google', consent: true, kinds: ['contrat'] });
+  assert.equal((await admin('GET', '/api/drive/dossiers')).status, 400, 'lecture non autorisée');
+  await admin('POST', `/api/documents/upload?employee_id=${L.id}&kind=contrat&title=Contrat`, null, PDF('contrat'));
+  assert.equal((await admin('POST', '/api/drive/sync')).data.copied, 1);
+  // Autorisation de lecture demandée depuis l'import : retour sur la page d'import, copies et réglages gardés
+  const { url, cb } = await connect(admin, anon, { provider: 'google', consent: true, read_all: true, back: '#/suivi' });
+  assert.equal(new URL(url).searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly');
+  assert.equal(cb.headers.get('location'), '/#/suivi');
+  const st = (await admin('GET', '/api/drive')).data.link;
+  assert.deepEqual([st.read_all, st.kinds, st.copied], [true, ['contrat'], 1]);
+  assert.equal((await admin('POST', '/api/drive/connect', { provider: 'google', consent: true, back: 'https://ailleurs.example' })).status, 200, 'adresse de retour externe ignorée');
+
+  // Arborescence du Drive
+  const put = (id, name, parent, extra = {}) => C.g.set(id, { id, name, parents: [parent], ...extra });
+  put('Frh', 'DOSSIERS RH', 'root', { folder: true });
+  put('Flina', 'TESTA Lina', 'Frh', { folder: true });
+  put('Fct', 'Contrats', 'Flina', { folder: true });
+  put('Fpdf', 'Contrat CDI signé.pdf', 'Fct', { data: PDF('cdi lina').toString('latin1') });
+  put('Fdoc', 'Entretien annuel', 'Flina', { mimeType: 'application/vnd.google-apps.document' });
+  put('Fform', 'Questionnaire', 'Flina', { mimeType: 'application/vnd.google-apps.form' });
+  put('Fautre', 'Autre dossier', 'root', { folder: true });
+  const dir = (await admin('GET', '/api/drive/dossiers')).data;
+  assert.deepEqual(dir.folders.map((x) => x.name).sort(), ['Autre dossier', 'DOSSIERS RH', 'ZotRH']);
+  assert.deepEqual((await admin('GET', '/api/drive/dossiers?parent=Frh')).data.folders, [{ id: 'Flina', name: 'TESTA Lina' }]);
+  const tree = (await admin('GET', '/api/drive/arbre?folder=Frh&name=DOSSIERS%20RH')).data;
+  assert.deepEqual(tree.files.map((x) => x.path).sort(), ['DOSSIERS RH/TESTA Lina/Contrats/Contrat CDI signé.pdf', 'DOSSIERS RH/TESTA Lina/Entretien annuel.docx']);
+  assert.deepEqual(tree.skipped.map((x) => x.path), ['DOSSIERS RH/TESTA Lina/Questionnaire']);
+  assert.equal((await lina('GET', '/api/drive/arbre?folder=Frh')).status, 403);
+  assert.equal((await admin('GET', '/api/drive/arbre?folder=..%2F..')).status, 400);
+
+  // Contenu d'un fichier, puis import comme un dossier glissé : salarié reconnu par le dossier
+  const dl = await admin('GET', '/api/drive/fichier/Fdoc');
+  assert.deepEqual([dl.status, dl.headers.get('content-type')], [200, 'application/octet-stream']);
+  assert.equal((await admin('GET', '/api/drive/fichier/Inconnu')).status, 400);
+  const pdfFile = tree.files.find((x) => /pdf$/.test(x.name));
+  const imp = await admin('POST', `/api/import/fichier?filename=${encodeURIComponent(pdfFile.name)}&path=${encodeURIComponent(pdfFile.path)}&batch=t1`, null, PDF('cdi lina'));
+  assert.equal(imp.data.stored, true);
+  const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(imp.data.document_id);
+  assert.equal(d.employee_id, L.id);
 });

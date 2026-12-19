@@ -1908,6 +1908,7 @@ const DRIVE_HELP = {
     'Sur <strong>console.cloud.google.com</strong>, créez un projet « ZotRH » (ou reprenez-le).',
     '« API et services » › « Bibliothèque » : activez <strong>Google Drive API</strong> et <strong>Google Picker API</strong>.',
     '« Écran de consentement OAuth » : type <strong>Externe</strong>, nom « ZotRH », puis <strong>Publier l\'application</strong>. L\'accès demandé (seulement les fichiers créés ou choisis) ne demande pas de validation par Google.',
+    'Pour reprendre un dossier entier du Drive (import des dossiers du personnel), ajoutez aussi l\'accès <strong>drive.readonly</strong> (lecture seule) dans « Accès aux données ». Tant que Google n\'a pas validé l\'application, ajoutez les adresses Gmail des administrateurs dans « Utilisateurs tests » (ou laissez l\'application en mode test) : Google affiche alors un avertissement « application non validée », cliquez sur « Paramètres avancés » puis « Accéder à ZotRH ».',
     '« Identifiants » › « Créer un ID client OAuth » › <strong>Application Web</strong>. URI de redirection autorisé : <code>{uri}</code>. Origine JavaScript autorisée : l\'adresse de ZotRH.',
     '« Identifiants » › « Créer une clé API » (pour choisir un fichier dans le Drive), limitée à Google Picker API. Le numéro du projet est sur la page d\'accueil de la console.',
     'Sur le serveur, dans le fichier de réglages : <code>GOOGLE_CLIENT_ID=</code>, <code>GOOGLE_CLIENT_SECRET=</code>, <code>GOOGLE_API_KEY=</code>, <code>GOOGLE_APP_ID=</code> (numéro du projet), puis la mise à jour.',
@@ -1915,7 +1916,7 @@ const DRIVE_HELP = {
   onedrive: [
     'Sur <strong>portal.azure.com</strong> (ou entra.microsoft.com) : « Inscriptions d\'applications » › « Nouvelle inscription », nom « ZotRH ».',
     'Types de comptes : <strong>comptes dans un annuaire et comptes Microsoft personnels</strong>. URI de redirection (Web) : <code>{uri}</code>.',
-    '« Autorisations d\'API » › Microsoft Graph › autorisations déléguées : <strong>Files.ReadWrite.AppFolder</strong> et <strong>offline_access</strong>.',
+    '« Autorisations d\'API » › Microsoft Graph › autorisations déléguées : <strong>Files.ReadWrite.AppFolder</strong>, <strong>Files.Read</strong> (lecture seule, pour reprendre un dossier entier) et <strong>offline_access</strong>.',
     '« Certificats et secrets » › « Nouveau secret client ». Copiez sa <strong>valeur</strong> tout de suite (elle n\'est plus affichée ensuite).',
     'Sur le serveur, dans le fichier de réglages : <code>MS_CLIENT_ID=</code> (ID d\'application) et <code>MS_CLIENT_SECRET=</code>, puis la mise à jour.',
   ],
@@ -2042,6 +2043,70 @@ async function driveImportCard(box, reload) {
     list.querySelector('#drvimp')?.addEventListener('click', () => doImport([...list.querySelectorAll('input:checked')].map((c) => c.value)));
     list.querySelector('#drvref').addEventListener('click', () => driveImportCard(box, reload));
   } catch (e) { list.textContent = e.message; }
+}
+
+/**
+ * Reprise d'un dossier entier depuis le Drive connecté (Google Drive ou OneDrive) : on choisit le dossier,
+ * ZotRH parcourt ses sous-dossiers et passe chaque fichier dans l'import des dossiers, exactement comme un
+ * dossier glissé depuis l'ordinateur (mêmes chemins, même classement, mêmes contrôles).
+ */
+async function driveTreePanel(el, run) {
+  if (!el) return;
+  let d;
+  try { d = await api('GET', '/api/drive'); } catch { return; }
+  const conf = Object.entries(d.providers).filter(([, p]) => p.configured);
+  const L = d.link;
+  if (!conf.length && !L) {
+    el.innerHTML = '<p class="small muted drv-tree-off">Bientôt : importer directement depuis Google Drive ou OneDrive (option à activer sur le serveur ZotRH). En attendant, glissez le dossier téléchargé depuis votre Drive.</p>';
+    return;
+  }
+  if (!L || !L.read_all) {
+    const choices = L ? [[L.provider, d.providers[L.provider]]] : conf;
+    el.innerHTML = `<div class="drv-tree"><strong>Importer directement depuis mon Drive</strong>
+      <p class="small muted">Plus besoin de télécharger : vous choisissez le dossier du personnel dans votre Drive, ZotRH le parcourt avec tous ses sous-dossiers et range chaque fichier comme le dossier d'origine. Accès en lecture seule : rien n'est modifié ni supprimé dans votre Drive.</p>
+      ${choices.length > 1 ? `<div class="row small" style="gap:12px">${choices.map(([k, p], i) => `<label class="row" style="gap:4px"><input type="radio" name="drvtp" value="${k}" ${i ? '' : 'checked'} style="width:auto"> ${esc(p.label)}</label>`).join('')}</div>` : ''}
+      <label class="row small" style="gap:6px;margin:6px 0"><input type="checkbox" id="drvtok" style="width:auto"> <span>J'autorise ZotRH à lire mon ${esc((choices[0] || [])[1]?.label || 'Drive')} pour reprendre les dossiers du personnel. Les fichiers importés deviennent des documents ZotRH (chiffrés) ; l'entreprise reste responsable de ce qui est dans son Drive.</span></label>
+      <button type="button" id="drvtgo">${L ? 'Autoriser la lecture' : 'Connecter et autoriser la lecture'}</button></div>`;
+    el.querySelector('#drvtgo').addEventListener('click', async () => {
+      if (!el.querySelector('#drvtok').checked) { toast('Cochez la case d\'autorisation', 'err'); return; }
+      const provider = el.querySelector('input[name=drvtp]:checked')?.value || choices[0][0];
+      try {
+        const r = await api('POST', '/api/drive/connect', { provider, consent: true, read_all: true, back: location.hash, ...(L ? {} : { kinds: [], copy_existing: false }) });
+        location.href = r.url;
+      } catch (e) { toast(e.message, 'err'); }
+    });
+    return;
+  }
+  const trail = [{ id: 'root', name: L.provider === 'google' ? 'Mon Drive' : 'OneDrive' }];
+  const show = async () => {
+    const cur = trail[trail.length - 1];
+    el.innerHTML = `<div class="drv-tree"><strong>Importer directement depuis ${esc(L.label)}</strong>
+      <p class="small muted">Ouvrez le dossier qui contient les dossiers de vos salariés, puis cliquez sur « Importer ce dossier ». Tous les sous-dossiers sont repris.</p>
+      <div class="drv-trail small">${trail.map((t, i) => (i < trail.length - 1 ? `<a href="#" data-tr="${i}">${esc(t.name)}</a> › ` : `<strong>${esc(t.name)}</strong>`)).join('')}</div>
+      <div class="drv-folders small muted">Chargement…</div></div>`;
+    el.querySelectorAll('[data-tr]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); trail.length = Number(a.dataset.tr) + 1; show(); }));
+    const box = el.querySelector('.drv-folders');
+    let r;
+    try { r = await api('GET', `/api/drive/dossiers?parent=${encodeURIComponent(cur.id)}`); } catch (e) { box.textContent = e.message; return; }
+    box.classList.remove('muted');
+    box.innerHTML = `${r.folders.length ? `<div class="drv-flist">${r.folders.map((f, i) => `<button type="button" class="ghost small" data-fo="${i}">${esc(f.name)} ›</button>`).join('')}</div>` : '<p class="muted">Aucun sous-dossier ici.</p>'}
+      <p class="muted">${r.files} fichier(s) directement dans ce dossier.</p>
+      ${trail.length > 1 ? `<button type="button" id="drvtimp">Importer ce dossier « ${esc(cur.name)} »</button>` : '<p class="muted">Ouvrez un dossier pour pouvoir l\'importer.</p>'}`;
+    box.querySelectorAll('[data-fo]').forEach((b) => b.addEventListener('click', () => { trail.push(r.folders[Number(b.dataset.fo)]); show(); }));
+    box.querySelector('#drvtimp')?.addEventListener('click', async (ev) => {
+      if (!confirm(`Importer tout le dossier « ${cur.name} » et ses sous-dossiers ? Les fichiers déjà présents ne sont pas importés deux fois.`)) return;
+      ev.target.disabled = true; ev.target.textContent = 'Lecture du dossier…';
+      try {
+        const t = await api('GET', `/api/drive/arbre?folder=${encodeURIComponent(cur.id)}&name=${encodeURIComponent(cur.name)}`);
+        box.innerHTML = `<p><strong>${t.files.length} fichier(s) trouvé(s)</strong> dans « ${esc(cur.name)} ». Import en cours ci-dessous.</p>
+          ${t.skipped.length ? `<details><summary>${t.skipped.length} fichier(s) non repris</summary><ul>${t.skipped.slice(0, 300).map((x) => `<li>${esc(x.path)} : ${esc(x.reason)}</li>`).join('')}</ul></details>` : ''}
+          <button type="button" class="ghost small" id="drvtback">Choisir un autre dossier</button>`;
+        box.querySelector('#drvtback').addEventListener('click', show);
+        await run(t.files.map((f) => ({ name: f.name, size: f.size, relPath: f.path, driveId: f.id })));
+      } catch (e) { toast(e.message, 'err'); ev.target.disabled = false; ev.target.textContent = `Importer ce dossier « ${cur.name} »`; }
+    });
+  };
+  show();
 }
 
 async function viewVault(v) {
@@ -4932,7 +4997,7 @@ async function bulkImportPanel(box, onDone, opt = {}) {
   const emps = (await api('GET', '/api/employees')).filter((e) => e.active || e.exit_date);
   const opts = emps.map((e) => `<option value="${e.id}">${pn(e)}</option>`).join('');
   const entFolders = await api('GET', '/api/docs-entreprise').then((x) => x.folders || []).catch(() => []);
-  box.innerHTML = `<div class="dropzone" id="bdz"><strong>Glissez ici les dossiers de vos salariés</strong> <small class="muted">ou utilisez les boutons</small>
+  box.innerHTML = `<div id="bdrive"></div><div class="dropzone" id="bdz"><strong>Glissez ici les dossiers de vos salariés</strong> <small class="muted">ou utilisez les boutons</small>
       <p class="small muted">Un dossier par salarié (nommé « NOM Prénom » ou avec le matricule), avec ses sous-dossiers : contrats, visites médicales, diplômes, entretiens, mutuelle, anciens bulletins… PDF, Word, Excel et photos.
         Les documents de l'entreprise (livret d'accueil, chartes, règlement intérieur, DUERP, plan de formation, organigramme, DSN, URSSAF…) sont reconnus et rangés dans « Documents de l'entreprise ». Un dossier nommé « Direction » ou « Confidentiel » reste réservé aux administrateurs.</p>
       <div class="row" style="justify-content:center"><label class="ghost-file"><input type="file" id="bdir" webkitdirectory directory multiple hidden><span class="btnlike">Choisir des dossiers</span></label>
@@ -5051,10 +5116,18 @@ async function bulkImportPanel(box, onDone, opt = {}) {
   const send = async (f, path, empId, depth, companyFolder) => {
     const qs = new URLSearchParams({ filename: f.name, path: path || '', batch }); if (empId) qs.set('employee_id', empId); if (depth !== undefined) qs.set('depth', depth); if (companyFolder) qs.set('company_folder', companyFolder);
     try {
+      // Fichier du Drive connecté : récupéré par ZotRH juste avant l'envoi (rien n'est gardé dans le navigateur)
+      let body = f;
+      if (f.driveId) {
+        const r = await fetch(`/api/drive/fichier/${encodeURIComponent(f.driveId)}`);
+        if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Drive : erreur ${r.status}`); }
+        body = await r.blob();
+        if (!body.size) return { stored: false, filename: f.name, path, reason: 'Fichier vide' };
+      }
       // Coupure réseau ou serveur occupé : jusqu'à 3 nouvelles tentatives avant de signaler le fichier
       for (let attempt = 0; ; attempt++) {
         let res = null;
-        try { res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f }); } catch (err) { if (attempt >= 3) throw new Error(`Envoi interrompu (connexion) : ${err.message}`); }
+        try { res = await fetch(`/api/import/fichier?${qs}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body }); } catch (err) { if (attempt >= 3) throw new Error(`Envoi interrompu (connexion) : ${err.message}`); }
         if (res && res.status < 500 && res.status !== 429 && res.status !== 408) {
           const j = await res.json().catch(() => ({ error: `Réponse illisible du serveur (${res.status})` })); if (!res.ok) throw new Error(j.error);
           return j;
@@ -5108,6 +5181,7 @@ async function bulkImportPanel(box, onDone, opt = {}) {
     } catch (e) { ck.remove(); }
     if (onDone) onDone();
   };
+  driveTreePanel(box.querySelector('#bdrive'), run);
   const RES = { range: 'Rangé', doublon: 'Déjà présent (identique)', a_rattacher: 'Salarié non reconnu', refuse: 'Format refusé', erreur: 'Erreur' };
   const journal = async () => {
     const j = await api('GET', '/api/import/journal').catch(() => ({ batches: [], rows: [] }));
